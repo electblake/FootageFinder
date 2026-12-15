@@ -1,0 +1,28 @@
+[project]
+name = "footagefinder"
+version = "0.1.0"
+description = "Local image and video search with Casting, object detection and visual clustering"
+readme = "README.md"
+authors = [
+    { name = "electblake", email = "22871+electblake@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "av>=19.1.0",
+    "numpy>=2.5.5",
+    "onnxruntime>=1.32.0",
+    "opencv-python-headless>=5.1.0.95",
+    "pillow>=13.0.0",
+    "platformdirs>=4.15.1",
+    "pyside6-essentials>=6.12.1",
+    "qt-themes==0.4.1",
+    "scikit-learn>=1.10.0",
+    "scipy>=1.18.1",
+]
+
+[project.scripts]
+footagefinder = "footagefinder:main"
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"

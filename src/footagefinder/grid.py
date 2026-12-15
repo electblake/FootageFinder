@@ -1,0 +1,117 @@
+from functools import lru_cache
+
+import qt_themes
+from PySide6.QtCore import QAbstractListModel, QSize, Qt, Signal
+from PySide6.QtGui import QBrush, QIcon, QPixmap, qGray
+from PySide6.QtWidgets import QListView
+
+
+@lru_cache(maxsize=384)
+def thumbnail(blob):
+    image = QPixmap()
+    image.loadFromData(blob)
+    return QIcon(image)
+
+
+def exclusion_brush(role):
+    theme = qt_themes.get_theme()
+    if role == Qt.BackgroundRole:
+        return QBrush(theme.red)
+    return QBrush(
+        max(
+            (theme.text, theme.base),
+            key=lambda color: abs(qGray(color.rgb()) - qGray(theme.red.rgb())),
+        )
+    )
+
+
+class Cards(QAbstractListModel):
+    def __init__(self):
+        super().__init__()
+        self.items = []
+        self.excluded = set()
+
+    def replace(self, items):
+        self.beginResetModel()
+        self.items = items
+        self.endResetModel()
+
+    def rowCount(self, parent=None):
+        return 0 if parent is not None and parent.isValid() else len(self.items)
+
+    def data(self, index, role):
+        if not index.isValid():
+            return None
+        item = self.items[index.row()]
+        face = "crop" in item
+        excluded = face and item["person"] in self.excluded
+        if role == Qt.UserRole:
+            return item
+        if role == Qt.DecorationRole:
+            return thumbnail(item["crop" if face else "thumb"])
+        if excluded and role in (Qt.BackgroundRole, Qt.ForegroundRole):
+            return exclusion_brush(role)
+        if role == Qt.DisplayRole:
+            title = item["title"]
+            if face:
+                caption = (
+                    f"{item['count']} media"
+                    if "count" in item
+                    else f"#{item['id']} · {item['seconds']:.1f}s"
+                )
+                if excluded:
+                    caption = "Excluded"
+            else:
+                if item["starred"]:
+                    title = "★ " + title
+                caption = item["caption"] or (
+                    f"Video · {item['duration']:.1f}s"
+                    if item["kind"] == "Video"
+                    else f"{item['width']} × {item['height']}"
+                )
+            return f"{title}\n{caption}"
+        if role == Qt.ToolTipRole:
+            if not face:
+                return item["path"] + "\n" + item["tags"]
+            return f"ID {item['person']} · Face {item['id']} · {item['seconds']:.1f}s"
+
+
+class Grid(QListView):
+    def __init__(self, width, height):
+        super().__init__()
+        self.cards = Cards()
+        self.setModel(self.cards)
+        self.setViewMode(QListView.IconMode)
+        self.setMovement(QListView.Static)
+        self.setResizeMode(QListView.Adjust)
+        self.setIconSize(QSize(width - 16, height - 52))
+        self.setGridSize(QSize(width, height))
+        self.setUniformItemSizes(True)
+        self.setWordWrap(False)
+        self.setTextElideMode(Qt.ElideMiddle)
+        self.setVerticalScrollMode(QListView.ScrollPerPixel)
+
+    def current(self):
+        return self.currentIndex().data(Qt.UserRole)
+
+
+class CastingGrid(Grid):
+    excludeClicked = Signal(object)
+    excluding = False
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and event.modifiers() & Qt.ControlModifier:
+            self.excluding = True
+            index = self.indexAt(event.position().toPoint())
+            if index.isValid():
+                self.excludeClicked.emit(index.data(Qt.UserRole))
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self.excluding and event.button() == Qt.LeftButton:
+            self.excluding = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
