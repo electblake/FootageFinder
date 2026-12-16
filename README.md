@@ -9,4 +9,9 @@ Find photos and videos in your local library by face, object, color or visual si
 
 [Download FootageFinder-Windows-x64-Setup-0.5.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.5.0/FootageFinder-Windows-x64-Setup-0.5.0.exe) (online installer)
 
-<img src="assets/FootageFinder-screenshot.png" alt="FootageFinder showing a media grid, object labels and a full-size preview of a cat" width="600">
+<p align="center">
+  <a href="assets/screenshots/main.png"><img src="assets/screenshots/main.png" alt="FootageFinder media library with a cat selected and preview details open" width="60%"></a>
+  <a href="assets/screenshots/casting.png"><img src="assets/screenshots/casting.png" alt="Casting filters" width="12.6%"></a>
+  <a href="assets/screenshots/labels.png"><img src="assets/screenshots/labels.png" alt="Labels filters" width="12.6%"></a>
+  <a href="assets/screenshots/colors.png"><img src="assets/screenshots/colors.png" alt="Colors filters" width="12.6%"></a>
+</p>
