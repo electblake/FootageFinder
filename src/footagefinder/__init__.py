@@ -10,6 +10,11 @@ def main() -> None:
 
     parser = ArgumentParser(prog="footagefinder")
     parser.add_argument("--version", action="version", version=version("footagefinder"))
+    parser.add_argument(
+        "--no-profile",
+        action="store_true",
+        help="Start with default settings and an in-memory catalog, without reading or saving a user profile.",
+    )
     parser.add_argument("folders", nargs="*")
     args = parser.parse_args()
 
@@ -28,6 +33,6 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("FootageFinder")
     app.setWindowIcon(QIcon(str(APP_ICON)))
-    window = Window(args.folders)
+    window = Window(args.folders, no_profile=args.no_profile)
     window.show()
     sys.exit(app.exec())

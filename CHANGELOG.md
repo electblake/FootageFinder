@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
+### Added
+
+- Added `--no-profile` for demos and tests with default settings and an in-memory catalog.
+
+### Changed
+
+- Simplified the README to show the FootageFinder logo, a short description and an application screenshot.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

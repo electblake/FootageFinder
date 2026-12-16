@@ -195,11 +195,13 @@ class Groups(FilterPanel):
         super().__init__("group")
         self.settings = settings
         self.groups = None
-        settings.beginGroup("groupNames")
-        self.names = {
-            key: settings.value(key, type=str) for key in settings.childKeys()
-        }
-        settings.endGroup()
+        self.names = {}
+        if settings is not None:
+            settings.beginGroup("groupNames")
+            self.names = {
+                key: settings.value(key, type=str) for key in settings.childKeys()
+            }
+            settings.endGroup()
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self.menu)
 
@@ -244,12 +246,15 @@ class Groups(FilterPanel):
         )
         if ok:
             for anchor in entry["aliases"]:
-                self.settings.remove(f"groupNames/{anchor}")
                 del self.names[anchor]
             if name.strip():
                 self.names[key] = name.strip()
-                self.settings.setValue(f"groupNames/{key}", name.strip())
-            self.settings.sync()
+            if self.settings is not None:
+                for anchor in entry["aliases"]:
+                    self.settings.remove(f"groupNames/{anchor}")
+                if name.strip():
+                    self.settings.setValue(f"groupNames/{key}", name.strip())
+                self.settings.sync()
             self.changed.emit()
 
 

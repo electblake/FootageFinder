@@ -144,11 +144,12 @@ def discover(directory, stop):
 class Catalog:
     """Owned by one worker thread. Each completed file is an atomic unit."""
 
-    def __init__(self, data=DATA):
-        data.mkdir(parents=True, exist_ok=True)
+    def __init__(self, data=DATA, *, in_memory=False):
+        if not in_memory:
+            data.mkdir(parents=True, exist_ok=True)
         self.data = data
         self.object_model = OBJECT_MODEL
-        self.db = sqlite3.connect(data / "library.sqlite3")
+        self.db = sqlite3.connect(":memory:" if in_memory else data / "library.sqlite3")
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA + OBJECT_SCHEMA)
         if self.db.execute(

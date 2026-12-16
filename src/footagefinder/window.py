@@ -81,18 +81,22 @@ class Window(QMainWindow):
     queryRequested = Signal(object, object)
     closing = Signal()
 
-    def __init__(self, roots, data=DATA, config=CONFIG):
+    def preference(self, key, default):
+        if self.settings is None:
+            return default
+        return self.settings.value(key, default, type=type(default))
+
+    def __init__(self, roots, data=DATA, config=CONFIG, *, no_profile=False):
         super().__init__()
         self.setWindowTitle("FootageFinder")
         self.resize(1400, 880)
-        config.mkdir(parents=True, exist_ok=True)
-        self.settings = QSettings(str(config / "settings.ini"), QSettings.IniFormat)
+        self.settings = None
+        if not no_profile:
+            config.mkdir(parents=True, exist_ok=True)
+            self.settings = QSettings(str(config / "settings.ini"), QSettings.IniFormat)
         self.themes = qt_themes.get_themes()
-        qt_themes.set_theme(
-            self.themes[
-                self.settings.value("appearance/theme", "github_light", type=str)
-            ]
-        )
+        self.theme_name = self.preference("appearance/theme", "github_light")
+        qt_themes.set_theme(self.themes[self.theme_name])
         view = self.menuBar().addMenu("&View")
         view.addAction("&Theme...", self.show_theme)
         self.preview = PreviewDetails(self)
@@ -105,11 +109,9 @@ class Window(QMainWindow):
         self.active = None
         self.scanning = False
         self.last_query = None
-        self.worker = Worker(
-            self.settings.value("faceDistance", DEFAULT_DISTANCE, type=int)
-        )
+        self.worker = Worker(self.preference("faceDistance", DEFAULT_DISTANCE))
         distance = self.worker.distance
-        self.indexer = Indexer(data)
+        self.indexer = Indexer(data, in_memory=no_profile)
         self.grouper = Grouper()
         self.threads = []
         for task in (self.indexer, self.worker, self.grouper):
@@ -149,10 +151,12 @@ class Window(QMainWindow):
         self.roots.setMaximumHeight(130)
         self.roots.setMinimumHeight(85)
         self.roots.setTextElideMode(Qt.ElideLeft)
-        saved_folders = self.settings.value("folders", [], type=list)
+        saved_folders = self.preference("folders", [])
         self.roots.addItems(roots or saved_folders)
-        same_session = self.folders() == saved_folders and self.settings.contains(
-            "session/search"
+        same_session = (
+            not no_profile
+            and self.folders() == saved_folders
+            and self.settings.contains("session/search")
         )
         self.restoring = same_session and bool(self.roots.count())
         left.addWidget(self.roots)
@@ -163,7 +167,7 @@ class Window(QMainWindow):
         )
         self.frame_count = QSpinBox()
         self.frame_count.setRange(1, 2_147_483_647)
-        self.frame_count.setValue(self.settings.value("framesPerVideo", 1, type=int))
+        self.frame_count.setValue(self.preference("framesPerVideo", 1))
         self.frame_count.setToolTip(
             "Click Index folders to analyze the middle of each equal segment. Two frames sample 25% and 75%."
         )
@@ -197,7 +201,7 @@ class Window(QMainWindow):
                     0.0001 if name == "Radius" else 0, 2 if name == "Radius" else 10
                 )
                 control.setSingleStep(0.01 if name == "Radius" else 0.1)
-            control.setValue(self.settings.value(name, value, type=type(value)))
+            control.setValue(self.preference(name, value))
             if name in WEIGHTS:
                 form.addRow(name, control)
             else:
@@ -222,7 +226,7 @@ class Window(QMainWindow):
         self.orientation.setAccessibleName("Orientation")
         self.orientation.setToolTip("Landscape includes square images and videos.")
         self.sort = combo(SORTS)
-        self.sort.setCurrentText(self.settings.value("sort", "Name"))
+        self.sort.setCurrentText(self.preference("sort", "Name"))
         self.invert_all = QCheckBox("Invert filters")
         self.invert_all.setToolTip(
             "Swap included and excluded identities, labels, colors and groups"
@@ -258,7 +262,7 @@ class Window(QMainWindow):
         self.labels = Labels()
         detector = self.labels.detector
         detector.setCurrentIndex(
-            detector.findData(self.settings.value("labels/detector", OBJECT_MODEL))
+            detector.findData(self.preference("labels/detector", OBJECT_MODEL))
         )
         self.tabs.addTab(self.labels, "Labels")
         self.labels.requested.connect(self.indexer.relabel)
@@ -268,7 +272,7 @@ class Window(QMainWindow):
         self.color_filters.changed.connect(self.refresh)
         self.tabs.addTab(self.groups, "Groups")
         self.groups.changed.connect(self.refresh)
-        self.tabs.setCurrentIndex(self.settings.value("panel", 0, type=int))
+        self.tabs.setCurrentIndex(self.preference("panel", 0))
         cast = QVBoxLayout(right)
         self.casting = QLabel("Casting")
         cast.addWidget(self.casting)
@@ -322,29 +326,23 @@ class Window(QMainWindow):
         self.threshold = QDoubleSpinBox()
         self.threshold.setRange(0.0, 1.0)
         self.threshold.setSingleStep(0.05)
-        self.threshold.setValue(self.settings.value("cosine", 0.35, type=float))
+        self.threshold.setValue(self.preference("cosine", 0.35))
         row(cast, QLabel("Min. cosine"), self.threshold)
         self.near_face = button("Find similar faces", self.find_face)
         self.rename = button("Name ID", self.name_person)
         row(cast, self.near_face, self.rename)
         self.split.setSizes([252, 780, 368])
         self.split.setStretchFactor(1, 1)
-        if self.settings.contains("geometry"):
+        if not no_profile and self.settings.contains("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
             self.split.restoreState(self.settings.value("split"))
-        if self.settings.contains("dockState"):
+        if not no_profile and self.settings.contains("dockState"):
             self.restoreState(self.settings.value("dockState"))
             self.preview.split.restoreState(self.settings.value("preview/split"))
-        self.mode.setCurrentIndex(self.settings.value("casting/mode", 0, type=int))
-        self.labels.mode.setCurrentIndex(
-            self.settings.value("labels/mode", 0, type=int)
-        )
-        self.color_filters.mode.setCurrentIndex(
-            self.settings.value("colors/mode", 0, type=int)
-        )
-        self.groups.mode.setCurrentIndex(
-            self.settings.value("groups/mode", 0, type=int)
-        )
+        self.mode.setCurrentIndex(self.preference("casting/mode", 0))
+        self.labels.mode.setCurrentIndex(self.preference("labels/mode", 0))
+        self.color_filters.mode.setCurrentIndex(self.preference("colors/mode", 0))
+        self.groups.mode.setCurrentIndex(self.preference("groups/mode", 0))
         if same_session:
             self.restore_filters()
         self.timer = QTimer(self, interval=200, singleShot=True)
@@ -923,6 +921,11 @@ class Window(QMainWindow):
         self.threads[2].quit()
         for thread in self.threads:
             thread.wait()
+        if self.settings is not None:
+            self.save_profile()
+        super().closeEvent(event)
+
+    def save_profile(self):
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("dockState", self.saveState())
         self.settings.setValue("preview/split", self.preview.split.saveState())
@@ -943,4 +946,3 @@ class Window(QMainWindow):
         for key, widget in self.controls.items():
             self.settings.setValue(key, widget.value())
         self.settings.sync()
-        super().closeEvent(event)

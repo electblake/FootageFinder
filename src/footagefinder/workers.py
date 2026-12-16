@@ -14,16 +14,17 @@ class Indexer(QObject):
     batch = Signal(object, object)
     finished = Signal(object)
 
-    def __init__(self, data):
+    def __init__(self, data, *, in_memory=False):
         super().__init__()
         self.data = data
+        self.in_memory = in_memory
         self.catalog = None
         self.paths = []
 
     @Slot(object, object, int, int, str)
     def scan(self, roots, stop, distance, frame_count, model):
         if self.catalog is None:
-            self.catalog = Catalog(self.data)
+            self.catalog = Catalog(self.data, in_memory=self.in_memory)
         self.catalog.object_model = model
         self.stop = stop
         self.distance = distance

@@ -11,9 +11,7 @@ class ThemeDialog(QDialog):
         layout = QFormLayout(self)
         self.theme = QComboBox()
         self.theme.addItems(sorted(themes))
-        self.theme.setCurrentText(
-            settings.value("appearance/theme", "github_light", type=str)
-        )
+        self.theme.setCurrentText(parent.theme_name)
         layout.addRow("&Theme:", self.theme)
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Apply
@@ -28,5 +26,7 @@ class ThemeDialog(QDialog):
     def apply_theme(self):
         name = self.theme.currentText()
         qt_themes.set_theme(self.themes[name], style=None)
-        self.settings.setValue("appearance/theme", name)
-        self.settings.sync()
+        self.parent().theme_name = name
+        if self.settings is not None:
+            self.settings.setValue("appearance/theme", name)
+            self.settings.sync()

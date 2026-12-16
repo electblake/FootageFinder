@@ -19,6 +19,7 @@ from footagefinder.catalog import DATA, Catalog, jpeg
 from footagefinder.grid import MediaGrid
 from footagefinder.models import OBJECT_MODEL
 from footagefinder.preview import PreviewDetails
+from footagefinder.themes import ThemeDialog
 from footagefinder.window import Window
 
 
@@ -45,6 +46,41 @@ class SessionTest(unittest.TestCase):
             self.app.processEvents()
             self.assertLess(monotonic(), deadline)
             QTest.qWait(5)
+
+    def test_no_profile(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        config = root / "profile"
+        with patch("footagefinder.window.QSettings") as settings:
+            empty = Window([], data=root, config=config, no_profile=True)
+            self.assertEqual(empty.folders(), [])
+            empty.close()
+            self.assertFalse(config.exists())
+            config.mkdir()
+            existing = config / "settings.ini"
+            existing.write_text("[General]\nframesPerVideo=7\n", encoding="utf8")
+            source = root / "photos"
+            source.mkdir()
+            Image.new("RGB", (96, 96), "blue").save(source / "blue.png")
+            shutil.copyfile(DATA / OBJECT_MODEL, root / OBJECT_MODEL)
+            window = Window([str(source)], data=root, config=config, no_profile=True)
+            self.addCleanup(window.close)
+            self.wait_for(lambda: len(window.grid.cards.items) == 1)
+            self.assertEqual(window.frame_count.value(), 1)
+            self.assertEqual(window.folders(), [str(source)])
+            window.frame_count.setValue(3)
+            dialog = ThemeDialog(window.themes, window.settings, window)
+            dialog.apply_theme()
+            with patch(
+                "footagefinder.labels.QInputDialog.getText", return_value=("Demo", True)
+            ):
+                window.groups.rename("1", {"aliases": {}, "title": "Group 1"})
+            self.assertEqual(window.groups.names, {"1": "Demo"})
+            window.close()
+            settings.assert_not_called()
+            self.assertEqual(
+                existing.read_text(encoding="utf8"), "[General]\nframesPerVideo=7\n"
+            )
+            self.assertFalse((root / "library.sqlite3").exists())
 
     def test_light_icon(self):
         original = Path(__file__).resolve().parents[1] / "assets" / APP_ICON.name
