@@ -4,7 +4,7 @@ A local PySide6 browser for finding images and video by appearance, detected obj
 
 ## Windows installation
 
-Download **FootageFinder-Windows-x64-Setup-0.2.0.exe** from [GitHub Releases](https://github.com/electblake/FootageFinder/releases/latest). Setup is an online, per-user installer. It downloads a private Python 3.12 runtime, locked application and export dependencies, and the two InsightFace models. Leave the installer running while pip installs the packages. No system Python or uv installation is needed.
+Download **FootageFinder-Windows-x64-Setup-0.3.0.exe** from [GitHub Releases](https://github.com/electblake/FootageFinder/releases/latest). Setup is an online, per-user installer. Desktop and Start Menu shortcuts are both checked by default. Clear either checkbox to skip that shortcut. It downloads a private Python 3.12 runtime, locked application and export dependencies, and the two InsightFace models. Leave the installer running while pip installs the packages. No system Python or uv installation is needed.
 
 CPU is the default for PyTorch model export. Setup marks detected CUDA 11.8, 12.6, 12.8 or 13.0 toolkits using `CUDA_HOME`, `CUDA_PATH` and version-specific paths such as `CUDA_PATH_V11_8`. The CUDA 11.8 option uses PyTorch 2.7.1 and Torchvision 0.22.1. Choose a CUDA build only with a compatible NVIDIA driver. It consumes several GB. Image, face and video analysis runs locally on CPU using ONNX Runtime. PyAV supplies FFmpeg decoding.
 

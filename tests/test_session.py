@@ -9,11 +9,12 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
-from PySide6.QtGui import QContextMenuEvent, QPalette
+from PySide6.QtGui import QContextMenuEvent, QIcon, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QStyleOptionViewItem
 from test_library import write_clip
 
+from footagefinder import APP_ICON
 from footagefinder.catalog import DATA, Catalog, jpeg
 from footagefinder.grid import MediaGrid
 from footagefinder.models import OBJECT_MODEL
@@ -44,6 +45,13 @@ class SessionTest(unittest.TestCase):
             self.app.processEvents()
             self.assertLess(monotonic(), deadline)
             QTest.qWait(5)
+
+    def test_light_icon(self):
+        original = Path(__file__).resolve().parents[1] / "assets" / APP_ICON.name
+        self.assertEqual(APP_ICON.read_bytes(), original.read_bytes())
+        icon = QIcon(str(APP_ICON))
+        for size in (16, 32, 48, 256):
+            self.assertEqual(icon.pixmap(size, size).width(), size)
 
     def test_preview_long_values(self):
         preview = PreviewDetails(None)

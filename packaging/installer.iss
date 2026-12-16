@@ -6,6 +6,7 @@
 #define FaceDir "{%USERPROFILE}\.insightface\models\buffalo_l"
 #endif
 #define MyStageDir "..\build\installer"
+#define AppIcon "..\assets\FootageFinder-icon-light.ico"
 #define Launcher "{localappdata}\" + MyAppName + "\venv\Scripts\pythonw.exe"
 
 [Setup]
@@ -18,12 +19,14 @@ AppPublisherURL=https://github.com/electblake/FootageFinder
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
+UsePreviousTasks=no
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 OutputDir=..\dist
 OutputBaseFilename={#MyAppName}-Windows-x64-Setup-{#MyAppVersion}
-UninstallDisplayIcon={#Launcher}
+SetupIconFile={#AppIcon}
+UninstallDisplayIcon={app}\FootageFinder.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -32,6 +35,7 @@ SetupLogging=yes
 ArchiveExtraction=full
 
 [Files]
+Source: "{#AppIcon}"; DestDir: "{app}"; DestName: "FootageFinder.ico"; Flags: ignoreversion
 Source: "https://api.nuget.org/v3-flatcontainer/python/3.12.10/python.3.12.10.nupkg"; DestDir: "{app}\runtime"; DestName: "python.zip"; ExternalSize: 39200793; Hash: "0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8"; Flags: external download extractarchive ignoreversion recursesubdirs createallsubdirs
 Source: "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip"; DestDir: "{#FaceDir}"; DestName: "buffalo_l.zip"; ExternalSize: 341268726; Hash: "80ffe37d8a5940d59a7384c201a2a38d4741f2f3c51eef46ebb28218a7b0ca2f"; Excludes: "genderage.onnx,2d106det.onnx,1k3d68.onnx"; Flags: external download extractarchive ignoreversion recursesubdirs createallsubdirs uninsneveruninstall; Check: NeedFaces
 Source: "{#MyStageDir}\bootstrap.pyz"; DestDir: "{app}"; Flags: ignoreversion
@@ -41,11 +45,12 @@ Source: "*.lock"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyStageDir}\{#MyWheelName}"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: InstallPackages
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Shortcuts:"
+Name: "startmenuicon"; Description: "Create a &Start Menu shortcut"; GroupDescription: "Shortcuts:"
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{#Launcher}"; Parameters: "-I -m footagefinder"; WorkingDir: "{app}"; Check: Installed
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{#Launcher}"; Parameters: "-I -m footagefinder"; WorkingDir: "{app}"; Tasks: desktopicon; Check: Installed
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{#Launcher}"; Parameters: "-I -m footagefinder"; WorkingDir: "{app}"; IconFilename: "{app}\FootageFinder.ico"; AppUserModelID: "electblake.{#MyAppName}"; Tasks: startmenuicon; Check: Installed
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{#Launcher}"; Parameters: "-I -m footagefinder"; WorkingDir: "{app}"; IconFilename: "{app}\FootageFinder.ico"; AppUserModelID: "electblake.{#MyAppName}"; Tasks: desktopicon; Check: Installed
 
 [Run]
 Filename: "{#Launcher}"; Parameters: "-I -m footagefinder"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent; Check: Installed

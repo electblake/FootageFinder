@@ -1,6 +1,6 @@
 [project]
 name = "footagefinder"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local image and video search with Casting, object detection and visual clustering"
 readme = "README.md"
 authors = [

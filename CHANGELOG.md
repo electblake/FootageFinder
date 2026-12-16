@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
+### Added
+
+- Added separate Desktop and Start Menu shortcut checkboxes to Windows Setup. Both are checked by default.
+
+### Fixed
+
+- Replaced generic icons with the light FootageFinder icon on the app window, Windows taskbar, shortcuts, installer and Installed Apps entry.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added

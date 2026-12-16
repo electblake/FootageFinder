@@ -1,3 +1,8 @@
+from pathlib import Path
+
+APP_ICON = Path(__file__).with_name("FootageFinder-icon-light.ico")
+
+
 def main() -> None:
     import sys
     from argparse import ArgumentParser
@@ -8,11 +13,21 @@ def main() -> None:
     parser.add_argument("folders", nargs="*")
     args = parser.parse_args()
 
+    if sys.platform == "win32":
+        from ctypes import OleDLL
+
+        OleDLL("shell32").SetCurrentProcessExplicitAppUserModelID(
+            "electblake.FootageFinder"
+        )
+
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
     from .window import Window
 
     app = QApplication(sys.argv)
+    app.setApplicationName("FootageFinder")
+    app.setWindowIcon(QIcon(str(APP_ICON)))
     window = Window(args.folders)
     window.show()
     sys.exit(app.exec())
