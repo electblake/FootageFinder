@@ -58,18 +58,24 @@ Type: filesandordirs; Name: "{app}\runtime"
 [Code]
 var
   Backend: TInputOptionWizardPage;
+  Builds: array[0..4] of String;
   BootstrapExitCode: Integer;
 
-function CudaChoice(const Version: String): String;
+procedure AddCuda(const Version, Build: String);
 var
-  Home, Path: String;
+  Home, Path, Suffix, Toolkit, Caption: String;
 begin
   Home := RemoveBackslashUnlessRoot(GetEnv('CUDA_HOME'));
   Path := RemoveBackslashUnlessRoot(GetEnv('CUDA_PATH'));
-  Result := 'CUDA ' + Version;
+  Suffix := Version;
+  StringChangeEx(Suffix, '.', '_', True);
+  Toolkit := GetEnv('CUDA_PATH_V' + Suffix);
+  Caption := 'CUDA ' + Version;
   if ((ExtractFileName(Home) = 'v' + Version) and FileExists(Home + '\bin\nvcc.exe')) or
-     ((ExtractFileName(Path) = 'v' + Version) and FileExists(Path + '\bin\nvcc.exe')) then
-    Result := Result + ' (toolkit detected)';
+     ((ExtractFileName(Path) = 'v' + Version) and FileExists(Path + '\bin\nvcc.exe')) or
+     ((Toolkit <> '') and FileExists(Toolkit + '\bin\nvcc.exe')) then
+    Caption := Caption + ' (toolkit detected)';
+  Builds[Backend.Add(Caption)] := Build;
 end;
 
 procedure InitializeWizard;
@@ -78,10 +84,11 @@ begin
     'Choose one Windows x64 build. Media analysis uses ONNX Runtime on CPU.',
     'Setup downloads Python, packages and InsightFace models for non-commercial research.' + #13#10 +
     'CUDA builds require a compatible NVIDIA driver and several GB of disk space.', True, False);
-  Backend.Add('CPU');
-  Backend.Add(CudaChoice('12.6'));
-  Backend.Add(CudaChoice('12.8'));
-  Backend.Add(CudaChoice('13.0'));
+  Builds[Backend.Add('CPU')] := 'cpu';
+  AddCuda('11.8', 'cu118');
+  AddCuda('12.6', 'cu126');
+  AddCuda('12.8', 'cu128');
+  AddCuda('13.0', 'cu130');
   Backend.SelectedValueIndex := 0;
 end;
 
@@ -92,13 +99,7 @@ begin
 end;
 
 procedure InstallPackages;
-var
-  Builds: array[0..3] of String;
 begin
-  Builds[0] := 'cpu';
-  Builds[1] := 'cu126';
-  Builds[2] := 'cu128';
-  Builds[3] := 'cu130';
   WizardForm.StatusLabel.Caption := 'Installing application packages and PyTorch. This can take several minutes.';
   ExecAndLogOutput(ExpandConstant('{app}\runtime\tools\python.exe'),
     '-I "' + ExpandConstant('{app}\bootstrap.pyz') + '" {#MyAppName} ' + Builds[Backend.SelectedValueIndex],

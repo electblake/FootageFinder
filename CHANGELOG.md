@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+### Added
+
+- Added a CUDA 11.8 option for YOLO export in Windows Setup using PyTorch 2.7.1 and Torchvision 0.22.1.
+- Added detection of side-by-side CUDA toolkits through version-specific environment variables such as `CUDA_PATH_V11_8`.
+
 ## [0.1.0] - 2026-12-15
 
 ### Added
