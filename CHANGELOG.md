@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed the Windows installer showing a full progress bar while installing dependencies. Setup now shows download progress, the current package, completed package counts and elapsed time.
+
 ## [0.4.0] - 2026-12-15
 
 ### Added

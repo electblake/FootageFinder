@@ -61,10 +61,17 @@ Type: filesandordirs; Name: "{localappdata}\{#MyAppName}\model-runtime"
 Type: filesandordirs; Name: "{app}\runtime"
 
 [Code]
+const
+  InstallingPrefix = 'Installing collected packages:';
+
 var
   Backend: TInputOptionWizardPage;
   Builds: array[0..4] of String;
   BootstrapExitCode: Integer;
+  ActivityLabel: TNewStaticText;
+  PackageProgress: TNewProgressBar;
+  DownloadName: String;
+  Packages: TArrayOfString;
 
 procedure AddCuda(const Version, Build: String);
 var
@@ -103,12 +110,116 @@ begin
                  FileExists(ExpandConstant('{#FaceDir}\w600k_r50.onnx')));
 end;
 
+function DownloadSize(Bytes: Int64): String;
+begin
+  if Bytes < 1048576 then
+    Result := IntToStr(Bytes div 1024) + ' KiB'
+  else
+    Result := IntToStr(Bytes div 1048576) + ' MiB';
+end;
+
+procedure ShowPackageProgress(Count: Integer);
+var
+  Total: Integer;
+begin
+  Total := GetArrayLength(Packages);
+  PackageProgress.Style := npbstNormal;
+  PackageProgress.Position := Count * 100 div Total;
+  if Count < Total then
+    WizardForm.FilenameLabel.Caption := Format('Installing %s - %d of %d packages complete', [Trim(Packages[Count]), Count, Total])
+  else
+    WizardForm.FilenameLabel.Caption := Format('Installed %d packages', [Total]);
+end;
+
+procedure PackageOutput(const S: String; const Error, FirstLine: Boolean);
+var
+  Line, Step, SizeText: String;
+  Split, Count, Percent: Integer;
+  Current, Total: Int64;
+begin
+  Log(S);
+  Line := Trim(S);
+  if Pos('@step ', Line) = 1 then
+  begin
+    Step := Copy(Line, 7, 1);
+    WizardForm.StatusLabel.Caption := 'Step ' + Step + ' of 5 - ' + Copy(Line, 9, MaxInt);
+    WizardForm.FilenameLabel.Caption := '';
+    ActivityLabel.Caption := '';
+    SetArrayLength(Packages, 0);
+    PackageProgress.Style := npbstMarquee;
+  end
+  else if Pos('@activity ', Line) = 1 then
+  begin
+    Delete(Line, 1, 10);
+    Split := Pos(' ', Line);
+    Count := StrToInt(Copy(Line, 1, Split - 1));
+    ActivityLabel.Caption := 'Elapsed time: ' + Copy(Line, Split + 1, MaxInt);
+    if GetArrayLength(Packages) > 0 then
+      ShowPackageProgress(Count);
+  end
+  else if Pos('Progress ', Line) = 1 then
+  begin
+    { A CUDA wheel can exceed 2 GiB. pip reports byte counts. }
+    Split := Pos(' of ', Line);
+    Current := StrToInt64(Copy(Line, 10, Split - 10));
+    Total := StrToInt64(Copy(Line, Split + 4, MaxInt));
+    SizeText := DownloadSize(Current);
+    if Total > 0 then
+    begin
+      Percent := (Current * 100) div Total;
+      PackageProgress.Style := npbstNormal;
+      PackageProgress.Position := Percent;
+      SizeText := SizeText + ' of ' + DownloadSize(Total) + ' (' + IntToStr(Percent) + '%)';
+    end;
+    WizardForm.FilenameLabel.Caption := DownloadName + ' - ' + SizeText;
+  end
+  else if Pos('Downloading ', Line) = 1 then
+  begin
+    StringChangeEx(Line, '/', '\', True);
+    Line := ExtractFileName(Copy(Line, 13, MaxInt));
+    DownloadName := 'Downloading ' + Copy(Line, 1, Pos('-', Line) - 1);
+    WizardForm.FilenameLabel.Caption := DownloadName;
+    PackageProgress.Style := npbstMarquee;
+  end
+  else if Pos(InstallingPrefix, Line) = 1 then
+  begin
+    Delete(Line, 1, Length(InstallingPrefix));
+    Packages := StringSplit(Line, [','], stAll);
+    ShowPackageProgress(0);
+  end
+  else if Pos('Successfully installed ', Line) = 1 then
+    ShowPackageProgress(GetArrayLength(Packages))
+  else if (Pos('Collecting ', Line) = 1) or (Pos('Using cached ', Line) = 1) or
+          (Pos('Requirement already satisfied:', Line) = 1) then
+  begin
+    WizardForm.FilenameLabel.Caption := Line;
+    PackageProgress.Style := npbstMarquee;
+  end;
+end;
+
 procedure InstallPackages;
 begin
-  WizardForm.StatusLabel.Caption := 'Installing application packages and PyTorch. This can take several minutes.';
+  WizardForm.ProgressGauge.Hide;
+  PackageProgress := TNewProgressBar.Create(WizardForm);
+  PackageProgress.Parent := WizardForm.ProgressGauge.Parent;
+  PackageProgress.SetBounds(WizardForm.ProgressGauge.Left, WizardForm.ProgressGauge.Top,
+    WizardForm.ProgressGauge.Width, WizardForm.ProgressGauge.Height);
+  PackageProgress.Max := 100;
+  PackageProgress.Style := npbstMarquee;
+  ActivityLabel := TNewStaticText.Create(WizardForm);
+  ActivityLabel.Parent := PackageProgress.Parent;
+  ActivityLabel.AutoSize := True;
+  ActivityLabel.Left := PackageProgress.Left;
+  ActivityLabel.Top := PackageProgress.Top + PackageProgress.Height + ScaleY(8);
+  WizardForm.StatusLabel.Caption := 'Preparing application packages...';
+  WizardForm.FilenameLabel.Caption := '';
   ExecAndLogOutput(ExpandConstant('{app}\runtime\tools\python.exe'),
     '-I "' + ExpandConstant('{app}\bootstrap.pyz') + '" {#MyAppName} ' + Builds[Backend.SelectedValueIndex],
-    ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, BootstrapExitCode, nil);
+    ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, BootstrapExitCode, @PackageOutput);
+  ActivityLabel.Hide;
+  PackageProgress.Hide;
+  WizardForm.FilenameLabel.Caption := '';
+  WizardForm.ProgressGauge.Show;
 end;
 
 function Installed: Boolean;
