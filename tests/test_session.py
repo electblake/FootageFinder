@@ -17,6 +17,7 @@ from test_library import write_clip
 from footagefinder import APP_ICON
 from footagefinder.catalog import DATA, Catalog, jpeg
 from footagefinder.grid import MediaGrid
+from footagefinder.labels import Colors
 from footagefinder.models import OBJECT_MODEL
 from footagefinder.preview import PreviewDetails
 from footagefinder.themes import ThemeDialog
@@ -312,6 +313,26 @@ class SessionTest(unittest.TestCase):
         catalog.db.close()
         return source
 
+    def test_group_similarity_controls(self):
+        w = self.open_window([str(self.sample_library())])
+        self.addCleanup(w.close)
+        w.tabs.setCurrentWidget(w.groups)
+        self.assertTrue(w.controls["Radius"].isVisible())
+        self.assertFalse(w.controls["RGB"].isVisible())
+        w.weight_toggle.click()
+        self.assertTrue(w.controls["RGB"].isVisible())
+        w.grid.setCurrentIndex(w.grid.cards.index(0))
+        w.similar.click()
+        self.wait_for(lambda: w.grid.cards.items[0]["caption"].startswith("Distance"))
+        w.controls["RGB"].setValue(1.25)
+        self.wait_for(lambda: w.last_query.weights[0] == 1.25)
+        self.assertEqual(w.last_query.reference, 1)
+        self.assertTrue(w.last_query.show_groups)
+        w.close()
+        restored = self.open_window([])
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.controls["RGB"].value(), 1.25)
+
     def test_group_filters_and_rename(self):
         source = self.sample_library()
         w = self.open_window([str(source)])
@@ -393,6 +414,84 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(w.labels.detector.currentData(), second)
             self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 3)
             self.assertEqual(models.return_value.objects.call_count, 3)
+
+    def test_preview_isolate_identity(self):
+        source = self.sample_library()
+        db = Catalog(self.config).db
+        for media, person in [(1, 0), (2, 1), (2, 0), (3, 1)]:
+            db.execute(
+                """INSERT INTO faces(media,score,seconds,crop,embedding)
+                SELECT id,1,0,thumb,? FROM media WHERE id=?""",
+                (np.eye(2, dtype="f")[person].tobytes(), media),
+            )
+        db.commit()
+        db.close()
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        w.tabs.setCurrentWidget(w.labels)
+        w.mode.setCurrentIndex(2)
+        w.grid.setCurrentIndex(w.grid.cards.index(1))
+        table = w.preview.table
+        (label,) = table.findItems("Face #3", Qt.MatchExactly)
+        self.trigger_preview_action(
+            table, table.item(label.row(), 1), "Isolate to Identity"
+        )
+        self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == [1])
+        self.assertTrue(w.isolated)
+        self.assertEqual(w.included_faces, {3})
+        self.assertEqual(w.tabs.currentIndex(), 0)
+        self.assertEqual(w.mode.currentText(), "Identities")
+        self.assertEqual(len(w.cast.selectedIndexes()), 1)
+
+    def test_preview_isolate_color(self):
+        w = self.open_window([str(self.sample_library())])
+        self.addCleanup(w.close)
+        panel = w.color_filters
+        panel.toggle("#FF0000", False)
+        self.wait_for(lambda: len(w.grid.cards.items) == 2)
+        w.grid.setCurrentIndex(w.grid.cards.index(0))
+        panel.search.setText("ff00")
+        table = w.preview.table
+        (cell,) = table.findItems("#0000FF", Qt.MatchExactly)
+        self.trigger_preview_action(table, cell, "Isolate to Color")
+        self.assertIs(w.tabs.currentWidget(), panel)
+        self.assertEqual(panel.model.keys, ["#0000FF"])
+        self.assertEqual(panel.included, {"#0000FF"})
+        self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == [1, 3])
+
+    def trigger_preview_action(self, table, cell, title):
+        table.scrollToItem(cell)
+        point = table.visualItemRect(cell).center()
+        viewport = table.viewport()
+        self.app.sendEvent(
+            viewport,
+            QContextMenuEvent(
+                QContextMenuEvent.Mouse, point, viewport.mapToGlobal(point)
+            ),
+        )
+        menu = self.app.activePopupWidget()
+        (action,) = menu.actions()
+        self.assertEqual(action.text(), title)
+        action.trigger()
+        menu.close()
+
+    def test_color_order(self):
+        panel = Colors()
+        expected = [
+            "#000000", "#000001", "#808080", "#FDFFFE", "#FFFFFF",
+            "#800002", "#FF0000", "#FFFF00", "#00FF00", "#0000FF",
+        ]
+        panel.set_index(dict(zip(reversed(expected), range(10, 0, -1))))
+        self.assertEqual(panel.model.keys, expected)
+        panel.selected({"color_keys": tuple(reversed(expected))})
+        panel.mode.setCurrentIndex(1)
+        self.assertEqual(panel.model.keys, expected)
+        panel.included = set(expected[::2])
+        panel.excluded = set(expected[1::2])
+        panel.mode.setCurrentIndex(2)
+        self.assertEqual(panel.model.keys, expected)
+        panel.search.setText("ff")
+        self.assertEqual(panel.model.keys, [k for k in expected if "FF" in k])
 
     def test_colors(self):
         source = self.sample_library()

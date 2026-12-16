@@ -162,6 +162,9 @@ class FilterPanel(QWidget):
     def selected_keys(self):
         return self.media[self.media_key]
 
+    def active_keys(self):
+        return sorted(self.included | self.excluded)
+
     def search_text(self, key):
         return key
 
@@ -173,7 +176,7 @@ class FilterPanel(QWidget):
         if mode == 1:
             keys = self.selected_keys() if self.media else ()
         elif mode == 2:
-            keys = sorted(self.included | self.excluded)
+            keys = self.active_keys()
         term = self.search.text().casefold()
         self.model.beginResetModel()
         self.model.keys = [
@@ -258,12 +261,38 @@ class Groups(FilterPanel):
             self.changed.emit()
 
 
+# Linearize 8-bit sRGB once for relative luminance comparisons.
+_LINEAR = tuple(
+    v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+    for v in (i / 255 for i in range(256))
+)
+
+
+def color_order(key):
+    color = QColor(key)
+    r, g, b, _ = color.getRgb()
+    luminance = 0.2126 * _LINEAR[r] + 0.7152 * _LINEAR[g] + 0.0722 * _LINEAR[b]
+    # Keep near-grays together and center the first 15-degree hue band on red.
+    spread = max(r, g, b) - min(r, g, b)
+    family = -1 if spread <= 8 else (color.hue() + 7) % 360 // 15
+    return family, luminance, r, g, b
+
+
 class Colors(FilterPanel):
     media_key = "color_keys"
 
     def __init__(self):
         super().__init__("color")
         self.search.setPlaceholderText("Find a color by hex code…")
+
+    def set_index(self, index):
+        super().set_index({key: index[key] for key in sorted(index, key=color_order)})
+
+    def selected_keys(self):
+        return sorted(super().selected_keys(), key=color_order)
+
+    def active_keys(self):
+        return sorted(self.included | self.excluded, key=color_order)
 
     def caption(self, key):
         return f"{key} · {self.index[key]}"

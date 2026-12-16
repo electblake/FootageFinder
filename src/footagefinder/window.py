@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QSplitter,
     QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -182,40 +183,6 @@ class Window(QMainWindow):
         self.status = QLabel("Add folders to begin")
         self.status.setWordWrap(True)
         left.addWidget(self.status)
-        similarity = QGroupBox("Visual similarity")
-        sidebar_layout.addWidget(similarity)
-        left = QVBoxLayout(similarity)
-        form = QFormLayout()
-        left.addLayout(form)
-        self.groups = Groups(self.settings)
-        grouping = QFormLayout()
-        self.groups.layout().insertLayout(0, grouping)
-        self.controls = {}
-        for name, value in [*WEIGHTS.items(), ("Radius", 0.25), ("Min. neighbors", 3)]:
-            control = QSpinBox() if name == "Min. neighbors" else QDoubleSpinBox()
-            if name == "Min. neighbors":
-                control.setRange(1, 10000)
-            else:
-                control.setDecimals(4 if name == "Radius" else 2)
-                control.setRange(
-                    0.0001 if name == "Radius" else 0, 2 if name == "Radius" else 10
-                )
-                control.setSingleStep(0.01 if name == "Radius" else 0.1)
-            control.setValue(self.preference(name, value))
-            if name in WEIGHTS:
-                form.addRow(name, control)
-            else:
-                grouping.addRow(name, control)
-            self.controls[name] = control
-        hint = QLabel(
-            "Ungrouped files have too few similar neighbors nearby. Increase Radius or lower Min. neighbors to group more files. The count includes the file itself."
-        )
-        hint.setWordWrap(True)
-        self.groups.layout().insertWidget(1, hint)
-        self.groups.layout().insertWidget(2, button("Cluster and sort", self.cluster))
-        self.similar = button("Find similar to selected", self.nearest)
-        left.addWidget(self.similar)
-        left.addWidget(button("Restore name order", self.restore_order))
         sidebar_layout.addStretch()
         center = QWidget()
         self.split.addWidget(center)
@@ -270,6 +237,9 @@ class Window(QMainWindow):
         self.color_filters = Colors()
         self.tabs.addTab(self.color_filters, "Colors")
         self.color_filters.changed.connect(self.refresh)
+        self.preview.isolate_color.connect(self.isolate_color)
+        self.groups = Groups(self.settings)
+        self.setup_group_controls()
         self.tabs.addTab(self.groups, "Groups")
         self.groups.changed.connect(self.refresh)
         self.tabs.setCurrentIndex(self.preference("panel", 0))
@@ -302,6 +272,7 @@ class Window(QMainWindow):
         self.cast.excludeClicked.connect(self.toggle_exclusion)
         self.cast.setContextMenuPolicy(Qt.CustomContextMenu)
         self.cast.customContextMenuRequested.connect(self.casting_menu)
+        self.preview.identity_menu_requested.connect(self.identity_menu)
         cast.addWidget(self.cast, 1)
         self.exclusion_hint = QLabel(
             "Click to include any matching identity. Ctrl+click to exclude. Repeat to undo."
@@ -369,6 +340,85 @@ class Window(QMainWindow):
         self.show_cast()
         if self.roots.count():
             self.scan()
+
+    def setup_group_controls(self):
+        layout = self.groups.layout()
+        grouping = QGroupBox("Group membership")
+        layout.insertWidget(0, grouping)
+        form = QFormLayout(grouping)
+        radius = QDoubleSpinBox()
+        radius.setDecimals(4)
+        radius.setRange(0.0001, 2)
+        radius.setSingleStep(0.01)
+        radius.setValue(self.preference("Radius", 0.25))
+        radius.setToolTip("Maximum visual distance between neighboring files.")
+        minimum = QSpinBox()
+        minimum.setRange(1, 10000)
+        minimum.setValue(self.preference("Min. neighbors", 3))
+        minimum.setToolTip("Number of files within the radius, including the file itself.")
+        form.addRow("Radius", radius)
+        form.addRow("Min. neighbors", minimum)
+        hint = QLabel("Increase radius or lower the minimum to group more files.")
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        self.controls = {"Radius": radius, "Min. neighbors": minimum}
+
+        self.weight_toggle = QToolButton()
+        self.weight_toggle.setText("Similarity weights")
+        self.weight_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.weight_toggle.setArrowType(Qt.RightArrow)
+        self.weight_toggle.setCheckable(True)
+        self.weight_toggle.setToolTip("Adjust how groups and similar results are calculated.")
+        layout.insertWidget(1, self.weight_toggle)
+        weights = QScrollArea()
+        weights.setWidgetResizable(True)
+        weights.setMaximumHeight(260)
+        fields = QWidget()
+        weights.setWidget(fields)
+        form = QFormLayout(fields)
+        scope = QLabel(
+            "Weights affect grouping and “Find similar to selected”. "
+            "Higher values count more. Zero ignores a feature."
+        )
+        scope.setWordWrap(True)
+        form.addRow(scope)
+        descriptions = {
+            "RGB": "Distribution of red, green and blue levels.",
+            "HSV": "Distribution of hue, saturation and value.",
+            "Spatial color": "Average color in each region of a 4 by 4 grid.",
+            "Texture": "Edges and local contrast.",
+            "Brightness": "Overall lightness and contrast.",
+            "Aspect ratio": "Width relative to height.",
+        }
+        for name, value in WEIGHTS.items():
+            control = QDoubleSpinBox()
+            control.setRange(0, 10)
+            control.setSingleStep(0.1)
+            control.setValue(self.preference(name, value))
+            control.setToolTip(descriptions[name])
+            form.addRow(name, control)
+            form.labelForField(control).setToolTip(descriptions[name])
+            self.controls[name] = control
+        layout.insertWidget(2, weights)
+        weights.hide()
+        self.weight_toggle.toggled.connect(weights.setVisible)
+        self.weight_toggle.toggled.connect(
+            lambda opened: self.weight_toggle.setArrowType(
+                Qt.DownArrow if opened else Qt.RightArrow
+            )
+        )
+
+        order = QGroupBox("Result order")
+        layout.insertWidget(3, order)
+        actions = QVBoxLayout(order)
+        self.similar = button("Find similar to selected", self.nearest)
+        self.similar.setToolTip("Rank results by visual distance from the selected file.")
+        actions.addWidget(self.similar)
+        row(
+            actions,
+            button("Sort by group", self.cluster),
+            button("Name order", self.restore_order),
+        )
 
     def tab_changed(self):
         if self.tabs.currentWidget() is self.groups:
@@ -776,23 +826,41 @@ class Window(QMainWindow):
                 self.preview.display(None)
             self.deleteRequested.emit(paths, self.preview.image.pool)
 
+    def isolate_color(self, key):
+        panel = self.color_filters
+        panel.included = {key}
+        panel.excluded.clear()
+        panel.mode.setCurrentIndex(2)
+        panel.search.clear()
+        self.tabs.setCurrentWidget(panel)
+        panel.apply_filters()
+
     def casting_menu(self, position):
         index = self.cast.indexAt(position)
         if not index.isValid():
             return
-        face_id = index.data(Qt.UserRole)["id"]
-        menu = QMenu(self.cast)
+        self.identity_menu(
+            index.data(Qt.UserRole)["id"], self.cast.viewport().mapToGlobal(position)
+        )
+
+    def identity_menu(self, face_id, global_position):
+        menu = QMenu(self)
         menu.addAction("Isolate to Identity", lambda: self.isolate_identity(face_id))
         menu.aboutToHide.connect(menu.deleteLater)
-        menu.popup(self.cast.viewport().mapToGlobal(position))
+        menu.popup(global_position)
 
     def isolate_identity(self, face_id):
+        self.tabs.setCurrentIndex(0)
+        # Isolation can remove the current file when other people appear in it.
+        if self.mode.currentIndex() == 2:
+            self.mode.setCurrentIndex(0)
         self.face = self.all_identities = None
         self.reverse_match = False
         self.isolated = True
         self.included_faces = {face_id}
         self.excluded_faces.clear()
         self.apply_cast()
+        self.cast.scrollTo(self.cast.selectedIndexes()[0])
 
     def expand_match(self):
         if self.isolated:

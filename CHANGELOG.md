@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-15
+
+### Added
+
+- Added **Isolate to Identity** to face rows in Preview Details. Right-click a face to show files with that identity and exclude files containing other recognized identities.
+- Added **Isolate to Color** to preview swatches. It replaces the current color filters and shows files whose palettes contain the exact hex color.
+
+### Changed
+
+- Sorted neutral swatches from black to white, then grouped colors by hue and ordered each group from dark to light across all three Colors views.
+- Moved visual similarity controls into Groups. Expand **Similarity weights** to adjust both grouping and **Find similar to selected**. Radius and minimum neighbors affect grouping alone.
+
 ### Fixed
 
 - Fixed the Windows installer showing a full progress bar while installing dependencies. Setup now shows download progress, the current package, completed package counts and elapsed time.

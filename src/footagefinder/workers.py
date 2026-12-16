@@ -189,7 +189,7 @@ class Worker(QObject):
             self.library.identities,
             list(self.library.faces.values()),
             self.library.label_index.copy(),
-            dict(self.library.color_index.most_common()),
+            dict(self.library.color_index),
             set(self.library.features),
         )
 

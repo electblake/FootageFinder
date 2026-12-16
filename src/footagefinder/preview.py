@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 from PIL.ImageQt import ImageQt
-from PySide6.QtCore import QSignalBlocker, QSize, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtCore import QPoint, QSignalBlocker, QSize, Qt, QThreadPool, QUrl, Signal
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QSlider,
@@ -133,6 +134,9 @@ class VideoPreview(QWidget):
 
 
 class PreviewDetails(QDockWidget):
+    isolate_color = Signal(str)
+    identity_menu_requested = Signal(int, QPoint)
+
     def __init__(self, parent):
         super().__init__("Preview Details", parent)
         self.setObjectName("PreviewDetails")
@@ -148,6 +152,8 @@ class PreviewDetails(QDockWidget):
         self.source = None
         self.image.display(None)
         self.table = QTableWidget(0, 2)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self.details_menu)
         self.split.addWidget(self.table)
         self.split.setSizes([400, 440])
         self.split.setChildrenCollapsible(False)
@@ -165,6 +171,22 @@ class PreviewDetails(QDockWidget):
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.media = None
 
+    def details_menu(self, position):
+        value = self.table.indexAt(position).siblingAtColumn(1)
+        face_id = value.data(Qt.UserRole)
+        if face_id is not None:
+            self.identity_menu_requested.emit(
+                face_id, self.table.viewport().mapToGlobal(position)
+            )
+            return
+        if not isinstance(value.data(Qt.DecorationRole), QColor):
+            return
+        key = value.data(Qt.DisplayRole)
+        menu = QMenu(self.table)
+        menu.addAction("Isolate to Color", lambda: self.isolate_color.emit(key))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.table.viewport().mapToGlobal(position))
+
     def add(self, key, value, decoration=None):
         row = self.table.rowCount()
         self.table.insertRow(row)
@@ -174,6 +196,7 @@ class PreviewDetails(QDockWidget):
         if decoration is not None:
             cell.setData(Qt.DecorationRole, decoration)
         self.table.setItem(row, 1, cell)
+        return cell
 
     def display(self, item):
         offset = self.table.verticalScrollBar().value()
@@ -213,7 +236,8 @@ class PreviewDetails(QDockWidget):
             text = f"{name} · {face['score']:.1%}"
             if video:
                 text += f" at {face['seconds']:.3f} s"
-            self.add(f"Face #{face['id']}", text, thumbnail(face["crop"]))
+            cell = self.add(f"Face #{face['id']}", text, thumbnail(face["crop"]))
+            cell.setData(Qt.UserRole, face["id"])
         for model in item["object_models"]:
             self.add("YOLO model", model)
         self.add("Labels", str(len(item["detections"])))
