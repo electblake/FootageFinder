@@ -54,7 +54,13 @@ PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS media(
  id INTEGER PRIMARY KEY, digest BLOB UNIQUE, kind TEXT, width INTEGER, height INTEGER,
- duration REAL, thumb BLOB, features BLOB, palette TEXT, starred INTEGER DEFAULT 0);
+ duration REAL, thumb BLOB, features BLOB, palette TEXT);
+CREATE TABLE IF NOT EXISTS video_frames(
+ media INTEGER REFERENCES media, seconds REAL, image BLOB NOT NULL, features BLOB NOT NULL,
+ PRIMARY KEY(media,seconds)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS video_samples(
+ media INTEGER, segment INTEGER, seconds REAL NOT NULL, PRIMARY KEY(media,segment),
+ FOREIGN KEY(media,seconds) REFERENCES video_frames(media,seconds)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS files(
  path TEXT PRIMARY KEY, size INTEGER, modified INTEGER, media INTEGER REFERENCES media);
 CREATE TABLE IF NOT EXISTS people(
@@ -64,17 +70,20 @@ CREATE TABLE IF NOT EXISTS faces(
  seconds REAL, score REAL, box TEXT, crop BLOB, embedding BLOB);
 CREATE INDEX IF NOT EXISTS face_media ON faces(media);
 CREATE INDEX IF NOT EXISTS face_person ON faces(person);
+"""
+OBJECT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS objects(
- media INTEGER REFERENCES media, seconds REAL, label TEXT, score REAL, box TEXT);
+ media INTEGER REFERENCES media, seconds REAL, label TEXT, score REAL, box TEXT, model TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS object_media ON objects(media);
 CREATE TABLE IF NOT EXISTS object_runs(
- media INTEGER PRIMARY KEY REFERENCES media, model TEXT NOT NULL);
+ media INTEGER REFERENCES media, model TEXT NOT NULL, seconds REAL NOT NULL,
+ PRIMARY KEY(media,model,seconds)) WITHOUT ROWID;
 """
 
 
-def jpeg(image):
+def jpeg(image, quality=86):
     stream = BytesIO()
-    image.save(stream, "JPEG", quality=86)
+    image.save(stream, "JPEG", quality=quality)
     return stream.getvalue()
 
 
@@ -102,22 +111,23 @@ def palette(image):
     )
 
 
-def samples(path):
-    if path.suffix.lower() in IMAGES:
-        with Image.open(path) as source:
-            yield 0.0, ImageOps.exif_transpose(source).convert("RGB")
-    else:
-        with av.open(str(path)) as video:
-            stream = video.streams.video[0]
-            frames = video.decode(stream)
-            start = next(frames)
-            yield 0.0, start.to_image()
-            target = 5.0
-            for frame in frames:
-                elapsed = frame.time - start.time
-                if elapsed >= target:
-                    yield elapsed, frame.to_image()
-                    target += 5.0
+def segment_frame(video, stream, index, count):
+    """Read the frame displayed at the center of zero-based segment index."""
+    target = stream.start_time + stream.duration * (2 * index + 1) // (2 * count)
+    video.seek(target, stream=stream, backward=True)
+    for frame in video.decode(stream):
+        if frame.pts > target:
+            break
+        selected = frame
+        if frame.pts == target:
+            break
+    seconds = float((selected.pts - stream.start_time) * stream.time_base)
+    return selected, seconds
+
+
+def still_image(path):
+    with Image.open(path) as source:
+        return ImageOps.exif_transpose(source).convert("RGB")
 
 
 def discover(directory, stop):
@@ -137,12 +147,52 @@ class Catalog:
     def __init__(self, data=DATA):
         data.mkdir(parents=True, exist_ok=True)
         self.data = data
+        self.object_model = OBJECT_MODEL
         self.db = sqlite3.connect(data / "library.sqlite3")
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
+        self.db.executescript(SCHEMA + OBJECT_SCHEMA)
+        if self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='video_midpoints'"
+        ).fetchone():
+            self.db.executescript("""
+                BEGIN;
+                INSERT INTO video_frames SELECT v.media,v.seconds,v.image,m.features
+                    FROM video_midpoints v JOIN media m ON m.id=v.media;
+                INSERT INTO video_samples SELECT media,0,seconds FROM video_midpoints;
+                DROP TABLE video_midpoints;
+                COMMIT;
+            """)
+        if "seconds" not in {
+            row["name"] for row in self.db.execute("PRAGMA table_info(object_runs)")
+        }:
+            self.db.executescript(
+                """
+                BEGIN;
+                ALTER TABLE object_runs RENAME TO previous_runs;
+                ALTER TABLE objects RENAME TO previous_objects;
+                DROP INDEX object_media;
+                """
+                + OBJECT_SCHEMA
+                + """
+                INSERT INTO objects SELECT o.*, r.model FROM previous_objects o
+                    LEFT JOIN previous_runs r USING(media);
+                INSERT INTO object_runs
+                    SELECT r.media,r.model,0 FROM previous_runs r JOIN media m ON m.id=r.media
+                    WHERE m.kind='Image'
+                    UNION SELECT r.media,r.model,v.seconds FROM previous_runs r
+                    JOIN video_frames v USING(media);
+                DROP TABLE previous_objects;
+                DROP TABLE previous_runs;
+                COMMIT;
+            """
+            )
         self.db.execute("CREATE TEMP TABLE scope(path TEXT PRIMARY KEY)")
         self.db.execute("""CREATE TEMP VIEW visible AS
             SELECT DISTINCT media FROM files JOIN scope USING(path)""")
+        self.db.execute("""CREATE TEMP VIEW active_frames AS
+            SELECT id AS media,0 AS seconds FROM media JOIN visible ON visible.media=media.id
+            WHERE kind='Image'
+            UNION SELECT media,seconds FROM video_samples JOIN visible USING(media)""")
 
     @cached_property
     def models(self):
@@ -158,94 +208,144 @@ class Catalog:
                 [(person, face_id) for face_id in face_ids],
             )
 
-    def analyze(self, path, digest, stop):
-        video = path.suffix.lower() in VIDEOS
-        duration = 0.0
-        if video:
-            with av.open(str(path)) as container:
-                duration = container.duration / av.time_base
-        vectors = []
-        for seconds, image in samples(path):
-            if stop.is_set():
-                return None
-            rgb = np.asarray(image)
-            if not vectors:
-                thumb = image.copy()
-                thumb.thumbnail((320, 240))
-                media = self.db.execute(
-                    """INSERT INTO media
-                    (digest,kind,width,height,duration,thumb,palette) VALUES(?,?,?,?,?,?,?)""",
-                    (
-                        digest,
-                        "Video" if video else "Image",
-                        *image.size,
-                        duration,
-                        jpeg(thumb),
-                        palette(thumb),
-                    ),
-                ).lastrowid
-            vectors.append(features(image))
-            for crop, vector, score, box in self.models.faces(rgb):
-                self.db.execute(
-                    """INSERT INTO faces(media,seconds,score,box,crop,embedding)
-                    VALUES(?,?,?,?,?,?)""",
-                    (
-                        media,
-                        seconds,
-                        score,
-                        json.dumps(box),
-                        jpeg(Image.fromarray(crop)),
-                        vector.tobytes(),
-                    ),
-                )
-            if video and seconds == 0:
-                self.label_thumbnail(media)
-            else:
-                self.detect_objects(media, seconds, rgb)
-        self.db.execute(
-            "UPDATE media SET features=? WHERE id=?",
-            (np.mean(vectors, axis=0).tobytes(), media),
-        )
-        return media
-
-    def label_thumbnail(self, media):
-        blob, width, height = self.db.execute(
-            "SELECT thumb,width,height FROM media WHERE id=?", (media,)
-        ).fetchone()
-        with Image.open(BytesIO(blob)) as image:
-            self.detect_objects(
-                media,
-                0,
-                np.asarray(image),
-                (width / image.width, height / image.height),
+    def analyze_frame(self, media, image, seconds, width, height):
+        rgb = np.asarray(image)
+        sx, sy = width / image.width, height / image.height
+        for crop, embedding, score, box in self.models.faces(rgb):
+            x, y, w, h = box
+            self.db.execute(
+                """INSERT INTO faces(media,seconds,score,box,crop,embedding)
+                VALUES(?,?,?,?,?,?)""",
+                (
+                    media,
+                    seconds,
+                    score,
+                    json.dumps([x * sx, y * sy, w * sx, h * sy]),
+                    jpeg(Image.fromarray(crop)),
+                    embedding.tobytes(),
+                ),
             )
+        self.detect_objects(media, seconds, rgb, self.object_model, (sx, sy))
 
-    def relabel(self, media, path, kind):
+    def analyze_image(self, media, path):
+        image = still_image(path)
+        self.analyze_frame(media, image, 0, *image.size)
+        self.update_preview(media, image, image.size, 0, features(image))
+
+    def update_preview(self, media, image, size, duration, vector):
+        width, height = size
+        image.thumbnail((320, 240))
+        self.db.execute(
+            """UPDATE media SET width=?, height=?, duration=?, thumb=?,
+                          palette=?, features=? WHERE id=?""",
+            (
+                width,
+                height,
+                duration,
+                jpeg(image),
+                palette(image),
+                vector.tobytes(),
+                media,
+            ),
+        )
+
+    def analyze_video(self, media, path, count, stop):
+        self.db.execute("DELETE FROM video_samples WHERE media=?", (media,))
+        vectors = []
+        with av.open(str(path)) as video:
+            stream = video.streams.video[0]
+            for index in range(count):
+                if stop.is_set():
+                    return False
+                frame, seconds = segment_frame(video, stream, index, count)
+                cached = self.db.execute(
+                    "SELECT features FROM video_frames WHERE media=? AND seconds=?",
+                    (media, seconds),
+                ).fetchone()
+                if cached:
+                    vector = np.frombuffer(cached[0], "f")
+                else:
+                    image = frame.to_image()
+                    image.thumbnail((960, 960))
+                    blob = jpeg(image, quality=92)
+                    with Image.open(BytesIO(blob)) as saved:
+                        vector = features(saved)
+                        self.analyze_frame(
+                            media, saved, seconds, frame.width, frame.height
+                        )
+                    self.db.execute(
+                        "INSERT INTO video_frames VALUES(?,?,?,?)",
+                        (media, seconds, blob, vector.tobytes()),
+                    )
+                self.db.execute(
+                    "INSERT INTO video_samples VALUES(?,?,?)", (media, index, seconds)
+                )
+                vectors.append(vector)
+                if index == count // 2:
+                    preview_time = seconds
+                    size = frame.width, frame.height
+            duration = float(stream.duration * stream.time_base)
+        (blob,) = self.db.execute(
+            "SELECT image FROM video_frames WHERE media=? AND seconds=?",
+            (media, preview_time),
+        ).fetchone()
+        with Image.open(BytesIO(blob)) as preview:
+            self.update_preview(
+                media, preview, size, duration, np.mean(vectors, axis=0)
+            )
+        return True
+
+    def relabel(self, media, path, kind, model=OBJECT_MODEL):
         with self.db:
-            self.db.execute("DELETE FROM objects WHERE media=? AND seconds=0", (media,))
-            if kind == "Video":
-                self.label_thumbnail(media)
-            else:
-                with Image.open(path) as source:
-                    image = ImageOps.exif_transpose(source).convert("RGB")
-                    self.detect_objects(media, 0, np.asarray(image))
+            return self.label_missing(media, path, kind, model)
 
-    def detect_objects(self, media, seconds, rgb, scale=(1, 1)):
-        for label, score, box in self.models.objects(rgb):
+    def label_missing(self, media, path, kind, model):
+        if kind == "Image":
+            if self.labeled(media, False, model):
+                return False
+            self.detect_objects(media, 0, np.asarray(still_image(path)), model)
+            return True
+        changed = False
+        rows = self.db.execute(
+            """SELECT v.seconds,v.image,m.width,m.height FROM video_frames v
+            JOIN media m ON m.id=v.media WHERE v.media=?
+            AND v.seconds IN (SELECT seconds FROM video_samples WHERE media=v.media)
+            AND NOT EXISTS (SELECT 1 FROM object_runs r
+              WHERE r.media=v.media AND r.model=? AND r.seconds=v.seconds)""",
+            (media, model),
+        )
+        for seconds, blob, width, height in rows:
+            with Image.open(BytesIO(blob)) as image:
+                self.detect_objects(
+                    media,
+                    seconds,
+                    np.asarray(image),
+                    model,
+                    (width / image.width, height / image.height),
+                )
+            changed = True
+        return changed
+
+    def detect_objects(self, media, seconds, rgb, model, scale=(1, 1)):
+        for label, score, box in self.models.objects(rgb, model):
             x, y, w, h = box
             sx, sy = scale
             self.db.execute(
-                "INSERT INTO objects VALUES(?,?,?,?,?)",
+                "INSERT INTO objects VALUES(?,?,?,?,?,?)",
                 (
                     media,
                     seconds,
                     label,
                     score,
                     json.dumps([x * sx, y * sy, w * sx, h * sy]),
+                    model,
                 ),
             )
+        self.db.execute(
+            "INSERT INTO object_runs VALUES(?,?,?)", (media, model, seconds)
+        )
 
-    def index(self, path, stop):
+    def index(self, path, frame_count, stop):
         stat = path.stat()
         key = (str(path), stat.st_size, stat.st_mtime_ns)
         cached = self.db.execute(
@@ -259,53 +359,99 @@ class Catalog:
                 "SELECT id FROM media WHERE digest=?", (digest,)
             ).fetchone()
         with self.db:
+            video = path.suffix.lower() in VIDEOS
+            kind = "Video" if video else "Image"
             if known:
                 media = known[0]
-                current = self.db.execute(
-                    "SELECT 1 FROM object_runs WHERE media=? AND model=?",
-                    (media, OBJECT_MODEL),
-                ).fetchone()
-                if not current:
-                    self.db.execute("DELETE FROM objects WHERE media=?", (media,))
-                    for seconds, image in samples(path):
-                        if stop.is_set():
-                            self.db.rollback()
-                            return False
-                        if seconds == 0 and path.suffix.lower() in VIDEOS:
-                            self.label_thumbnail(media)
-                        else:
-                            self.detect_objects(media, seconds, np.asarray(image))
             else:
-                media = self.analyze(path, digest, stop)
-                if media is None:
+                media = self.db.execute(
+                    "INSERT INTO media(digest,kind) VALUES(?,?)", (digest, kind)
+                ).lastrowid
+            changed = not known
+            if video:
+                saved_count = self.db.execute(
+                    "SELECT count(*) FROM video_samples WHERE media=?", (media,)
+                ).fetchone()[0]
+                changed = saved_count != frame_count
+                if changed and not self.analyze_video(media, path, frame_count, stop):
                     self.db.rollback()
                     return False
+            elif not known:
+                self.analyze_image(media, path)
             if not cached:
                 self.db.execute(
                     "INSERT OR REPLACE INTO files VALUES(?,?,?,?)", (*key, media)
                 )
-            if not known or not current:
-                self.db.execute(
-                    "INSERT OR REPLACE INTO object_runs VALUES(?,?)",
-                    (media, OBJECT_MODEL),
+            if known:
+                return (
+                    self.label_missing(media, path, kind, self.object_model) or changed
                 )
-                return True
-        return False
+            return changed
 
-    def scan(self, roots, progress, stop):
-        paths = sorted({p for root in roots for p in discover(root, stop)})
+    def labeled(self, media, video, model):
+        if video:
+            return not self.db.execute(
+                """SELECT 1 FROM video_samples v WHERE v.media=? AND NOT EXISTS
+                (SELECT 1 FROM object_runs r WHERE r.media=v.media AND r.model=?
+                 AND r.seconds=v.seconds)""",
+                (media, model),
+            ).fetchone()
+        return (
+            self.db.execute(
+                "SELECT 1 FROM object_runs WHERE media=? AND model=? AND seconds=0",
+                (media, model),
+            ).fetchone()
+            is not None
+        )
+
+    def set_scope(self, paths):
         with self.db:
             self.db.execute("DELETE FROM scope")
+            self.db.executemany(
+                "INSERT INTO scope VALUES(?)", ((str(p),) for p in paths)
+            )
+
+    def plan(self, roots, stop, frame_count):
+        """Separate cache hits before starting any model work."""
+        cached, pending = [], []
+        paths = sorted({p for root in roots for p in discover(root, stop)})
+        for path in paths:
+            if stop.is_set():
+                break
+            stat = path.stat()
+            hit = self.db.execute(
+                """SELECT f.media FROM files f
+                WHERE f.path=? AND f.size=? AND f.modified=?
+                AND (? OR (SELECT count(*) FROM video_samples WHERE media=f.media)=?)""",
+                (
+                    str(path),
+                    stat.st_size,
+                    stat.st_mtime_ns,
+                    path.suffix.lower() in IMAGES,
+                    frame_count,
+                ),
+            ).fetchone()
+            if hit and self.labeled(
+                hit["media"], path.suffix.lower() in VIDEOS, self.object_model
+            ):
+                cached.append(path)
+            else:
+                pending.append(path)
+        return cached, pending
+
+    def scan(self, roots, progress, stop, frame_count=1):
+        cached, pending = self.plan(roots, stop, frame_count)
+        total = len(cached) + len(pending)
+        if cached:
+            progress(len(cached), total, 0)
         new = 0
-        for i, path in enumerate(paths, 1):
+        for path in pending:
             if stop.is_set():
                 break
-            analyzed = self.index(path, stop)
-            new += analyzed
+            new += self.index(path, frame_count, stop)
             if stop.is_set():
                 break
-            with self.db:
-                self.db.execute("INSERT INTO scope VALUES(?)", (str(path),))
-            if i == len(paths) or analyzed or i % 100 == 0:
-                progress(i, len(paths), new)
+            cached.append(path)
+            progress(len(cached), total, new)
+        self.set_scope(cached)
         return new

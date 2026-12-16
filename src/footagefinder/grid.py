@@ -1,8 +1,16 @@
 from functools import lru_cache
 
 import qt_themes
-from PySide6.QtCore import QAbstractListModel, QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QIcon, QPixmap, qGray
+from PySide6.QtCore import (
+    QAbstractListModel,
+    QMimeData,
+    QModelIndex,
+    QSize,
+    Qt,
+    QUrl,
+    Signal,
+)
+from PySide6.QtGui import QBrush, QIcon, QPalette, QPixmap, qGray
 from PySide6.QtWidgets import QListView
 
 
@@ -36,6 +44,31 @@ class Cards(QAbstractListModel):
         self.items = items
         self.endResetModel()
 
+    def insert_new(self, items):
+        """Keep existing Qt indexes alive when a scan extends the current sort."""
+        old = self.items
+        if len(items) < len(old):
+            return False
+        runs = []
+        previous = 0
+        for i, item in enumerate(items):
+            if previous < len(old) and old[previous]["path"] == item["path"]:
+                previous += 1
+            elif runs and runs[-1][1] == i:
+                runs[-1][1] += 1
+            else:
+                runs.append([i, i + 1])
+        if previous != len(old):
+            return False
+        for start, end in runs:
+            self.beginInsertRows(QModelIndex(), start, end - 1)
+            old[start:start] = items[start:end]
+            self.endInsertRows()
+        self.items = items
+        if items:
+            self.dataChanged.emit(self.index(0), self.index(len(items) - 1))
+        return True
+
     def rowCount(self, parent=None):
         return 0 if parent is not None and parent.isValid() else len(self.items)
 
@@ -62,8 +95,6 @@ class Cards(QAbstractListModel):
                 if excluded:
                     caption = "Excluded"
             else:
-                if item["starred"]:
-                    title = "★ " + title
                 caption = item["caption"] or (
                     f"Video · {item['duration']:.1f}s"
                     if item["kind"] == "Video"
@@ -76,10 +107,31 @@ class Cards(QAbstractListModel):
             return f"ID {item['person']} · Face {item['id']} · {item['seconds']:.1f}s"
 
 
+class MediaCards(Cards):
+    def flags(self, index):
+        flags = super().flags(index)
+        return flags | Qt.ItemIsDragEnabled if index.isValid() else flags
+
+    def mimeTypes(self):
+        return ["text/uri-list"]
+
+    def mimeData(self, indexes):
+        data = QMimeData()
+        data.setUrls(
+            [
+                QUrl.fromLocalFile(self.items[index.row()]["path"])
+                for index in sorted(indexes, key=QModelIndex.row)
+            ]
+        )
+        return data
+
+
 class Grid(QListView):
+    model_type = Cards
+
     def __init__(self, width, height):
         super().__init__()
-        self.cards = Cards()
+        self.cards = self.model_type()
         self.setModel(self.cards)
         self.setViewMode(QListView.IconMode)
         self.setMovement(QListView.Static)
@@ -95,9 +147,29 @@ class Grid(QListView):
         return self.currentIndex().data(Qt.UserRole)
 
 
+class MediaGrid(Grid):
+    model_type = MediaCards
+
+    def __init__(self, width, height):
+        super().__init__(width, height)
+        self.setSelectionMode(QListView.ExtendedSelection)
+        self.setDragDropMode(QListView.DragOnly)
+        self.setDefaultDropAction(Qt.CopyAction)
+
+
 class CastingGrid(Grid):
     excludeClicked = Signal(object)
     excluding = False
+
+    def initViewItemOption(self, option):
+        super().initViewItemOption(option)
+        # Included identities remain active filters when focus leaves Casting.
+        palette = option.palette
+        for role in (QPalette.Highlight, QPalette.HighlightedText):
+            palette.setBrush(
+                QPalette.Inactive, role, palette.brush(QPalette.Active, role)
+            )
+        option.palette = palette
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and event.modifiers() & Qt.ControlModifier:

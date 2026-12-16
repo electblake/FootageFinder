@@ -1,15 +1,23 @@
+import shutil
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import QEventLoop, Qt, QTimer
+from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
+from PySide6.QtGui import QContextMenuEvent, QPalette
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox, QStyleOptionViewItem
+from test_library import write_clip
 
-from footagefinder.catalog import Catalog, jpeg
+from footagefinder.catalog import DATA, Catalog, jpeg
+from footagefinder.grid import MediaGrid
 from footagefinder.models import OBJECT_MODEL
+from footagefinder.preview import PreviewDetails
 from footagefinder.window import Window
 
 
@@ -30,6 +38,368 @@ class SessionTest(unittest.TestCase):
         self.assertTrue(window.ready)
         return window
 
+    def wait_for(self, condition):
+        deadline = monotonic() + 15
+        while not condition():
+            self.app.processEvents()
+            self.assertLess(monotonic(), deadline)
+            QTest.qWait(5)
+
+    def test_preview_long_values(self):
+        preview = PreviewDetails(None)
+        self.addCleanup(preview.close)
+        path = "C:/" + "long folder name/" * 20 + "photo.jpg"
+        preview.add("Name", "photo.jpg")
+        preview.add("Path", path)
+        table = preview.table
+        table.resizeRowsToContents()
+        self.assertFalse(table.wordWrap())
+        self.assertEqual(table.textElideMode(), Qt.ElideMiddle)
+        self.assertEqual(table.rowHeight(1), table.rowHeight(0))
+        self.assertEqual(table.item(1, 1).toolTip(), path)
+
+    def test_shift_range_and_file_drag(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        paths = [root / f"café #{i}.{ext}" for i, ext in enumerate(["jpg", "mp4"] * 4)]
+        thumb = jpeg(Image.new("RGB", (96, 96), "red"))
+
+        class DragProbe(MediaGrid):
+            def startDrag(self, actions):
+                self.actions = actions
+                self.payload = self.cards.mimeData(self.selectedIndexes())
+
+        grid = DragProbe(184, 180)
+        self.addCleanup(grid.close)
+        grid.setAttribute(Qt.WA_DontShowOnScreen)
+        grid.resize(590, 570)
+        grid.cards.replace(
+            [
+                {
+                    "title": p.name,
+                    "path": str(p),
+                    "thumb": thumb,
+                    "caption": "Media",
+                    "tags": "",
+                }
+                for p in paths
+            ]
+        )
+        grid.show()
+        self.app.processEvents()
+        viewport = grid.viewport()
+
+        def center(row):
+            return grid.visualRect(grid.cards.index(row)).center()
+
+        def drag(row, expected):
+            point = center(row)
+            end = point + QPoint(self.app.startDragDistance() + 10, 0)
+            grid.payload = None
+            QTest.mousePress(viewport, Qt.LeftButton, Qt.NoModifier, point)
+            QTest.mouseMove(viewport, end)
+            QTest.mouseRelease(viewport, Qt.LeftButton, Qt.NoModifier, end)
+            self.assertEqual(grid.actions, Qt.CopyAction)
+            self.assertEqual(grid.payload.formats(), ["text/uri-list"])
+            self.assertEqual(
+                [Path(url.toLocalFile()) for url in grid.payload.urls()], expected
+            )
+
+        QTest.mouseClick(viewport, Qt.LeftButton, Qt.NoModifier, center(1))
+        QTest.mouseClick(viewport, Qt.LeftButton, Qt.ShiftModifier, center(6))
+        drag(3, paths[1:7])
+        drag(0, paths[:1])
+
+    def test_original_preview_video_and_grid_actions(self):
+        folder = self.enterContext(TemporaryDirectory())
+        self.config = Path(folder)
+        source = self.config / "media"
+        source.mkdir()
+        shutil.copyfile(DATA / OBJECT_MODEL, self.config / OBJECT_MODEL)
+        for name in ("one", "two"):
+            Image.new("RGB", (960, 480), "red").save(source / f"{name}.png")
+        write_clip(source / "video.mp4")
+        catalog = Catalog(self.config)
+        catalog.scan([source], lambda *_: None, Event())
+        catalog.db.close()
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        grid = w.grid
+        grid.setCurrentIndex(grid.cards.index(2))
+        video = w.preview.video
+        self.wait_for(
+            lambda: video.position.maximum() == 7000 and video.position.value() == 3500
+        )
+        self.wait_for(lambda: video.screen.videoSink().videoFrame().isValid())
+        video.play.click()
+        self.wait_for(lambda: video.position.value() > 3500)
+        self.assertEqual(video.play.text(), "Pause")
+        video.play.click()
+        self.assertFalse(video.player.isPlaying())
+        QTest.keyClick(video.position, Qt.Key_Home)
+        self.wait_for(lambda: video.player.position() == 0)
+        grid.setCurrentIndex(grid.cards.index(0))
+        self.wait_for(lambda: w.preview.image.source.width() == 960)
+        self.assertTrue(video.player.source().isEmpty())
+
+        def menu_at(row):
+            viewport = grid.viewport()
+            point = grid.visualRect(grid.cards.index(row)).center()
+            QTest.mouseClick(viewport, Qt.RightButton, Qt.NoModifier, point)
+            self.app.sendEvent(
+                viewport,
+                QContextMenuEvent(
+                    QContextMenuEvent.Mouse, point, viewport.mapToGlobal(point)
+                ),
+            )
+            return self.app.activePopupWidget()
+
+        menu = menu_at(1)
+        self.assertEqual(menu.actions()[0].text(), "Delete Files")
+        self.assertEqual(grid.selectedIndexes(), [grid.cards.index(1)])
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            menu.actions()[0].trigger()
+        menu.close()
+        w.search.setText(".png")
+        self.wait_for(lambda: len(grid.cards.items) == 2)
+        QTest.keyClick(grid, Qt.Key_A, Qt.ControlModifier)
+        self.assertEqual(len(grid.selectedIndexes()), 2)
+        menu = menu_at(0)
+        self.assertEqual(menu.actions()[0].text(), "Delete Files (2)")
+
+        def trash(paths):
+            for path in paths:
+                Path(path).rename(self.config / Path(path).name)
+
+        with (
+            patch("footagefinder.workers.send2trash", trash),
+            patch.object(QMessageBox, "question", return_value=QMessageBox.Yes),
+        ):
+            menu.actions()[0].trigger()
+            menu.close()
+            self.wait_for(lambda: not grid.cards.items)
+        self.assertEqual(list(source.iterdir()), [source / "video.mp4"])
+        w.search.clear()
+        self.wait_for(lambda: len(grid.cards.items) == 1)
+
+    def test_live_search_stop_and_resume(self):
+        with TemporaryDirectory() as folder:
+            self.config = Path(folder)
+            source = self.config / "images"
+            source.mkdir()
+            shutil.copyfile(DATA / OBJECT_MODEL, self.config / OBJECT_MODEL)
+            for color in ("red", "blue"):
+                Image.new("RGB", (96, 96), color).save(source / f"{color}.png")
+            catalog = Catalog(self.config)
+            catalog.scan([source], lambda *_: None, Event())
+            catalog.db.close()
+            # An uncached file sorts first. Existing results must still be searchable
+            # while analysis is in flight, and Stop must work before inference ends.
+            Image.new("RGB", (96, 96), "green").save(source / "a.png")
+            Image.new("RGB", (96, 96), "white").save(source / "b.png")
+            started = Event()
+            release = Event()
+            original = Catalog.analyze_image
+
+            def held_analysis(catalog, media, path):
+                started.set()
+                release.wait(15)
+                original(catalog, media, path)
+
+            with patch.object(Catalog, "analyze_image", held_analysis):
+                w = self.open_window([str(source)])
+                self.wait_for(started.is_set)
+                self.assertTrue(w.scanning)
+                for control in (
+                    w.grid,
+                    w.search,
+                    w.labels,
+                    w.cast,
+                    w.frame_count,
+                    w.scan_button,
+                    w.cancel,
+                ):
+                    self.assertTrue(control.isEnabled())
+                self.assertEqual(len(w.grid.cards.items), 2)
+                w.search.setText("red.png")
+                self.wait_for(lambda: len(w.grid.cards.items) == 1)
+                self.assertEqual(w.grid.cards.items[0]["title"], "red.png")
+                w.search.clear()
+                self.wait_for(lambda: len(w.grid.cards.items) == 2)
+                w.grid.setCurrentIndex(w.grid.cards.index(1))
+                w.cancel.click()
+                release.set()
+                self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 3)
+                self.assertEqual(w.grid.current()["title"], "red.png")
+                w.close()
+
+            w = self.open_window([])
+            self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 4)
+            self.assertIn("3 reused", w.status.text())
+            w.scan_button.click()
+            self.wait_for(lambda: not w.scanning)
+            self.assertIn("0 updated", w.status.text())
+            self.assertIn("4 reused", w.status.text())
+            w.close()
+
+    def sample_library(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "images"
+        source.mkdir()
+        catalog = Catalog(self.config)
+        for i, palette in enumerate(
+            ("[[255,0,0],[0,0,255]]", "[[255,0,0]]", "[[0,0,255]]"), 1
+        ):
+            path = source / f"{i}.jpg"
+            blob = jpeg(Image.new("RGB", (64, 64), "red"))
+            path.write_bytes(blob)
+            catalog.db.execute(
+                """INSERT INTO media(id,kind,width,height,thumb,palette,features)
+                VALUES(?,'Image',64,64,?,?,?)""",
+                (i, blob, palette, np.eye(1, 219, int(i == 3), dtype="f").tobytes()),
+            )
+            catalog.db.execute(
+                "INSERT INTO files VALUES(?,?,?,?)",
+                (str(path.resolve()), len(blob), path.stat().st_mtime_ns, i),
+            )
+            catalog.db.execute(
+                "INSERT INTO object_runs VALUES(?,?,0)", (i, OBJECT_MODEL)
+            )
+        catalog.db.commit()
+        catalog.db.close()
+        return source
+
+    def test_group_filters_and_rename(self):
+        source = self.sample_library()
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        panel = w.groups
+        w.tabs.setCurrentWidget(panel)
+        self.wait_for(lambda: panel.model.keys == ["ungrouped"])
+        w.controls["Min. neighbors"].setValue(2)
+        self.wait_for(lambda: panel.model.keys == ["1", "ungrouped"])
+        self.assertEqual(panel.caption("1"), "Group 1 · 2")
+        viewport = panel.list.viewport()
+        point = panel.list.visualRect(panel.model.index(0)).center()
+        self.app.sendEvent(
+            viewport,
+            QContextMenuEvent(
+                QContextMenuEvent.Mouse, point, viewport.mapToGlobal(point)
+            ),
+        )
+        menu = self.app.activePopupWidget()
+        (action,) = menu.actions()
+        self.assertEqual(action.text(), "Rename Group")
+        with patch(
+            "footagefinder.labels.QInputDialog.getText", return_value=("Sunsets", True)
+        ):
+            action.trigger()
+        menu.close()
+        self.wait_for(lambda: panel.caption("1") == "Sunsets · 2")
+        QTest.mouseClick(viewport, Qt.LeftButton, Qt.NoModifier, point)
+        self.wait_for(lambda: len(w.grid.cards.items) == 2)
+        w.invert_all.click()
+        self.wait_for(lambda: len(w.grid.cards.items) == 1)
+        self.assertEqual(w.grid.cards.items[0]["media"], 3)
+        panel.clear.click()
+        w.cluster()
+        self.wait_for(
+            lambda: (
+                [i["caption"] for i in w.grid.cards.items]
+                == ["Sunsets", "Sunsets", "Ungrouped"]
+            )
+        )
+        w.controls["Radius"].setValue(1.5)
+        self.wait_for(lambda: panel.caption("1") == "Sunsets · 3")
+        w.controls["Radius"].setValue(0.25)
+        self.wait_for(lambda: panel.caption("1") == "Sunsets · 2")
+        panel.toggle("ungrouped", True)
+        self.wait_for(lambda: len(w.grid.cards.items) == 2)
+        w.close()
+        w = self.open_window([])
+        self.addCleanup(w.close)
+        self.assertEqual(w.groups.excluded, {"ungrouped"})
+        self.assertEqual(w.groups.caption("1"), "Sunsets · 2")
+        self.assertEqual(len(w.grid.cards.items), 2)
+
+    def test_detector_selection(self):
+        source = self.sample_library()
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        detector = w.labels.detector
+        self.assertEqual(detector.currentData(), OBJECT_MODEL)
+        second = "yolo11n.onnx"
+        detector.setCurrentIndex(detector.findData(second))
+        w.grid.setCurrentIndex(w.grid.cards.index(0))
+        self.assertEqual(w.grid.current()["object_models"], [OBJECT_MODEL])
+        with patch("footagefinder.catalog.Models") as models:
+            models.return_value.objects.return_value = [("Person", 0.9, [0, 0, 1, 1])]
+            w.labels.run.click()
+            self.wait_for(lambda: second in w.grid.current()["object_models"])
+            self.assertEqual(models.return_value.objects.call_args.args[1], second)
+            self.assertFalse(w.labels.run.isEnabled())
+            detector.setCurrentIndex(detector.findData(OBJECT_MODEL))
+            self.assertFalse(w.labels.run.isEnabled())
+            detector.setCurrentIndex(detector.findData(second))
+            self.assertEqual(
+                set(w.grid.current()["object_models"]), {second, OBJECT_MODEL}
+            )
+            w.close()
+            w = self.open_window([])
+            self.addCleanup(w.close)
+            self.assertEqual(w.labels.detector.currentData(), second)
+            self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 3)
+            self.assertEqual(models.return_value.objects.call_count, 3)
+
+    def test_colors(self):
+        source = self.sample_library()
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        panel = w.color_filters
+        w.tabs.setCurrentWidget(panel)
+        self.app.processEvents()
+        red, blue = "#FF0000", "#0000FF"
+        self.assertEqual(panel.index, {red: 2, blue: 2})
+        w.grid.setCurrentIndex(w.grid.cards.index(1))
+        panel.mode.setCurrentIndex(1)
+        self.assertEqual(panel.model.keys, [red])
+        panel.mode.setCurrentIndex(0)
+
+        def click(key, modifier):
+            index = panel.model.index(panel.model.keys.index(key))
+            self.assertEqual(index.data(Qt.DecorationRole).name().upper(), key)
+            QTest.mouseClick(
+                panel.list.viewport(),
+                Qt.LeftButton,
+                modifier,
+                panel.list.visualRect(index).center(),
+            )
+
+        def expect(ids):
+            self.wait_for(lambda: [item["media"] for item in w.grid.cards.items] == ids)
+
+        click(red, Qt.NoModifier)
+        expect([1, 2])
+        click(blue, Qt.ControlModifier)
+        expect([2])
+        panel.invert.click()
+        expect([3])
+        w.invert_all.click()
+        expect([2])
+        panel.mode.setCurrentIndex(2)
+        panel.search.setText("ff00")
+        self.assertEqual(panel.model.keys, [red])
+        w.close()
+        w = self.open_window([])
+        self.addCleanup(w.close)
+        panel = w.color_filters
+        self.assertEqual(w.tabs.currentWidget(), panel)
+        self.assertEqual((panel.included, panel.excluded), ({red}, {blue}))
+        self.assertEqual(panel.search.text(), "ff00")
+        self.assertEqual(panel.mode.currentIndex(), 2)
+        expect([2])
+        panel.clear.click()
+        expect([1, 2, 3])
+
     def test_restore_filtered_selection_and_clear(self):
         with TemporaryDirectory() as folder:
             self.config = Path(folder)
@@ -42,8 +412,8 @@ class SessionTest(unittest.TestCase):
                 blob = jpeg(Image.new("RGB", (64, 64), color))
                 path.write_bytes(blob)
                 db.execute(
-                    """INSERT INTO media(id,kind,width,height,thumb,palette,features,starred)
-                    VALUES(?,'Image',64,64,?,'[[10,20,30]]',?,1)""",
+                    """INSERT INTO media(id,kind,width,height,thumb,palette,features)
+                    VALUES(?,'Image',64,64,?,'[[10,20,30]]',?)""",
                     (i, blob, np.ones(219, "f").tobytes()),
                 )
                 db.execute(
@@ -54,13 +424,30 @@ class SessionTest(unittest.TestCase):
                     "INSERT INTO faces(media,score,seconds,crop,embedding) VALUES(?,1,0,?,?)",
                     (i, blob, np.eye(5, dtype="f")[i - 1].tobytes()),
                 )
-                db.execute("INSERT INTO object_runs VALUES(?,?)", (i, OBJECT_MODEL))
-                db.execute("INSERT INTO objects VALUES(?,0,?,0.9,'[]')", (i, color))
+                db.execute("INSERT INTO object_runs VALUES(?,?,0)", (i, OBJECT_MODEL))
+                db.execute(
+                    "INSERT INTO objects VALUES(?,0,?,0.9,'[]',?)",
+                    (i, color, OBJECT_MODEL),
+                )
             db.commit()
             db.close()
 
             w = self.open_window([str(source)])
+            self.assertEqual(w.frame_count.value(), 1)
+            w.frame_count.setValue(10)
             w.grid.setCurrentIndex(w.grid.cards.index(2))
+            table = w.preview.table
+            self.assertTrue(w.preview.isVisible())
+            self.wait_for(lambda: not w.preview.image.pixmap().isNull())
+            properties = {
+                table.item(i, 0).text(): table.item(i, 1).text()
+                for i in range(table.rowCount())
+            }
+            self.assertEqual(properties["Name"], "red.jpg")
+            self.assertEqual(properties["Dimensions"], "64 × 64 px")
+            self.assertEqual(properties["Faces"], "1")
+            self.assertIn("red", properties["Label × 1"])
+            w.preview.close()
             w.nearest()
 
             def click_identity(row, modifier=Qt.NoModifier):
@@ -77,6 +464,14 @@ class SessionTest(unittest.TestCase):
             click_identity(1)
             click_identity(2, Qt.ControlModifier)
             click_identity(3, Qt.ControlModifier)
+            w.search.setFocus()
+            option = QStyleOptionViewItem()
+            w.cast.initViewItemOption(option)
+            for role in (QPalette.Highlight, QPalette.HighlightedText):
+                self.assertEqual(
+                    option.palette.brush(QPalette.Inactive, role),
+                    w.cast.palette().brush(QPalette.Active, role),
+                )
             self.assertEqual(w.included_faces, {1, 2})
             self.assertEqual(w.excluded_faces, {3, 4})
             self.assertFalse(w.rename.isEnabled())
@@ -85,18 +480,32 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(w.excluded_faces, {1, 2})
             w.invert_cast.click()
             w.kind.setCurrentText("Image")
+            self.assertEqual(w.orientation.currentText(), "All")
+            w.orientation.setCurrentText("Landscape")
             w.search.setText("red")
-            w.starred.setChecked(True)
             w.mode.setCurrentIndex(1)
             w.labels.toggle("red", False)
             w.labels.toggle("blue", True)
+            w.invert_all.click()
+            self.assertEqual(w.included_faces, {3, 4})
+            self.assertEqual(w.excluded_faces, {1, 2})
+            self.assertEqual(w.cast.cards.excluded, {1, 2})
+            self.assertEqual(w.labels.included, {"blue"})
+            self.assertEqual(w.labels.excluded, {"red"})
+            self.assertEqual(w.kind.currentText(), "Image")
+            self.assertEqual(w.search.text(), "red")
+            w.invert_all.click()
             w.labels.mode.setCurrentIndex(2)
             w.labels.search.setText("re")
             w.tabs.setCurrentIndex(1)
             w.close()
 
             w = self.open_window([])
+            self.assertEqual(w.frame_count.value(), 10)
             self.assertEqual(w.grid.current()["title"], "red.jpg")
+            self.assertFalse(w.preview.isVisible())
+            w.preview.toggleViewAction().trigger()
+            self.assertEqual(w.preview.table.item(0, 1).text(), "red.jpg")
             self.assertEqual(len(w.grid.cards.items), 1)
             self.assertEqual(
                 (w.reference, w.included_faces, w.excluded_faces), (1, {1, 2}, {3, 4})
@@ -105,8 +514,8 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(w.labels.excluded, {"blue"})
             self.assertEqual(w.labels.search.text(), "re")
             self.assertEqual(w.search.text(), "red")
-            self.assertTrue(w.starred.isChecked())
             self.assertEqual(w.kind.currentText(), "Image")
+            self.assertEqual(w.orientation.currentText(), "Landscape")
             self.assertEqual(
                 (
                     w.mode.currentIndex(),
@@ -127,4 +536,51 @@ class SessionTest(unittest.TestCase):
             self.assertFalse(w.included_faces)
             self.assertIsNone(w.reference)
             self.assertFalse(w.excluded_faces or w.labels.included or w.labels.excluded)
+            w.include_all.click()
+            index = w.cast.cards.index(2)
+            point = w.cast.visualRect(index).center()
+            viewport = w.cast.viewport()
+            self.app.sendEvent(
+                viewport,
+                QContextMenuEvent(
+                    QContextMenuEvent.Mouse, point, viewport.mapToGlobal(point)
+                ),
+            )
+            menu = self.app.activePopupWidget()
+            (action,) = menu.actions()
+            self.assertEqual(action.text(), "Isolate to Identity")
+            action.trigger()
+            menu.close()
+            self.wait_for(lambda: len(w.grid.cards.items) == 1)
+            self.assertEqual(w.grid.cards.items[0]["media"], 3)
+            self.assertEqual(w.cast.cards.excluded, {1, 2, 4, 5})
+            self.assertEqual(w.cast.selectedIndexes(), [index])
+            w.close()
+            w = self.open_window([])
+            self.assertTrue(w.isolated)
+            self.assertEqual([i["media"] for i in w.grid.cards.items], [3])
+            w.exclude_all.click()
+            self.wait_for(lambda: not w.grid.cards.items)
+            self.assertEqual(len(w.cast.cards.excluded), 5)
+            w.invert_cast.click()
+            self.wait_for(lambda: len(w.grid.cards.items) == 5)
+            self.assertEqual(len(w.cast.selectedIndexes()), 5)
+            w.exclude_all.click()
+            w.invert_all.click()
+            w.close()
+
+            w = self.open_window([])
+            self.assertTrue(w.invert_all.isChecked())
+            self.assertIs(w.all_identities, True)
+            w.invert_all.click()
+            self.wait_for(lambda: not w.grid.cards.items)
+            self.assertIs(w.all_identities, False)
+            self.assertEqual(w.grid.cards.items, [])
+            w.labels.toggle("red", False)
+            w.include_all.click()
+            self.wait_for(lambda: len(w.grid.cards.items) == 1)
+            self.assertEqual(w.grid.cards.items[0]["title"], "red.jpg")
+            w.clear_cast.click()
+            self.assertIsNone(w.all_identities)
+            self.assertEqual(w.labels.included, {"red"})
             w.close()

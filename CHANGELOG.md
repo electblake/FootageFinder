@@ -7,11 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
 ### Added
 
+- Added a Windows x64 online installer with private Python environments and CPU or CUDA PyTorch selection.
+- Added automatic downloads and ONNX export for selected YOLO models in the user data directory.
+- Added a versioned installer build script and SHA-256 checksums.
 - Added recursive image and video indexing with a shared SQLite catalog and duplicate detection.
 - Added Casting with ArcFace identity groups, adjustable face distance and similar-face search.
 - Added multi-select filters to Casting and Labels with Ctrl+click exclusions and separate Invert filters and Clear filters buttons.
 - Added Open Images V7 labels for images, video thumbnails and sampled frames.
 - Added color palettes, visual similarity sorting and DBSCAN clustering.
-- Added favorites, Qt themes and session restoration for filters, selections and layout.
+- Added Qt themes and session restoration for filters, selections and layout.
+- Added live grid updates, Stop scan and Restart scan while keeping browsing and filtering available.
+- Added Include all identities and Exclude all identities buttons to Casting for filtering media by face presence.
+- Added Isolate to Identity to the Casting context menu to hide media containing other identities.
+- Added a resizable Preview Details dock with file properties, face crops, label confidence scores and color swatches.
+- Added full-resolution image previews and video playback with a seek slider and play/pause control.
+- Added Ctrl+A for filtered media and a right-click action to move selected files to the Recycle Bin.
+- Added drag and drop from the media grid into other apps for single files and multi-file selections.
+- Added a Colors tab with searchable palette swatches, matching file counts and saved include and exclude filters.
+- Added a Groups tab with visual cluster filters, adjustable radius and minimum neighbors, and persistent display names.
+- Added a saved YOLO detector choice in Labels. New models add to previous results, with shared labels counted once per file and completed runs cached per model and sampled frame.
+- Added an Invert filters checkbox beside the media type to swap Casting, Labels, Colors and Groups filters together.
+- Added a persistent Orientation filter for images and videos, with square media included in Landscape.
+
+### Changed
+
+- Computed visual groups across the indexed folders so filtering no longer changes cluster membership or numbering.
+- Added a persistent Frames per video setting that samples the midpoint of each equal segment, defaulting to one frame.
+- Combined face and label matches across active samples and averaged their visual features per video.
+- Displayed the analyzed frame count, timestamps and video duration in the selection details.
+- Loaded cached files before running new analyses and retained completed results across interrupted scans.

@@ -1,29 +1,66 @@
-"""Casting-style include and exclude controls for YOLO detections."""
+"""Casting-style include and exclude controls for YOLO detections and palette colors."""
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QAbstractListModel, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
+    QListView,
+    QMenu,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from .grid import exclusion_brush, thumbnail
+from .models import DETECTORS
 
 
-class LabelList(QListWidget):
+class FilterModel(QAbstractListModel):
+    """Create decorations only for visible rows, even with thousands of colors."""
+
+    def __init__(self, panel):
+        super().__init__(panel)
+        self.panel = panel
+        self.keys = []
+
+    def rowCount(self, parent=None):
+        return 0 if parent is not None and parent.isValid() else len(self.keys)
+
+    def data(self, index, role):
+        if not index.isValid():
+            return None
+        key = self.keys[index.row()]
+        panel = self.panel
+        if role == Qt.UserRole:
+            return key
+        if role == Qt.DisplayRole:
+            caption = panel.caption(key)
+            return caption + " · Excluded" if key in panel.excluded else caption
+        if role == Qt.DecorationRole:
+            return panel.decoration(key)
+        if role in (Qt.BackgroundRole, Qt.ForegroundRole):
+            if key in panel.excluded:
+                return exclusion_brush(role)
+            if key in panel.included:
+                color = (
+                    QPalette.Highlight
+                    if role == Qt.BackgroundRole
+                    else QPalette.HighlightedText
+                )
+                return panel.list.palette().brush(QPalette.Active, color)
+
+
+class FilterList(QListView):
     toggled = Signal(str, bool)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
-            item = self.itemAt(event.position().toPoint())
-            if item:
+            item = self.indexAt(event.position().toPoint())
+            if item.isValid():
                 self.toggled.emit(
                     item.data(Qt.UserRole), bool(event.modifiers() & Qt.ControlModifier)
                 )
@@ -32,47 +69,47 @@ class LabelList(QListWidget):
         super().mousePressEvent(event)
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key_Space, Qt.Key_Return) and self.currentItem():
+        if (
+            event.key() in (Qt.Key_Space, Qt.Key_Return)
+            and self.currentIndex().isValid()
+        ):
             self.toggled.emit(
-                self.currentItem().data(Qt.UserRole),
+                self.currentIndex().data(Qt.UserRole),
                 bool(event.modifiers() & Qt.ControlModifier),
             )
             return
         super().keyPressEvent(event)
 
 
-class Labels(QWidget):
+class FilterPanel(QWidget):
     changed = Signal()
-    requested = Signal(int, str, str)
 
-    def __init__(self):
+    def __init__(self, noun):
         super().__init__()
+        self.noun = noun
         self.included = set()
         self.excluded = set()
-        self.index = [{}, {}]
+        self.index = {}
         self.media = None
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("YOLOv8n · Open Images V7"))
         self.mode = QComboBox()
-        self.mode.addItems(["All labels", "Selected media", "Active filters"])
+        self.mode.addItems([f"All {noun}s", "Selected media", "Active filters"])
         layout.addWidget(self.mode)
-        self.frames = QCheckBox("Include later video frames")
-        self.frames.setToolTip(
-            "Off uses the video thumbnail. On also includes frames sampled every five seconds."
-        )
-        layout.addWidget(self.frames)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Find a label…")
+        self.search.setPlaceholderText(f"Find a {noun}…")
         self.search.setClearButtonEnabled(True)
         layout.addWidget(self.search)
-        self.list = LabelList()
+        self.list = FilterList()
+        self.model = FilterModel(self)
+        self.list.setModel(self.model)
+        self.list.setUniformItemSizes(True)
         self.list.setIconSize(QSize(52, 42))
-        self.list.setSelectionMode(QListWidget.MultiSelection)
+        self.list.setSelectionMode(QListView.NoSelection)
         layout.addWidget(self.list, 1)
         self.summary = QLabel()
         layout.addWidget(self.summary)
         hint = QLabel(
-            "Click to include any matching label. Ctrl+click to exclude. Click again to undo."
+            f"Click to include any matching {noun}. Ctrl+click to exclude. Click again to undo."
         )
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -82,39 +119,20 @@ class Labels(QWidget):
         self.clear = QPushButton("Clear filters")
         actions.addWidget(self.invert)
         actions.addWidget(self.clear)
-        self.run = QPushButton("Label selected media")
-        self.run.setToolTip("Run YOLO on the selected image or saved video thumbnail")
-        self.run.setEnabled(False)
-        layout.addWidget(self.run)
         self.mode.currentIndexChanged.connect(self.populate)
         self.search.textChanged.connect(self.populate)
-        self.frames.toggled.connect(self.source_changed)
         self.list.toggled.connect(self.toggle)
         self.clear.clicked.connect(self.clear_filters)
         self.invert.clicked.connect(self.swap)
-        self.run.clicked.connect(self.label_selected)
-
-    def label_selected(self):
-        self.run.setEnabled(False)
-        self.requested.emit(self.media["media"], self.media["path"], self.media["kind"])
 
     def set_index(self, index):
         self.index = index
-        self.reconcile()
-
-    def reconcile(self):
-        available = self.index[self.frames.isChecked()]
-        self.included.intersection_update(available)
-        self.excluded.intersection_update(available)
+        self.included.intersection_update(index)
+        self.excluded.intersection_update(index)
         self.populate()
-
-    def source_changed(self):
-        self.reconcile()
-        self.changed.emit()
 
     def selected(self, item):
         self.media = item
-        self.run.setEnabled(bool(item))
         if self.mode.currentIndex() == 1:
             self.populate()
 
@@ -141,43 +159,170 @@ class Labels(QWidget):
         self.populate()
         self.changed.emit()
 
+    def selected_keys(self):
+        return self.media[self.media_key]
+
+    def search_text(self, key):
+        return key
+
     def populate(self):
         scroll = self.list.verticalScrollBar()
         offset = scroll.value()
-        self.list.clear()
-        frames = self.frames.isChecked()
-        entries = self.index[frames]
-        term = self.search.text().casefold()
         mode = self.mode.currentIndex()
-        for label, entry in sorted(
-            entries.items(), key=lambda pair: (-pair[1]["count"], pair[0])
-        ):
-            if term not in label.casefold():
-                continue
-            if mode == 2 and label not in self.included and label not in self.excluded:
-                continue
-            if mode == 1:
-                if not self.media or label not in self.media["detections"]:
-                    continue
-                score = self.media["detections"][label][frames]
-                if score is None:
-                    continue
-                caption = f"{label} · {score:.0%}"
-                blob = self.media["thumb"]
-            else:
-                caption = f"{label} · {entry['count']}"
-                blob = entry["thumb"]
-            if label in self.excluded:
-                caption += " · Excluded"
-            item = QListWidgetItem(thumbnail(blob), caption, self.list)
-            item.setData(Qt.UserRole, label)
-            item.setSelected(label in self.included)
-            if label in self.excluded:
-                item.setBackground(exclusion_brush(Qt.BackgroundRole))
-                item.setForeground(exclusion_brush(Qt.ForegroundRole))
+        keys = self.index.keys()
+        if mode == 1:
+            keys = self.selected_keys() if self.media else ()
+        elif mode == 2:
+            keys = sorted(self.included | self.excluded)
+        term = self.search.text().casefold()
+        self.model.beginResetModel()
+        self.model.keys = [
+            key
+            for key in keys
+            if key in self.index and term in self.search_text(key).casefold()
+        ]
+        self.model.endResetModel()
         scroll.setValue(offset)
         self.summary.setText(
-            f"{self.list.count()} labels · {len(self.included)} included · {len(self.excluded)} excluded"
+            f"{len(self.model.keys)} {self.noun}s · {len(self.included)} included · {len(self.excluded)} excluded"
         )
         self.invert.setEnabled(bool(self.included or self.excluded))
         self.clear.setEnabled(self.invert.isEnabled())
+
+
+class Groups(FilterPanel):
+    def __init__(self, settings):
+        super().__init__("group")
+        self.settings = settings
+        self.groups = None
+        settings.beginGroup("groupNames")
+        self.names = {
+            key: settings.value(key, type=str) for key in settings.childKeys()
+        }
+        settings.endGroup()
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self.menu)
+
+    def set_groups(self, index, groups):
+        self.groups = groups
+        self.excluded = groups.resolve(self.excluded)
+        self.included = groups.resolve(self.included) - self.excluded
+        self.set_index(index)
+
+    def selected_keys(self):
+        media = str(self.media["media"])
+        if self.groups is None or media not in self.groups.by_media:
+            return ()
+        return (self.groups.by_media[media],)
+
+    def search_text(self, key):
+        return self.index[key]["title"]
+
+    def caption(self, key):
+        return f"{self.search_text(key)} · {self.index[key]['count']}"
+
+    def decoration(self, key):
+        return thumbnail(self.index[key]["thumb"])
+
+    def menu(self, position):
+        index = self.list.indexAt(position)
+        if not index.isValid():
+            return
+        key = index.data(Qt.UserRole)
+        entry = self.index[key]
+        menu = QMenu(self.list)
+        menu.addAction("Rename Group", lambda: self.rename(key, entry))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.list.viewport().mapToGlobal(position))
+
+    def rename(self, key, entry):
+        name, ok = QInputDialog.getText(
+            self,
+            "Rename Group",
+            "Display name (leave blank to reset)",
+            text=entry["title"],
+        )
+        if ok:
+            for anchor in entry["aliases"]:
+                self.settings.remove(f"groupNames/{anchor}")
+                del self.names[anchor]
+            if name.strip():
+                self.names[key] = name.strip()
+                self.settings.setValue(f"groupNames/{key}", name.strip())
+            self.settings.sync()
+            self.changed.emit()
+
+
+class Colors(FilterPanel):
+    media_key = "color_keys"
+
+    def __init__(self):
+        super().__init__("color")
+        self.search.setPlaceholderText("Find a color by hex code…")
+
+    def caption(self, key):
+        return f"{key} · {self.index[key]}"
+
+    def decoration(self, key):
+        return QColor(key)
+
+
+class Labels(FilterPanel):
+    media_key = "detections"
+    requested = Signal(int, str, str, str)
+
+    def __init__(self):
+        super().__init__("label")
+        self.detector = QComboBox()
+        self.detector.setAccessibleName("YOLO detection model")
+        self.detector.setToolTip(
+            "Used for Label selected media and the next scan. New models download on first use. Labels from earlier models are kept."
+        )
+        for model, title in DETECTORS.items():
+            self.detector.addItem(title, model)
+        self.layout().insertWidget(0, self.detector)
+        self.run = QPushButton("Label selected media")
+        self.run.setToolTip(
+            "Run YOLO on the selected image or all sampled video frames"
+        )
+        self.run.setEnabled(False)
+        self.layout().addWidget(self.run)
+        self.run.clicked.connect(self.label_selected)
+        self.detector.currentIndexChanged.connect(self.update_run)
+
+    def label_selected(self):
+        self.run.setEnabled(False)
+        self.requested.emit(
+            self.media["media"],
+            self.media["path"],
+            self.media["kind"],
+            self.detector.currentData(),
+        )
+
+    def set_index(self, index):
+        super().set_index(
+            dict(sorted(index.items(), key=lambda pair: (-pair[1]["count"], pair[0])))
+        )
+
+    def selected(self, item):
+        super().selected(item)
+        self.update_run()
+
+    def update_run(self):
+        done = (
+            self.media is not None
+            and self.detector.currentData() in self.media["complete_models"]
+        )
+        self.run.setText(
+            "Already labeled with this model" if done else "Label selected media"
+        )
+        self.run.setEnabled(self.media is not None and not done)
+
+    def caption(self, key):
+        if self.mode.currentIndex() == 1:
+            return f"{key} · {self.media['detections'][key]:.0%}"
+        return f"{key} · {self.index[key]['count']}"
+
+    def decoration(self, key):
+        source = self.media if self.mode.currentIndex() == 1 else self.index[key]
+        return thumbnail(source["thumb"])

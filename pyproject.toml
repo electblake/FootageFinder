@@ -14,10 +14,12 @@ dependencies = [
     "opencv-python-headless>=5.1.0.95",
     "pillow>=13.0.0",
     "platformdirs>=4.15.1",
+    "pyside6-addons==6.12.1",
     "pyside6-essentials>=6.12.1",
     "qt-themes==0.4.1",
     "scikit-learn>=1.10.0",
     "scipy>=1.18.1",
+    "send2trash>=2.2.0",
 ]
 
 [project.scripts]

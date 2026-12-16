@@ -1,5 +1,8 @@
-"""Local RGB inference with InsightFace buffalo_l and Open Images V7."""
+"""Local RGB inference with InsightFace buffalo_l and Ultralytics detectors."""
 
+import os
+import subprocess
+import sys
 from ast import literal_eval
 from pathlib import Path
 
@@ -9,6 +12,16 @@ import onnxruntime as ort
 
 FACE_MODELS = Path.home() / ".insightface/models/buffalo_l"
 OBJECT_MODEL = "yolov8n-oiv7.onnx"
+DETECTORS = {
+    f"{family.lower()}{size}{suffix}.onnx": f"{family}{size} · {dataset}"
+    for family, suffix, dataset in (
+        ("YOLOv8", "-oiv7", "Open Images V7"),
+        ("YOLOv8", "", "COCO"),
+        ("YOLO11", "", "COCO"),
+        ("YOLO26", "", "COCO"),
+    )
+    for size in "nsmlx"
+}
 TEMPLATE = np.float32(
     [
         [38.2946, 51.6963],
@@ -49,13 +62,53 @@ def anchors(stride):
 
 class Models:
     def __init__(self, data):
+        self.data = data
         self.detector = session(FACE_MODELS / "det_10g.onnx")
         self.encoder = session(FACE_MODELS / "w600k_r50.onnx")
-        self.yolo = session(data / OBJECT_MODEL)
+        self.active_model = None
+        self.centers = [anchors(s) for s in (8, 16, 32)]
+
+    def load_detector(self, model):
+        path = self.data / model
+        if not path.exists():
+            python = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+            runtime = self.data / "model-runtime"
+            if not runtime.exists():
+                subprocess.run(
+                    ["uv", "venv", "--python", sys.executable, runtime], check=True
+                )
+                subprocess.run(
+                    [
+                        "uv",
+                        "pip",
+                        "install",
+                        "--python",
+                        runtime / python,
+                        "--torch-backend",
+                        "cpu",
+                        "torch==2.11.0",
+                        "torchvision==0.26.0",
+                        "ultralytics==8.4.38",
+                        "onnx==1.21.0",
+                    ],
+                    check=True,
+                )
+            subprocess.run(
+                [
+                    runtime / python,
+                    "-I",
+                    Path(__file__).with_name("export_yolo.py"),
+                    path.with_suffix(".pt").resolve(),
+                ],
+                cwd=self.data,
+                check=True,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+        self.yolo = session(path)
         self.labels = literal_eval(
             self.yolo.get_modelmeta().custom_metadata_map["names"]
         )
-        self.centers = [anchors(s) for s in (8, 16, 32)]
+        self.active_model = model
 
     def faces(self, rgb):
         image, scale, _ = letterbox(rgb, False)
@@ -83,7 +136,9 @@ class Models:
             ]
             yield crop, vector / np.linalg.norm(vector), scores[j], boxes[j]
 
-    def objects(self, rgb):
+    def objects(self, rgb, model):
+        if model != self.active_model:
+            self.load_detector(model)
         image, scale, offset = letterbox(rgb, True)
         rows = infer(self.yolo, image / 255)[0][0].T
         rows = rows[rows[:, 4:].max(axis=1) > 0.35]
@@ -92,4 +147,5 @@ class Models:
         rows[:, :2] -= rows[:, 2:4] / 2 + offset
         boxes = (rows[:, :4] / scale).tolist()
         for j in cv2.dnn.NMSBoxesBatched(boxes, scores, labels, 0.35, 0.45):
-            yield self.labels[labels[j]], scores[j], boxes[j]
+            label = self.labels[labels[j]]
+            yield label[:1].upper() + label[1:], scores[j], boxes[j]

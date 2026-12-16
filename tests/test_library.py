@@ -1,14 +1,16 @@
 import shutil
 import unittest
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from unittest.mock import Mock
 
 import av
 import numpy as np
 from PIL import Image
 
-from footagefinder.catalog import DATA, Catalog, samples
+from footagefinder.catalog import DATA, Catalog, features, segment_frame
 from footagefinder.models import OBJECT_MODEL
 from footagefinder.search import Library, Query
 
@@ -19,7 +21,8 @@ def write_clip(path):
         stream.cctx.width, stream.cctx.height = 160, 120
         stream.cctx.pix_fmt = "yuv420p"
         for i in range(14):
-            image = Image.new("RGB", (160, 120), "red" if i < 10 else "blue")
+            color = "green" if i == 7 else "red" if i < 7 else "blue"
+            image = Image.new("RGB", (160, 120), color)
             for packet in stream.encode(av.VideoFrame.from_image(image)):
                 output.mux(packet)
         for packet in stream.encode():
@@ -27,25 +30,192 @@ def write_clip(path):
 
 
 class LibraryTest(unittest.TestCase):
+    def test_model_runs_per_frame_and_label_union(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        write_clip(root / "clip.mp4")
+        Image.new("RGB", (96, 96), "red").save(root / "still.png")
+        catalog = Catalog(root / "data")
+        self.addCleanup(catalog.db.close)
+        catalog.models = Mock()
+        catalog.models.faces.return_value = ()
+        box = [1, 2, 3, 4]
+        second = "yolo11n.onnx"
+        catalog.models.objects.side_effect = lambda rgb, model: (
+            [("Person", 0.65, box), ("Person", 0.5, box), ("Human face", 0.9, box)]
+            if model == OBJECT_MODEL
+            else [("Person", 0.85, box), ("Tie", 0.6, box)]
+        )
+
+        def scan(model, frames):
+            catalog.object_model = model
+            return catalog.scan([root], lambda *_: None, Event(), frames)
+
+        self.assertEqual(scan(OBJECT_MODEL, 1), 2)
+        self.assertEqual(scan(second, 3), 2)
+        self.assertEqual(scan(second, 3), 0)
+        self.assertEqual(scan(OBJECT_MODEL, 3), 1)
+        self.assertEqual(scan(second, 3), 0)
+        self.assertEqual(catalog.models.objects.call_count, 8)
+        self.assertEqual(catalog.models.faces.call_count, 4)
+        library = Library(catalog.db)
+        self.assertEqual(library.label_index["Person"]["count"], 2)
+        for item in library.items:
+            self.assertEqual(set(item["object_models"]), {OBJECT_MODEL, second})
+            self.assertEqual(
+                item["detections"], {"Person": 0.85, "Human face": 0.9, "Tie": 0.6}
+            )
+            self.assertEqual(
+                item["label_hits"]["Person"][0], 6 if item["kind"] == "Video" else 2
+            )
+        (movie,) = library.search(Query(kind="Video"))
+        self.assertFalse(
+            catalog.relabel(movie["media"], root / "offline.mp4", "Video", second)
+        )
+        self.assertEqual(catalog.models.objects.call_count, 8)
+        (refreshed,) = Library(catalog.db).search(Query(kind="Video"))
+        self.assertEqual(refreshed["detections"], movie["detections"])
+        self.assertEqual(refreshed["label_hits"], movie["label_hits"])
+
+    def test_orientation_by_media_type(self):
+        with TemporaryDirectory() as folder:
+            db = Catalog(Path(folder)).db
+            for kind in ("Image", "Video"):
+                for width in (99, 100, 101):
+                    media = db.execute(
+                        "INSERT INTO media(kind,width,height,palette,features) VALUES(?,?,100,'[]',?)",
+                        (kind, width, bytes(876)),
+                    ).lastrowid
+                    path = f"{kind}-{width}"
+                    db.execute(
+                        "INSERT INTO files(path,media) VALUES(?,?)", (path, media)
+                    )
+                    db.execute("INSERT INTO scope VALUES(?)", (path,))
+            library = Library(db)
+            self.assertEqual(len(library.search(Query())), 6)
+            for kind in ("Image", "Video"):
+                for orientation, widths in (
+                    ("Portrait", [99]),
+                    ("Landscape", [100, 101]),
+                ):
+                    items = library.search(Query(kind=kind, orientation=orientation))
+                    self.assertEqual(sorted(i["width"] for i in items), widths)
+            db.close()
+
+    def test_segment_midpoints_and_resampling(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            data = root / "data"
+            data.mkdir()
+            shutil.copyfile(DATA / OBJECT_MODEL, data / OBJECT_MODEL)
+            path = root / "segments.mp4"
+            with av.open(str(path), "w") as output:
+                stream = output.add_stream("mpeg4", rate=10)
+                stream.cctx.width, stream.cctx.height = 160, 120
+                stream.cctx.pix_fmt = "yuv420p"
+                for i in range(60):
+                    image = Image.new(
+                        "RGB", (160, 120), ("red", "green", "blue")[i // 20]
+                    )
+                    for packet in stream.encode(av.VideoFrame.from_image(image)):
+                        output.mux(packet)
+                for packet in stream.encode():
+                    output.mux(packet)
+
+            with av.open(str(path)) as video:
+                stream = video.streams.video[0]
+                for count, expected in [
+                    (1, [3]),
+                    (2, [1.5, 4.5]),
+                    (3, [1, 3, 5]),
+                    (10, [0.3, 0.9, 1.5, 2.1, 2.7, 3.3, 3.9, 4.5, 5.1, 5.7]),
+                ]:
+                    times = [
+                        segment_frame(video, stream, i, count)[1] for i in range(count)
+                    ]
+                    self.assertEqual(times, expected)
+
+            c = Catalog(data)
+
+            def scan(n):
+                return c.scan([root], lambda *_: None, Event(), n)
+
+            self.assertEqual(scan(1), 1)
+            (original,) = Library(c.db).items
+            media = original["media"]
+            self.assertEqual(scan(3), 1)
+            self.assertEqual(scan(3), 0)
+            c.db.execute(
+                "INSERT INTO objects VALUES(?,1,'Dress',0.9,'[]',?)",
+                (media, OBJECT_MODEL),
+            )
+            c.db.execute(
+                "INSERT INTO objects VALUES(?,5,'Jeans',0.8,'[]',?)",
+                (media, OBJECT_MODEL),
+            )
+            lib = Library(c.db)
+            (movie,) = lib.items
+            self.assertEqual(movie["media"], media)
+            self.assertEqual(movie["sample_times"], [1.0, 3.0, 5.0])
+            self.assertTrue({"Dress", "Jeans"} <= movie["objects"])
+            c.db.execute(
+                "INSERT INTO faces(media,seconds,score,embedding) VALUES(?,1,1,?)",
+                (media, np.float32([1, 0]).tobytes()),
+            )
+            face_id = c.db.execute(
+                "SELECT id FROM faces WHERE media=?", (media,)
+            ).fetchone()[0]
+            c.name_group([face_id], "Test identity")
+            self.assertEqual(
+                len(Library(c.db).search(Query(included_faces=(face_id,)))), 1
+            )
+            vectors = [
+                np.frombuffer(row[0], "f")
+                for row in c.db.execute(
+                    "SELECT features FROM video_frames ORDER BY seconds"
+                )
+            ]
+            self.assertEqual(len(vectors), 3)
+            np.testing.assert_allclose(lib.features[media], np.mean(vectors, axis=0))
+            self.assertEqual(scan(2), 1)
+            (movie,) = Library(c.db).items
+            self.assertEqual(movie["sample_times"], [1.5, 4.5])
+            self.assertTrue(movie["objects"].isdisjoint({"Dress", "Jeans"}))
+            self.assertNotIn(face_id, Library(c.db).faces)
+            self.assertEqual(scan(3), 1)
+            self.assertEqual(Library(c.db).faces[face_id]["title"], "Test identity")
+            self.assertFalse(c.relabel(media, root / "offline.mp4", "Video"))
+            self.assertTrue(
+                c.db.execute(
+                    "SELECT 1 FROM objects WHERE label IN ('Dress','Jeans')"
+                ).fetchone()
+            )
+            self.assertEqual(scan(1), 1)
+            (movie,) = Library(c.db).items
+            self.assertEqual(movie["thumb"], original["thumb"])
+            self.assertEqual(movie["sample_times"], [3.0])
+            c.db.close()
+
     def test_face_distance_and_names(self):
         with TemporaryDirectory() as folder:
             catalog = Catalog(Path(folder))
             db = catalog.db
             for i, vector in enumerate(((1, 0), (0.8, 0.6), (0, 1)), 1):
                 db.execute(
-                    "INSERT INTO media(id,palette,features) VALUES(?, '[]', ?)",
+                    "INSERT INTO media(id,kind,palette,features) VALUES(?, 'Image', '[]', ?)",
                     (i, bytes(876)),
                 )
                 db.execute("INSERT INTO files(path,media) VALUES(?,?)", (str(i), i))
                 db.execute("INSERT INTO scope VALUES(?)", (str(i),))
                 db.execute(
-                    "INSERT INTO faces(media,score,embedding) VALUES(?,?,?)",
+                    "INSERT INTO faces(media,score,seconds,embedding) VALUES(?,?,0,?)",
                     (i, i / 4, np.float32(vector).tobytes()),
                 )
             catalog.name_group([1], "Alex")
             catalog.name_group([2], "Sam")
             library = Library(db, 10)
             self.assertEqual(len(library.identities), 3)
+            self.assertEqual(len(library.search(Query(has_faces=True))), 3)
+            self.assertEqual(library.search(Query(has_faces=False)), [])
             changes = db.total_changes
             library.regroup(30)
             self.assertEqual(len(library.identities), 2)
@@ -85,9 +255,11 @@ class LibraryTest(unittest.TestCase):
             shutil.copyfile(still, copy)
             video = parent / "video.mp4"
             write_clip(video)
-            frames = list(samples(video))
-            self.assertEqual([s for s, _ in frames], [0.0, 5.0])
-            self.assertGreater(frames[1][1].getpixel((0, 0))[2], 230)
+            with av.open(str(video)) as container:
+                stream = container.streams.video[0]
+                frame, timestamp = segment_frame(container, stream, 0, 1)
+                self.assertEqual(timestamp, 3.5)
+                self.assertGreater(frame.to_image().getpixel((0, 0))[1], 115)
             c = Catalog(data)
             progress = []
 
@@ -101,41 +273,54 @@ class LibraryTest(unittest.TestCase):
             self.assertEqual(progress[-1], (3, 3, 1))
             library = Library(c.db)
             self.assertEqual(len(library.items), 3)
+            self.assertEqual(library.search(Query(has_faces=True)), [])
+            self.assertEqual(len(library.search(Query(has_faces=False))), 3)
             (movie,) = library.search(Query(kind="Video"))
+            self.assertEqual(movie["sample_times"], [3.5])
+            (stored,) = c.db.execute(
+                "SELECT seconds,image FROM video_frames"
+            ).fetchall()
+            self.assertEqual(stored["seconds"], 3.5)
+            with Image.open(BytesIO(stored["image"])) as saved:
+                np.testing.assert_array_equal(
+                    library.features[movie["media"]], features(saved)
+                )
+            with Image.open(BytesIO(movie["thumb"])) as preview:
+                self.assertGreater(preview.getpixel((0, 0))[1], 115)
+            self.assertGreater(movie["colors"][0][1], 115)
             c.db.executemany(
-                "INSERT INTO objects VALUES(?,?,?,?,?)",
+                "INSERT INTO objects VALUES(?,?,?,?,?,?)",
                 [
-                    (movie["media"], 0, "Dress", 0.6, "[]"),
-                    (movie["media"], 5, "Dress", 0.9, "[]"),
-                    (movie["media"], 5, "Jeans", 0.7, "[]"),
+                    (movie["media"], 3.5, "Dress", 0.6, "[]", OBJECT_MODEL),
+                    (movie["media"], 3.5, "Dress", 0.9, "[]", OBJECT_MODEL),
+                    (movie["media"], 3.5, "Jeans", 0.7, "[]", OBJECT_MODEL),
                 ],
             )
             labeled = Library(c.db)
-            self.assertEqual(labeled.label_index[0]["Dress"]["count"], 1)
-            self.assertEqual(labeled.label_index[1]["Dress"]["count"], 1)
-            self.assertEqual(labeled.search(Query(included_labels={"Jeans"})), [])
+            self.assertEqual(labeled.label_index["Dress"]["count"], 1)
+            self.assertEqual(labeled.label_index["Dress"]["score"], 0.9)
             self.assertEqual(
                 len(labeled.search(Query(included_labels={"Dress", "Jeans"}))), 1
             )
             self.assertEqual(
                 labeled.search(
-                    Query(
-                        included_labels={"Dress"},
-                        excluded_labels={"Jeans"},
-                        all_frames=True,
-                    )
+                    Query(included_labels={"Dress"}, excluded_labels={"Jeans"})
                 ),
                 [],
             )
-            c.relabel(movie["media"], movie["path"], movie["kind"])
-            labeled.load_labels(c.db)
-            labeled.set_label_source(False)
-            self.assertNotIn("Dress", labeled.label_index[0])
-            self.assertEqual(
-                len(labeled.search(Query(included_labels={"Jeans"}, all_frames=True))),
-                1,
+            # Relabeling must only read the saved frame, even when the original is offline.
+            c.models.objects = Mock(return_value=[("Tie", 0.85, [0, 0, 1, 1])])
+            c.relabel(
+                movie["media"],
+                parent / "unavailable.mp4",
+                movie["kind"],
+                "yolo11n.onnx",
             )
-            self.assertEqual(labeled.label_index[1]["Dress"]["score"], 0.9)
+            labeled.load_labels(c.db)
+            labeled.update_tags(labeled.items)
+            self.assertIn("Dress", labeled.label_index)
+            self.assertIn("Tie", labeled.label_index)
+            self.assertEqual(len(labeled.search(Query(included_labels={"Jeans"}))), 1)
             self.assertAlmostEqual(movie["duration"], 7.0)
             self.assertEqual(len(library.features[movie["media"]]), 219)
             self.assertEqual(len(library.search(Query(text="one"))), 1)
@@ -145,7 +330,6 @@ class LibraryTest(unittest.TestCase):
             self.assertEqual(
                 [i["caption"] for i in ordered], ["Group 1", "Group 1", "Ungrouped"]
             )
-            c.db.execute("UPDATE media SET starred=1 WHERE kind='Image'")
             c.db.commit()
             c.db.close()
             c = Catalog(data)
@@ -157,11 +341,12 @@ class LibraryTest(unittest.TestCase):
                 ).fetchone()[0],
                 2,
             )
-            self.assertEqual(len(Library(c.db).search(Query(starred=True))), 2)
+            self.assertEqual(c.scan([parent], lambda *_: None, Event(), 3), 1)
+            self.assertEqual(c.scan([parent], lambda *_: None, Event(), 3), 0)
+            self.assertEqual(scan(parent), 1)
             self.assertEqual(scan(child), 0)
             self.assertEqual(len(Library(c.db).items), 1)
             Image.new("RGB", (70, 100), "green").save(still)
             self.assertEqual(scan(parent), 1)
-            self.assertEqual(len(Library(c.db).search(Query(starred=True))), 1)
             self.assertEqual(c.db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             c.db.close()

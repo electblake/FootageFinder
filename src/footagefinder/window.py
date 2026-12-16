@@ -6,14 +6,13 @@ from platformdirs import user_config_path
 from PySide6.QtCore import (
     QItemSelection,
     QItemSelectionModel,
-    QObject,
     QSettings,
+    QSignalBlocker,
     Qt,
     QThread,
     QTimer,
     QUrl,
     Signal,
-    Slot,
 )
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
@@ -29,6 +28,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QMainWindow,
+    QMenu,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -40,80 +41,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .catalog import DATA, Catalog
-from .grid import CastingGrid, Grid
-from .labels import Labels
-from .search import DEFAULT_DISTANCE, SORTS, WEIGHTS, Library, Query
+from .catalog import DATA
+from .grid import CastingGrid, MediaGrid
+from .labels import Colors, Groups, Labels
+from .models import OBJECT_MODEL
+from .preview import PreviewDetails
+from .search import DEFAULT_DISTANCE, SORTS, WEIGHTS, Query
 from .themes import ThemeDialog
+from .workers import Grouper, Indexer, Worker
 
 CONFIG = user_config_path("FootageFinder", appauthor=False)
-
-
-class Worker(QObject):
-    progress = Signal(int, int, int)
-    loaded = Signal(object, object, object, object)
-    results = Signal(object)
-
-    def __init__(self, data, distance):
-        super().__init__()
-        self.distance = distance
-        self.data = data
-        self.catalog = None
-
-    @Slot(object, object, int)
-    def scan(self, roots, stop, distance):
-        self.distance = distance
-        if self.catalog is None:
-            self.catalog = Catalog(self.data)
-        self.catalog.scan([Path(p).resolve() for p in roots], self.progress.emit, stop)
-        self.reload()
-
-    def reload(self):
-        self.library = Library(self.catalog.db, self.distance)
-        self.publish()
-
-    @Slot(int)
-    def regroup(self, distance):
-        self.distance = distance
-        if self.catalog is not None:
-            self.library.regroup(distance)
-            self.publish()
-
-    @Slot(object, str)
-    def name_group(self, face_ids, name):
-        self.catalog.name_group(face_ids, name)
-        self.reload()
-
-    def publish(self):
-        self.loaded.emit(
-            self.library.identities,
-            list(self.library.faces.values()),
-            self.library.label_index,
-            self.library.features.keys(),
-        )
-
-    @Slot(int, str, str)
-    def relabel(self, media, path, kind):
-        self.catalog.relabel(media, path, kind)
-        self.library.load_labels(self.catalog.db)
-        self.library.set_label_source(self.library.all_frames)
-        self.publish()
-
-    @Slot(object)
-    def search(self, query):
-        self.results.emit(self.library.search(query))
-
-    @Slot(str, object)
-    def edit(self, sql, args):
-        with self.catalog.db:
-            self.catalog.db.execute(sql, args)
-        self.reload()
-
-    @Slot()
-    def close(self):
-        if self.catalog is not None:
-            self.catalog.db.close()
-        QThread.currentThread().quit()
 
 
 def button(title, callback):
@@ -137,11 +74,11 @@ def row(layout, *widgets):
 
 
 class Window(QMainWindow):
+    deleteRequested = Signal(object, object)
     regroupRequested = Signal(int)
     nameRequested = Signal(object, str)
-    scanRequested = Signal(object, object, int)
-    queryRequested = Signal(object)
-    edited = Signal(str, object)
+    scanRequested = Signal(object, object, int, int, str)
+    queryRequested = Signal(object, object)
     closing = Signal()
 
     def __init__(self, roots, data=DATA, config=CONFIG):
@@ -156,25 +93,46 @@ class Window(QMainWindow):
                 self.settings.value("appearance/theme", "github_light", type=str)
             ]
         )
-        self.menuBar().addMenu("&View").addAction("&Theme...", self.show_theme)
+        view = self.menuBar().addMenu("&View")
+        view.addAction("&Theme...", self.show_theme)
+        self.preview = PreviewDetails(self)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.preview)
+        view.addAction(self.preview.toggleViewAction())
+        self.resizeDocks([self.preview], [350], Qt.Horizontal)
         self.stop = Event()
         self.face = self.reference = None
         self.ready = False
-        self.thread = QThread(self)
-        distance = self.settings.value("faceDistance", DEFAULT_DISTANCE, type=int)
-        self.worker = Worker(data, distance)
+        self.active = None
+        self.scanning = False
+        self.last_query = None
+        self.worker = Worker(
+            self.settings.value("faceDistance", DEFAULT_DISTANCE, type=int)
+        )
+        distance = self.worker.distance
+        self.indexer = Indexer(data)
+        self.grouper = Grouper()
+        self.threads = []
+        for task in (self.indexer, self.worker, self.grouper):
+            thread = QThread(self)
+            task.moveToThread(thread)
+            thread.finished.connect(task.deleteLater)
+            self.threads.append(thread)
+            thread.start()
         self.regroupRequested.connect(self.worker.regroup)
-        self.nameRequested.connect(self.worker.name_group)
-        self.worker.moveToThread(self.thread)
-        self.scanRequested.connect(self.worker.scan)
+        self.nameRequested.connect(self.indexer.name_group)
+        self.scanRequested.connect(self.indexer.scan)
+        self.deleteRequested.connect(self.indexer.delete_files)
         self.queryRequested.connect(self.worker.search)
-        self.edited.connect(self.worker.edit)
+        self.closing.connect(self.indexer.close)
         self.closing.connect(self.worker.close)
-        self.worker.progress.connect(self.progress)
+        self.worker.cluster.connect(self.grouper.group)
+        self.grouper.grouped.connect(self.worker.grouped)
+        self.indexer.progress.connect(self.progress)
+        self.indexer.batch.connect(self.worker.receive)
+        self.indexer.finished.connect(self.worker.finish)
+        self.indexer.finished.connect(self.finished)
         self.worker.loaded.connect(self.loaded)
         self.worker.results.connect(self.show_results)
-        self.thread.finished.connect(self.worker.deleteLater)
-        self.thread.start()
         self.split = QSplitter()
         self.setCentralWidget(self.split)
         sidebar = QScrollArea()
@@ -203,8 +161,15 @@ class Window(QMainWindow):
             button("Add folder...", self.add_folder),
             button("Remove", self.remove_folder),
         )
+        self.frame_count = QSpinBox()
+        self.frame_count.setRange(1, 2_147_483_647)
+        self.frame_count.setValue(self.settings.value("framesPerVideo", 1, type=int))
+        self.frame_count.setToolTip(
+            "Click Index folders to analyze the middle of each equal segment. Two frames sample 25% and 75%."
+        )
+        row(left, QLabel("Frames per video"), self.frame_count)
         self.scan_button = button("Index folders", self.scan)
-        self.cancel = button("Stop", self.stop.set)
+        self.cancel = button("Stop scan", self.stop_scan)
         self.cancel.setEnabled(False)
         row(left, self.scan_button, self.cancel)
         self.bar = QProgressBar()
@@ -218,6 +183,9 @@ class Window(QMainWindow):
         left = QVBoxLayout(similarity)
         form = QFormLayout()
         left.addLayout(form)
+        self.groups = Groups(self.settings)
+        grouping = QFormLayout()
+        self.groups.layout().insertLayout(0, grouping)
         self.controls = {}
         for name, value in [*WEIGHTS.items(), ("Radius", 0.25), ("Min. neighbors", 3)]:
             control = QSpinBox() if name == "Min. neighbors" else QDoubleSpinBox()
@@ -230,9 +198,17 @@ class Window(QMainWindow):
                 )
                 control.setSingleStep(0.01 if name == "Radius" else 0.1)
             control.setValue(self.settings.value(name, value, type=type(value)))
-            form.addRow(name, control)
+            if name in WEIGHTS:
+                form.addRow(name, control)
+            else:
+                grouping.addRow(name, control)
             self.controls[name] = control
-        left.addWidget(button("Cluster and sort", self.cluster))
+        hint = QLabel(
+            "Ungrouped files have too few similar neighbors nearby. Increase Radius or lower Min. neighbors to group more files. The count includes the file itself."
+        )
+        hint.setWordWrap(True)
+        self.groups.layout().insertWidget(1, hint)
+        self.groups.layout().insertWidget(2, button("Cluster and sort", self.cluster))
         self.similar = button("Find similar to selected", self.nearest)
         left.addWidget(self.similar)
         left.addWidget(button("Restore name order", self.restore_order))
@@ -242,15 +218,30 @@ class Window(QMainWindow):
         middle = QVBoxLayout(center)
         self.count = QLabel("Library")
         self.kind = combo(["All media", "Image", "Video"])
+        self.orientation = combo(["All", "Portrait", "Landscape"])
+        self.orientation.setAccessibleName("Orientation")
+        self.orientation.setToolTip("Landscape includes square images and videos.")
         self.sort = combo(SORTS)
         self.sort.setCurrentText(self.settings.value("sort", "Name"))
-        self.starred = QCheckBox("Favorites only")
-        row(middle, self.count, self.kind, self.starred, self.sort)
+        self.invert_all = QCheckBox("Invert filters")
+        self.invert_all.setToolTip(
+            "Swap included and excluded identities, labels, colors and groups"
+        )
+        row(
+            middle,
+            self.count,
+            self.kind,
+            QLabel("Orientation"),
+            self.orientation,
+            self.invert_all,
+        )
         self.search = QLineEdit()
         self.search.setClearButtonEnabled(True)
         self.search.setPlaceholderText("Search filenames, paths, people and objects…")
-        middle.addWidget(self.search)
-        self.grid = Grid(184, 180)
+        row(middle, self.search, self.sort).setStretch(0, 1)
+        self.grid = MediaGrid(184, 180)
+        self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.grid.customContextMenuRequested.connect(self.media_menu)
         middle.addWidget(self.grid, 1)
         self.details = QLabel("Double-click a thumbnail to open the original.")
         self.details.setWordWrap(True)
@@ -258,20 +249,25 @@ class Window(QMainWindow):
         self.details.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.colors = QComboBox()
         self.colors.setAccessibleName("Dominant colors")
-        self.star = button("Favorite", self.favorite)
-        row(middle, self.details, self.colors, self.star).setStretch(0, 1)
+        row(middle, self.details, self.colors).setStretch(0, 1)
         self.tabs = QTabWidget()
         self.tabs.setMinimumWidth(285)
         self.split.addWidget(self.tabs)
         right = QWidget()
         self.tabs.addTab(right, "Casting")
         self.labels = Labels()
-        self.tabs.addTab(self.labels, "Labels")
-        self.labels.frames.setChecked(
-            self.settings.value("labelFrames", False, type=bool)
+        detector = self.labels.detector
+        detector.setCurrentIndex(
+            detector.findData(self.settings.value("labels/detector", OBJECT_MODEL))
         )
-        self.labels.requested.connect(self.worker.relabel)
+        self.tabs.addTab(self.labels, "Labels")
+        self.labels.requested.connect(self.indexer.relabel)
         self.labels.changed.connect(self.refresh)
+        self.color_filters = Colors()
+        self.tabs.addTab(self.color_filters, "Colors")
+        self.color_filters.changed.connect(self.refresh)
+        self.tabs.addTab(self.groups, "Groups")
+        self.groups.changed.connect(self.refresh)
         self.tabs.setCurrentIndex(self.settings.value("panel", 0, type=int))
         cast = QVBoxLayout(right)
         self.casting = QLabel("Casting")
@@ -295,8 +291,13 @@ class Window(QMainWindow):
         self.cast.setSelectionMode(CastingGrid.NoSelection)
         self.included_faces = set()
         self.excluded_faces = set()
+        self.all_identities = None
+        self.isolated = False
+        self.reverse_match = False
         self.face_by_id = {}
         self.cast.excludeClicked.connect(self.toggle_exclusion)
+        self.cast.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.cast.customContextMenuRequested.connect(self.casting_menu)
         cast.addWidget(self.cast, 1)
         self.exclusion_hint = QLabel(
             "Click to include any matching identity. Ctrl+click to exclude. Repeat to undo."
@@ -306,6 +307,15 @@ class Window(QMainWindow):
         self.match = QLabel()
         self.match.setWordWrap(True)
         cast.addWidget(self.match)
+        self.include_all = button(
+            "Include all identities", lambda: self.filter_all(True)
+        )
+        self.exclude_all = button(
+            "Exclude all identities", lambda: self.filter_all(False)
+        )
+        self.include_all.setToolTip("Show only files with at least one detected face")
+        self.exclude_all.setToolTip("Show only files without detected faces")
+        row(cast, self.include_all, self.exclude_all)
         self.invert_cast = button("Invert filters", self.invert_faces)
         self.clear_cast = button("Clear filters", self.clear_face)
         row(cast, self.invert_cast, self.clear_cast)
@@ -322,18 +332,31 @@ class Window(QMainWindow):
         if self.settings.contains("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
             self.split.restoreState(self.settings.value("split"))
+        if self.settings.contains("dockState"):
+            self.restoreState(self.settings.value("dockState"))
+            self.preview.split.restoreState(self.settings.value("preview/split"))
         self.mode.setCurrentIndex(self.settings.value("casting/mode", 0, type=int))
         self.labels.mode.setCurrentIndex(
             self.settings.value("labels/mode", 0, type=int)
+        )
+        self.color_filters.mode.setCurrentIndex(
+            self.settings.value("colors/mode", 0, type=int)
+        )
+        self.groups.mode.setCurrentIndex(
+            self.settings.value("groups/mode", 0, type=int)
         )
         if same_session:
             self.restore_filters()
         self.timer = QTimer(self, interval=200, singleShot=True)
         self.timer.timeout.connect(self.refresh)
+        self.tabs.currentChanged.connect(self.tab_changed)
+        for control in self.controls.values():
+            control.valueChanged.connect(lambda: self.timer.start())
         self.search.textChanged.connect(lambda: self.timer.start())
         self.sort.activated.connect(self.change_order)
         self.kind.currentIndexChanged.connect(self.refresh)
-        self.starred.toggled.connect(self.refresh)
+        self.orientation.currentIndexChanged.connect(self.refresh)
+        self.invert_all.toggled.connect(self.invert_filters)
         self.threshold.valueChanged.connect(self.refresh)
         self.grid.selectionModel().currentChanged.connect(self.selected)
         self.grid.doubleClicked.connect(
@@ -349,15 +372,28 @@ class Window(QMainWindow):
         if self.roots.count():
             self.scan()
 
+    def tab_changed(self):
+        if self.tabs.currentWidget() is self.groups:
+            self.refresh()
+
     def restore_filters(self):
         s = self.settings
+        if s.contains("session/allIdentities"):
+            self.all_identities = s.value("session/allIdentities", type=bool)
         self.roots.setCurrentRow(s.value("session/folderRow", type=int))
         self.search.setText(s.value("session/search", type=str))
         self.kind.setCurrentText(s.value("session/kind", type=str))
-        self.starred.setChecked(s.value("session/favorites", type=bool))
+        self.orientation.setCurrentText(s.value("session/orientation", "All", type=str))
+        self.invert_all.setChecked(s.value("session/invertFilters", False, type=bool))
         self.labels.search.setText(s.value("session/labelSearch", type=str))
         self.labels.included = set(s.value("session/includedLabels", type=list))
         self.labels.excluded = set(s.value("session/excludedLabels", type=list))
+        self.color_filters.search.setText(s.value("session/colorSearch", type=str))
+        self.color_filters.included = set(s.value("session/includedColors", type=list))
+        self.color_filters.excluded = set(s.value("session/excludedColors", type=list))
+        self.groups.search.setText(s.value("session/groupSearch", type=str))
+        self.groups.included = set(s.value("session/includedGroups", type=list))
+        self.groups.excluded = set(s.value("session/excludedGroups", type=list))
 
     def restore_anchors(self, media_ids):
         s = self.settings
@@ -365,6 +401,8 @@ class Window(QMainWindow):
         self.included_faces = faces.keys() & {
             int(i) for i in s.value("session/includedFaces", [], type=list)
         }
+        self.isolated = s.value("session/isolated", False, type=bool)
+        self.reverse_match = s.value("session/reverseMatch", False, type=bool)
         self.excluded_faces = faces.keys() & {
             int(i) for i in s.value("session/excludedFaces", type=list)
         }
@@ -383,6 +421,8 @@ class Window(QMainWindow):
             "media": self.grid,
             "casting": self.cast,
             "labels": self.labels.list,
+            "colors": self.color_filters.list,
+            "groups": self.groups.list,
             "sources": self.roots,
             "sidebar": self.split.widget(0),
         }
@@ -390,13 +430,24 @@ class Window(QMainWindow):
     def save_session(self):
         s = self.settings
         s.remove("session")
+        if self.all_identities is not None:
+            s.setValue("session/allIdentities", self.all_identities)
         s.setValue("session/folderRow", self.roots.currentRow())
         s.setValue("session/search", self.search.text())
         s.setValue("session/kind", self.kind.currentText())
-        s.setValue("session/favorites", self.starred.isChecked())
+        s.setValue("session/orientation", self.orientation.currentText())
+        s.setValue("session/invertFilters", self.invert_all.isChecked())
+        s.setValue("session/isolated", self.isolated)
+        s.setValue("session/reverseMatch", self.reverse_match)
         s.setValue("session/labelSearch", self.labels.search.text())
         s.setValue("session/includedLabels", sorted(self.labels.included))
         s.setValue("session/excludedLabels", sorted(self.labels.excluded))
+        s.setValue("session/colorSearch", self.color_filters.search.text())
+        s.setValue("session/includedColors", sorted(self.color_filters.included))
+        s.setValue("session/excludedColors", sorted(self.color_filters.excluded))
+        s.setValue("session/groupSearch", self.groups.search.text())
+        s.setValue("session/includedGroups", sorted(self.groups.included))
+        s.setValue("session/excludedGroups", sorted(self.groups.excluded))
         s.setValue(
             "session/excludedFaces", [str(i) for i in sorted(self.excluded_faces)]
         )
@@ -427,6 +478,8 @@ class Window(QMainWindow):
         dialog = ThemeDialog(self.themes, self.settings, self)
         dialog.exec()
         self.labels.populate()
+        self.color_filters.populate()
+        self.groups.populate()
         dialog.deleteLater()
 
     def folders(self):
@@ -445,52 +498,81 @@ class Window(QMainWindow):
         self.roots.takeItem(self.roots.currentRow())
 
     def scan(self):
-        self.group_timer.stop()
-        self.stop.clear()
-        self.ready = False
+        self.stop.set()
+        self.stop = Event()
+        self.scanning = True
         self.cancel.setEnabled(True)
-        self.scan_button.setEnabled(False)
-        self.split.widget(1).setEnabled(False)
-        self.split.widget(2).setEnabled(False)
+        self.scan_button.setText("Restart scan")
         self.status.setText("Discovering media…")
         self.bar.setRange(0, 0)
-        self.reference = None
-        self.clear_face()
-        self.scanRequested.emit(self.folders(), self.stop, self.distance.value())
+        self.scanRequested.emit(
+            [Path(p) for p in self.folders()],
+            self.stop,
+            self.distance.value(),
+            self.frame_count.value(),
+            self.labels.detector.currentData(),
+        )
 
-    def progress(self, i, total, new):
-        self.bar.setRange(0, total)
+    def stop_scan(self):
+        self.stop.set()
+        self.status.setText("Stopping scan…")
+
+    def progress(self, stop, i, total, new):
+        if stop is not self.stop:
+            return
+        self.bar.setRange(0, max(1, total))
         self.bar.setValue(i)
-        self.status.setText(f"{i} / {total} files · {new} new · {i - new} reused")
+        self.status.setText(f"{i} / {total} files · {new} updated · {i - new} reused")
 
-    def loaded(self, identities, faces, objects, media_ids):
+    def finished(self, stop):
+        if stop is not self.stop:
+            return
+        self.scanning = False
+        self.scan_button.setText("Index folders")
+        self.cancel.setEnabled(False)
+        if stop.is_set():
+            self.bar.setRange(0, max(1, self.bar.maximum()))
+            self.status.setText(f"Stopped · {self.bar.value()} files ready")
+
+    def loaded(self, stop, identities, faces, objects, colors, media_ids):
+        if stop is not self.stop:
+            return
+        self.active = stop
         self.labels.set_index(objects)
+        self.color_filters.set_index(colors)
         self.identities, self.faces = identities, faces
         self.face_by_id = {f["id"]: f for f in faces}
         if self.restoring:
             self.restore_anchors(media_ids)
+        self.included_faces.intersection_update(self.face_by_id)
+        self.excluded_faces.intersection_update(self.face_by_id)
+        if self.face not in self.face_by_id:
+            self.face = None
+        if self.reference not in media_ids:
+            self.reference = None
         self.ready = True
-        if self.bar.maximum() == 0:
-            self.bar.setRange(0, 1)
-            self.status.setText("No media found")
-        if self.stop.is_set():
-            self.status.setText("Stopped · " + self.status.text())
-        self.cancel.setEnabled(False)
-        self.scan_button.setEnabled(True)
-        self.split.widget(1).setEnabled(True)
-        self.split.widget(2).setEnabled(True)
         self.show_cast()
         self.refresh()
 
+    def update_filter_tabs(self):
+        for name, panel in (
+            ("Labels", self.labels),
+            ("Colors", self.color_filters),
+            ("Groups", self.groups),
+        ):
+            active = len(panel.included) + len(panel.excluded)
+            self.tabs.setTabText(
+                self.tabs.indexOf(panel), f"{name} ({active})" if active else name
+            )
+
     def refresh(self):
         if self.ready:
-            active = len(self.labels.included) + len(self.labels.excluded)
-            self.tabs.setTabText(1, f"Labels ({active})" if active else "Labels")
+            self.update_filter_tabs()
             self.queryRequested.emit(
+                self.active,
                 Query(
                     self.search.text(),
                     self.kind.currentText(),
-                    self.starred.isChecked(),
                     self.sort.currentText(),
                     tuple(self.controls[k].value() for k in WEIGHTS),
                     self.controls["Radius"].value(),
@@ -501,13 +583,35 @@ class Window(QMainWindow):
                     self.threshold.value(),
                     included_labels=frozenset(self.labels.included),
                     excluded_labels=frozenset(self.labels.excluded),
-                    all_frames=self.labels.frames.isChecked(),
+                    included_colors=frozenset(self.color_filters.included),
+                    excluded_colors=frozenset(self.color_filters.excluded),
+                    show_groups=self.tabs.currentWidget() is self.groups,
+                    included_groups=frozenset(self.groups.included),
+                    excluded_groups=frozenset(self.groups.excluded),
+                    group_names=tuple(self.groups.names.items()),
                     excluded_faces=tuple(self.excluded_faces),
-                )
+                    has_faces=self.all_identities,
+                    isolated=self.isolated,
+                    reverse_match=self.reverse_match,
+                    orientation=self.orientation.currentText(),
+                ),
             )
 
-    def show_results(self, items):
+    def show_results(self, query, items, group_index, groups):
+        if group_index is not None:
+            self.groups.set_groups(group_index, groups)
+            self.update_filter_tabs()
+        preserve = self.last_query == query
+        self.last_query = query
+        offset = self.grid.verticalScrollBar().value()
         previous = self.grid.current()
+        self.count.setText(f"Library · {len(items)}")
+        if preserve and self.grid.cards.insert_new(items):
+            if previous and previous != self.grid.current():
+                self.selected()
+            elif previous:
+                self.labels.update_run()
+            return
         self.grid.cards.replace(items)
         if self.restoring or previous:
             path = (
@@ -519,7 +623,6 @@ class Window(QMainWindow):
                 if item["path"] == path:
                     self.grid.setCurrentIndex(self.grid.cards.index(i))
                     break
-        self.count.setText(f"Library · {len(items)}")
         self.selected()
         if self.restoring:
             self.restoring = False
@@ -528,14 +631,18 @@ class Window(QMainWindow):
                     self.settings.value("session/color", type=int)
                 )
             QTimer.singleShot(0, self, self.restore_positions)
+        elif preserve:
+            self.grid.verticalScrollBar().setValue(offset)
         else:
             self.grid.scrollToTop()
 
     def selected(self):
         item = self.grid.current()
+        self.preview.display(item)
         self.labels.selected(item)
+        self.color_filters.selected(item)
+        self.groups.selected(item)
         self.similar.setEnabled(bool(item))
-        self.star.setEnabled(bool(item))
         self.colors.clear()
         self.colors.setVisible(bool(item))
         if item:
@@ -545,11 +652,19 @@ class Window(QMainWindow):
                 self.colors.setItemData(
                     self.colors.count() - 1, color, Qt.DecorationRole
                 )
-            self.details.setText(
-                f"{item['path']}\n{item['width']} × {item['height']}  ·  {item['tags']}"
+            timing = (
+                f"{item['duration']:.2f}s · Frames analyzed: {item['frame_count']}  ·  "
+                if item["kind"] == "Video"
+                else ""
             )
-            self.star.setText("Unfavorite" if item["starred"] else "Favorite")
+            self.details.setToolTip(
+                ", ".join(f"{s:.3f}s" for s in item["sample_times"])
+            )
+            self.details.setText(
+                f"{item['path']}\n{timing}{item['width']} × {item['height']}  ·  {item['tags']}"
+            )
         else:
+            self.details.setToolTip("")
             self.details.setText("Double-click a thumbnail to open the original.")
         if self.mode.currentIndex() == 2:
             self.show_cast()
@@ -568,8 +683,34 @@ class Window(QMainWindow):
         return {self.face_by_id[i]["person"] for i in anchors}
 
     def sync_cast(self):
+        if self.all_identities is not None:
+            selection = QItemSelection()
+            cards = self.cast.cards
+            cards.excluded = set()
+            if self.all_identities:
+                if cards.items:
+                    selection.select(cards.index(0), cards.index(len(cards.items) - 1))
+                self.match.setText("All identities included · With faces")
+            else:
+                cards.excluded = {i["person"] for i in self.identities}
+                self.match.setText("All identities excluded · Without faces")
+            self.cast.selectionModel().select(
+                selection, QItemSelectionModel.ClearAndSelect
+            )
+            self.cast.viewport().update()
+            self.tabs.setTabText(0, "Casting (all)")
+            self.invert_cast.setEnabled(True)
+            self.clear_cast.setEnabled(True)
+            self.near_face.setEnabled(False)
+            self.rename.setEnabled(False)
+            return
+        if not self.included_faces:
+            self.isolated = False
         excluded = self.people_for(self.excluded_faces)
-        self.cast.cards.excluded = excluded
+        if self.isolated:
+            excluded = {i["person"] for i in self.identities} - self.people_for(
+                self.included_faces
+            )
         # When the distance slider joins opposite filters, exclusion wins.
         self.included_faces = {
             i
@@ -580,6 +721,11 @@ class Window(QMainWindow):
             self.face = None
         active = {self.face} if self.face is not None else self.included_faces
         included = self.people_for(active)
+        if not self.isolated and self.face is None:
+            self.reverse_match = False
+        if self.reverse_match:
+            included, excluded = excluded, included
+        self.cast.cards.excluded = excluded
         selection = QItemSelection()
         for row_number, item in enumerate(self.cast.cards.items):
             if item["person"] in included:
@@ -590,16 +736,82 @@ class Window(QMainWindow):
         total = len(included) + len(excluded)
         self.tabs.setTabText(0, f"Casting ({total})" if total else "Casting")
         self.match.setText(
-            f"Similar to face #{self.face} · {len(excluded)} excluded"
+            f"Exclude similar to face #{self.face} · {len(included)} included"
+            if self.face is not None and self.reverse_match
+            else f"Similar to face #{self.face} · {len(excluded)} excluded"
             if self.face is not None
             else f"{len(included)} included · {len(excluded)} excluded"
         )
         self.invert_cast.setEnabled(bool(total))
         self.clear_cast.setEnabled(bool(total))
-        self.near_face.setEnabled(len(included) == 1)
-        self.rename.setEnabled(len(included) == 1)
-        if len(included) == 1:
+        single = len(included) == 1 and not self.reverse_match
+        self.near_face.setEnabled(single)
+        self.rename.setEnabled(single)
+        if single:
             self.chosen = self.face_by_id[min(active)]
+
+    def media_menu(self, position):
+        index = self.grid.indexAt(position)
+        if not index.isValid():
+            return
+        selection = self.grid.selectionModel()
+        if not selection.isSelected(index):
+            selection.setCurrentIndex(index, QItemSelectionModel.ClearAndSelect)
+        paths = [i.data(Qt.UserRole)["path"] for i in selection.selectedIndexes()]
+        title = "Delete Files" if len(paths) == 1 else f"Delete Files ({len(paths)})"
+        menu = QMenu(self.grid)
+        menu.addAction(title, lambda: self.delete_files(paths))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.grid.viewport().mapToGlobal(position))
+
+    def delete_files(self, paths):
+        target = paths[0] if len(paths) == 1 else f"{len(paths)} selected files"
+        answer = QMessageBox.question(
+            self,
+            "Delete Files",
+            f"Move {target} to the Recycle Bin?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer == QMessageBox.Yes:
+            if self.grid.current() and self.grid.current()["path"] in paths:
+                self.preview.display(None)
+            self.deleteRequested.emit(paths, self.preview.image.pool)
+
+    def casting_menu(self, position):
+        index = self.cast.indexAt(position)
+        if not index.isValid():
+            return
+        face_id = index.data(Qt.UserRole)["id"]
+        menu = QMenu(self.cast)
+        menu.addAction("Isolate to Identity", lambda: self.isolate_identity(face_id))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.cast.viewport().mapToGlobal(position))
+
+    def isolate_identity(self, face_id):
+        self.face = self.all_identities = None
+        self.reverse_match = False
+        self.isolated = True
+        self.included_faces = {face_id}
+        self.excluded_faces.clear()
+        self.apply_cast()
+
+    def expand_match(self):
+        if self.isolated:
+            selected = self.people_for(self.included_faces)
+            self.excluded_faces = {
+                i["id"] for i in self.identities if i["person"] not in selected
+            }
+            self.isolated = False
+        if self.reverse_match:
+            if self.face is not None:
+                self.included_faces.add(self.face)
+                self.face = None
+            self.included_faces, self.excluded_faces = (
+                self.excluded_faces,
+                self.included_faces,
+            )
+            self.reverse_match = False
 
     def select_person(self, index):
         self.toggle_identity(index.data(Qt.UserRole), False)
@@ -608,6 +820,13 @@ class Window(QMainWindow):
         self.toggle_identity(item, True)
 
     def toggle_identity(self, item, exclude):
+        self.expand_match()
+        if self.all_identities is not None:
+            anchors = (
+                self.included_faces if self.all_identities else self.excluded_faces
+            )
+            anchors.update(identity["id"] for identity in self.identities)
+            self.all_identities = None
         if not exclude:
             self.face = None
         target = self.excluded_faces if exclude else self.included_faces
@@ -624,10 +843,26 @@ class Window(QMainWindow):
         self.sync_cast()
         self.refresh()
 
+    def invert_filters(self):
+        # Only publish the combined query.
+        with (
+            QSignalBlocker(self.labels),
+            QSignalBlocker(self.color_filters),
+            QSignalBlocker(self.groups),
+        ):
+            self.labels.swap()
+            self.color_filters.swap()
+            self.groups.swap()
+        self.invert_faces()
+
     def invert_faces(self):
-        if self.face is not None:
-            self.included_faces.add(self.face)
-            self.face = None
+        if self.all_identities is not None:
+            self.filter_all(not self.all_identities)
+            return
+        if self.isolated or self.face is not None:
+            self.reverse_match = not self.reverse_match
+            self.apply_cast()
+            return
         self.included_faces, self.excluded_faces = (
             self.excluded_faces,
             self.included_faces,
@@ -635,17 +870,24 @@ class Window(QMainWindow):
         self.apply_cast()
 
     def find_face(self):
+        self.isolated = False
         self.reference = None
         self.included_faces.clear()
         self.face = self.chosen["id"]
         self.sort.setCurrentText("Name")
         self.apply_cast()
 
-    def clear_face(self):
+    def filter_all(self, include):
+        self.reverse_match = False
+        self.isolated = False
+        self.all_identities = include
         self.face = None
         self.included_faces.clear()
         self.excluded_faces.clear()
         self.apply_cast()
+
+    def clear_face(self):
+        self.filter_all(None)
 
     def name_person(self):
         item = self.chosen
@@ -656,12 +898,6 @@ class Window(QMainWindow):
             self.nameRequested.emit(
                 [f["id"] for f in self.faces if f["person"] == item["person"]], name
             )
-
-    def favorite(self):
-        item = self.grid.current()
-        self.edited.emit(
-            "UPDATE media SET starred=1-starred WHERE id=?", (item["media"],)
-        )
 
     def nearest(self):
         self.reference = self.grid.current()["media"]
@@ -681,18 +917,27 @@ class Window(QMainWindow):
 
     def closeEvent(self, event):
         self.stop.set()
+        self.preview.display(None)
+        self.preview.image.pool.waitForDone()
         self.closing.emit()
-        self.thread.wait()
+        self.threads[2].quit()
+        for thread in self.threads:
+            thread.wait()
         self.settings.setValue("geometry", self.saveGeometry())
+        self.settings.setValue("dockState", self.saveState())
+        self.settings.setValue("preview/split", self.preview.split.saveState())
         self.settings.setValue("split", self.split.saveState())
         self.settings.setValue("folders", self.folders())
         self.settings.setValue("sort", self.sort.currentText())
         self.settings.setValue("cosine", self.threshold.value())
         self.settings.setValue("faceDistance", self.distance.value())
-        self.settings.setValue("labelFrames", self.labels.frames.isChecked())
+        self.settings.setValue("framesPerVideo", self.frame_count.value())
         self.settings.setValue("panel", self.tabs.currentIndex())
         self.settings.setValue("casting/mode", self.mode.currentIndex())
         self.settings.setValue("labels/mode", self.labels.mode.currentIndex())
+        self.settings.setValue("labels/detector", self.labels.detector.currentData())
+        self.settings.setValue("colors/mode", self.color_filters.mode.currentIndex())
+        self.settings.setValue("groups/mode", self.groups.mode.currentIndex())
         if not self.restoring:
             self.save_session()
         for key, widget in self.controls.items():

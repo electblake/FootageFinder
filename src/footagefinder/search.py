@@ -1,7 +1,7 @@
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from colorsys import rgb_to_hsv
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +23,6 @@ SORTS = ["Name", "Newest", "Largest", "Hue", "Brightness", "Visual clusters"]
 class Query:
     text: str = ""
     kind: str = "All media"
-    starred: bool = False
     order: str = "Name"
     weights: tuple = tuple(WEIGHTS.values())
     eps: float = 0.25
@@ -34,8 +33,17 @@ class Query:
     threshold: float = 0.35
     included_labels: frozenset[str] = frozenset()
     excluded_labels: frozenset[str] = frozenset()
-    all_frames: bool = False
+    included_colors: frozenset[str] = frozenset()
+    excluded_colors: frozenset[str] = frozenset()
     excluded_faces: tuple[int, ...] = ()
+    has_faces: bool | None = None
+    isolated: bool = False
+    reverse_match: bool = False
+    orientation: str = "All"
+    show_groups: bool = field(default=False, compare=False)
+    included_groups: frozenset[str] = frozenset()
+    excluded_groups: frozenset[str] = frozenset()
+    group_names: tuple = ()
 
 
 def walk(matrix):
@@ -53,7 +61,10 @@ def walk(matrix):
 
 def clusters(matrix, query):
     labels = DBSCAN(
-        eps=query.eps, min_samples=query.minimum, metric="euclidean"
+        eps=query.eps,
+        min_samples=query.minimum,
+        metric="euclidean",
+        algorithm="kd_tree",
     ).fit_predict(matrix)
     groups = defaultdict(list)
     for i, label in enumerate(labels):
@@ -79,54 +90,163 @@ def clusters(matrix, query):
 DEFAULT_DISTANCE = 65
 
 
-class Library:
-    def __init__(self, db, distance=DEFAULT_DISTANCE):
+class VisualGroups:
+    """Cluster the full scope once per set of weights and DBSCAN parameters."""
+
+    def __init__(self, items, features, query, weights):
+        self.by_media = {}
+        self.rank = {}
+        self.entries = {}
+        if not items:
+            return
+        matrix = np.array([features[item["media"]] for item in items]) * weights
+        matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)
+        members = defaultdict(list)
+        for row, caption in clusters(matrix, query):
+            members[caption].append(items[row])
+        for caption, files in members.items():
+            noise = caption == "Ungrouped"
+            key = "ungrouped" if noise else str(min(item["media"] for item in files))
+            self.entries[key] = {
+                "default": caption,
+                "count": len(files),
+                "thumb": files[0]["thumb"],
+            }
+            for item in files:
+                self.rank[item["path"]] = len(self.rank)
+                self.by_media[str(item["media"])] = key
+
+    def resolve(self, anchors):
+        keys = {self.by_media[a] for a in anchors if a in self.by_media}
+        keys.discard("ungrouped")
+        if "ungrouped" in anchors and "ungrouped" in self.entries:
+            keys.add("ungrouped")
+        return keys
+
+    def named(self, names):
+        aliases = defaultdict(dict)
+        for anchor, name in names:
+            for key in self.resolve((anchor,)):
+                aliases[key][anchor] = name
+        return {
+            key: dict(
+                entry,
+                aliases=aliases[key],
+                title=" / ".join(dict.fromkeys(aliases[key].values()))
+                or entry["default"],
+            )
+            for key, entry in self.entries.items()
+        }
+
+
+class Batch:
+    def __init__(self, db):
         self.raw_faces = [
             dict(row)
             for row in db.execute("""
-            SELECT faces.*, people.name FROM faces JOIN visible USING(media)
+            SELECT faces.*, people.name FROM faces JOIN active_frames USING(media,seconds)
             LEFT JOIN people ON people.id=faces.person ORDER BY faces.id""")
         ]
-        if len(self.raw_faces) > 1:
-            vectors = np.stack(
-                [np.frombuffer(f["embedding"], "f") for f in self.raw_faces]
-            )
-            self.tree = linkage(vectors, method="average", metric="cosine")
         self.items = []
+        self.color_index = Counter()
         self.features = {}
+        face_media = {face["media"] for face in self.raw_faces}
+        sample_times = defaultdict(list)
+        for media, seconds in db.execute("""SELECT media,seconds FROM visible
+                JOIN video_samples USING(media) ORDER BY media,segment"""):
+            sample_times[media].append(seconds)
         rows = db.execute("""SELECT files.*,m.kind,m.width,m.height,m.duration,m.thumb,
-                m.features,m.palette,m.starred FROM scope JOIN files USING(path)
-                JOIN media m ON files.media=m.id""")
+                m.features,m.palette
+                FROM scope JOIN files USING(path) JOIN media m ON files.media=m.id""")
         for row in rows:
             item = dict(row)
             media = item["media"]
+            item["has_faces"] = media in face_media
+            item["sample_times"] = sample_times[media]
+            item["frame_count"] = len(item["sample_times"])
             self.features[media] = np.frombuffer(item.pop("features"), "f")
             item["title"] = Path(item["path"]).name
             item["colors"] = json.loads(item["palette"])
+            item["color_keys"] = tuple(
+                dict.fromkeys(f"#{r:02X}{g:02X}{b:02X}" for r, g, b in item["colors"])
+            )
+            self.color_index.update(item["color_keys"])
             self.items.append(item)
         self.items.sort(key=lambda i: i["title"].casefold())
         self.load_labels(db)
-        self.regroup(distance)
 
     def load_labels(self, db):
-        self.label_index = [{}, {}]
+        self.label_index = {}
         detections = defaultdict(dict)
-        for media, label, cover, best in db.execute(
-            """SELECT media,label,max(CASE WHEN seconds=0 THEN score END),max(score)
-            FROM objects JOIN visible USING(media) GROUP BY media,label"""
+        hits = defaultdict(dict)
+        models = defaultdict(dict)
+        for media, model, frames in db.execute(
+            """SELECT media,model,count(*) FROM object_runs
+            JOIN active_frames USING(media,seconds) GROUP BY media,model ORDER BY model"""
         ):
-            detections[media][label] = (cover, best)
+            models[media][model] = frames
+        for media, label, score, count, seconds in db.execute(
+            """WITH per_model AS (
+                SELECT media,seconds,label,model,max(score) AS confidence,count(*) AS hits
+                FROM objects JOIN active_frames USING(media,seconds)
+                GROUP BY media,seconds,label,model
+            ), per_frame AS (
+                SELECT media,seconds,label,max(confidence) AS confidence,max(hits) AS hits
+                FROM per_model GROUP BY media,seconds,label
+            )
+            SELECT media,label,max(confidence),sum(hits),seconds FROM per_frame
+            GROUP BY media,label"""
+        ):
+            detections[media][label] = score
+            hits[media][label] = (count, seconds)
         for item in self.items:
+            runs = models[item["media"]]
+            item["object_models"] = list(runs)
+            item["complete_models"] = {
+                model
+                for model, frames in runs.items()
+                if frames
+                == (len(set(item["sample_times"])) if item["kind"] == "Video" else 1)
+            }
             item["detections"] = detections[item["media"]]
-            for label, scores in item["detections"].items():
-                for index, score in zip(self.label_index, scores, strict=True):
-                    if score is not None:
-                        entry = index.setdefault(
-                            label, {"count": 0, "score": score, "thumb": item["thumb"]}
-                        )
-                        entry["count"] += 1
-                        if score > entry["score"]:
-                            entry.update(score=score, thumb=item["thumb"])
+            item["label_hits"] = hits[item["media"]]
+            for label, score in item["detections"].items():
+                entry = self.label_index.setdefault(
+                    label, {"count": 0, "score": score, "thumb": item["thumb"]}
+                )
+                entry["count"] += 1
+                if score > entry["score"]:
+                    entry.update(score=score, thumb=item["thumb"])
+
+
+def face_tree(faces):
+    if len(faces) > 1:
+        vectors = np.stack([np.frombuffer(f["embedding"], "f") for f in faces])
+        return linkage(vectors, method="average", metric="cosine")
+
+
+class Library(Batch):
+    def __init__(self, db, distance=DEFAULT_DISTANCE):
+        super().__init__(db)
+        self.group_params = None
+        self.group_index = None
+        self.tree = face_tree(self.raw_faces)
+        self.regroup(distance)
+
+    def append(self, batch):
+        self.items.extend(batch.items)
+        self.items.sort(key=lambda i: i["title"].casefold())
+        self.features.update(batch.features)
+        self.color_index.update(batch.color_index)
+        for label, entry in batch.label_index.items():
+            if label in self.label_index:
+                previous = self.label_index[label]
+                entry = dict(
+                    max((entry, previous), key=lambda e: e["score"]),
+                    count=previous["count"] + entry["count"],
+                )
+            self.label_index[label] = entry
+        self.update_tags(batch.items)
 
     def regroup(self, distance):
         self.distance = distance
@@ -141,6 +261,7 @@ class Library:
         self.faces = {}
         self.people = {}
         self.identities = []
+        self.media_faces = defaultdict(list)
         names = defaultdict(set)
         for group in groups.values():
             person = group[0]["id"]
@@ -150,21 +271,18 @@ class Library:
             self.people[person] = members
             for face in group:
                 self.faces[face["id"]] = dict(face, person=person, title=title)
+                self.media_faces[face["media"]].append(self.faces[face["id"]])
                 names[face["media"]].add(title)
             portrait = max(group, key=lambda f: f["score"])
             self.identities.append(dict(self.faces[portrait["id"]], count=len(members)))
         self.identities.sort(key=lambda i: -i["count"])
         self.names = names
-        self.set_label_source(False)
+        self.update_tags(self.items)
 
-    def set_label_source(self, all_frames):
-        self.all_frames = all_frames
-        for item in self.items:
-            item["objects"] = {
-                label
-                for label, scores in item["detections"].items()
-                if scores[all_frames] is not None
-            }
+    def update_tags(self, items):
+        for item in items:
+            item["faces"] = self.media_faces[item["media"]]
+            item["objects"] = set(item["detections"])
             item["tags"] = ", ".join(
                 sorted(item["objects"] | self.names[item["media"]])
             )
@@ -177,11 +295,33 @@ class Library:
         return media
 
     def search(self, q):
-        if q.all_frames != self.all_frames:
-            self.set_label_source(q.all_frames)
+        visual = q.order == "Visual clusters"
+        grouped = visual or q.show_groups or q.included_groups or q.excluded_groups
+        if grouped or q.reference is not None:
+            weights = np.repeat(np.float32(q.weights), [96, 48, 48, 21, 5, 1])
+        self.group_index = None
+        if grouped:
+            params = (len(self.items), q.weights, q.eps, q.minimum)
+            if params != self.group_params:
+                self.groups = VisualGroups(self.items, self.features, q, weights)
+                self.group_params = params
+            self.group_index = self.groups.named(q.group_names)
+            excluded_groups = self.groups.resolve(q.excluded_groups)
+            included_groups = self.groups.resolve(q.included_groups) - excluded_groups
+            allowed = (included_groups or self.group_index.keys()) - excluded_groups
         terms = q.text.casefold().split()
         included_media = self.media_for_faces(q.included_faces)
         excluded_media = self.media_for_faces(q.excluded_faces)
+        require_included = bool(q.included_faces)
+        if q.isolated:
+            (anchor,) = q.included_faces
+            selected = self.faces[anchor]["person"]
+            for person, media in self.people.items():
+                if person != selected:
+                    excluded_media.update(media)
+        if q.reverse_match:
+            included_media, excluded_media = excluded_media, included_media
+            require_included = bool(included_media)
         scores = defaultdict(lambda: -1.0)
         if q.face is not None:
             anchor = np.frombuffer(self.faces[q.face]["embedding"], "f")
@@ -192,35 +332,47 @@ class Library:
             dict(i, caption="")
             for i in self.items
             if (q.kind == "All media" or q.kind == i["kind"])
+            and (not grouped or self.groups.by_media[str(i["media"])] in allowed)
+            and (
+                q.orientation == "All"
+                or (q.orientation == "Portrait" and i["width"] < i["height"])
+                or (q.orientation == "Landscape" and i["width"] >= i["height"])
+            )
+            and (q.has_faces is None or i["has_faces"] == q.has_faces)
             and i["media"] not in excluded_media
             and (
                 not q.included_labels or not q.included_labels.isdisjoint(i["objects"])
             )
             and q.excluded_labels.isdisjoint(i["objects"])
-            and (not q.starred or i["starred"])
-            and (not q.included_faces or i["media"] in included_media)
-            and (q.face is None or scores[i["media"]] >= q.threshold)
+            and (
+                not q.included_colors
+                or not q.included_colors.isdisjoint(i["color_keys"])
+            )
+            and q.excluded_colors.isdisjoint(i["color_keys"])
+            and (not require_included or i["media"] in included_media)
+            and (
+                q.face is None or (scores[i["media"]] >= q.threshold) != q.reverse_match
+            )
             and all(t in i["search"] for t in terms)
         ]
         if not items:
             return []
-        if q.reference is not None or q.order == "Visual clusters":
-            weights = np.repeat(np.float32(q.weights), [96, 48, 48, 21, 5, 1])
+        if q.reference is not None:
             matrix = np.array([self.features[i["media"]] for i in items]) * weights
             matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)
-            if q.reference is not None:
-                vector = self.features[q.reference] * weights
-                distances = np.linalg.norm(
-                    matrix - vector / np.linalg.norm(vector), axis=1
-                )
-                order = [
-                    (i, f"Distance {distances[i]:.3f}")
-                    for i in np.argsort(distances, kind="stable")
-                ]
-            else:
-                order = clusters(matrix, q)
-            return [dict(items[i], caption=caption) for i, caption in order]
-        if q.face is not None:
+            vector = self.features[q.reference] * weights
+            distances = np.linalg.norm(matrix - vector / np.linalg.norm(vector), axis=1)
+            return [
+                dict(items[i], caption=f"Distance {distances[i]:.3f}")
+                for i in np.argsort(distances, kind="stable")
+            ]
+        if visual:
+            items.sort(key=lambda item: self.groups.rank[item["path"]])
+            for item in items:
+                key = self.groups.by_media[str(item["media"])]
+                item["caption"] = self.group_index[key]["title"]
+            return items
+        if q.face is not None and not q.reverse_match:
             for i in items:
                 i["caption"] = f"Cosine {scores[i['media']]:.3f}"
             if q.order == "Name":
