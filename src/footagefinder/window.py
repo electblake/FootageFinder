@@ -96,7 +96,7 @@ class Window(QMainWindow):
             config.mkdir(parents=True, exist_ok=True)
             self.settings = QSettings(str(config / "settings.ini"), QSettings.IniFormat)
         self.themes = qt_themes.get_themes()
-        self.theme_name = self.preference("appearance/theme", "github_light")
+        self.theme_name = self.preference("appearance/theme", "github_dark")
         qt_themes.set_theme(self.themes[self.theme_name])
         view = self.menuBar().addMenu("&View")
         view.addAction("&Theme...", self.show_theme)

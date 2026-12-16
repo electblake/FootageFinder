@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Changed the default theme from GitHub Light to GitHub Dark with green secondary accents.
+
 ## [0.5.0] - 2026-12-15
 
 ### Added
