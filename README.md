@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, object, color or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.5.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.5.0/FootageFinder-Windows-x64-Setup-0.5.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.5.1.exe](https://github.com/electblake/FootageFinder/releases/download/v0.5.1/FootageFinder-Windows-x64-Setup-0.5.1.exe) (online installer)
 
 <p align="center">
   <a href="assets/screenshots/main.png"><img src="assets/screenshots/main.png" alt="FootageFinder media library with a cat selected and preview details open" width="60%"></a>

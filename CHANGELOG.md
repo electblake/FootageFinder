@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-15
+
 ### Changed
 
-- Changed the default theme from GitHub Light to GitHub Dark with green secondary accents.
+- Changed the default theme from GitHub Light to GitHub Dark with green secondary accents. Saved theme preferences still take precedence.
+- Updated the README with linked screenshots of the media library and the Casting, Labels and Colors filters.
 
 ## [0.5.0] - 2026-12-15
 
