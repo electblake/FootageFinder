@@ -11,7 +11,12 @@ from PIL import Image
 from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
 from PySide6.QtGui import QContextMenuEvent, QIcon, QPalette
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox, QStyleOptionViewItem
+from PySide6.QtWidgets import (
+    QApplication,
+    QMessageBox,
+    QPushButton,
+    QStyleOptionViewItem,
+)
 from test_library import write_clip
 
 from footagefinder import APP_ICON
@@ -19,6 +24,7 @@ from footagefinder.catalog import DATA, Catalog, jpeg
 from footagefinder.grid import MediaGrid
 from footagefinder.labels import Colors
 from footagefinder.models import OBJECT_MODEL
+from footagefinder.pack import PACK_MERGE, PackToFolderDialog, pack_files, pack_groups
 from footagefinder.preview import PreviewDetails
 from footagefinder.themes import ThemeDialog
 from footagefinder.window import Window
@@ -153,6 +159,148 @@ class SessionTest(unittest.TestCase):
         QTest.mouseClick(viewport, Qt.LeftButton, Qt.ShiftModifier, center(6))
         drag(3, paths[1:7])
         drag(0, paths[:1])
+
+    def test_media_selection_bar(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        shutil.copyfile(DATA / OBJECT_MODEL, self.config / OBJECT_MODEL)
+        folder = self.config / "clips"
+        folder.mkdir()
+        for i in range(3):
+            Image.new("RGB", (96, 96), "blue").save(folder / f"{i}.png")
+        w = self.open_window([str(folder)])
+        self.addCleanup(w.close)
+        grid = w.grid
+        self.wait_for(lambda: not w.scanning and grid.cards.rowCount() == 3)
+        self.assertEqual(w.count.text(), "3")
+        buttons = {b.text(): b for b in w.findChildren(QPushButton)}
+
+        def click(index):
+            point = grid.visualRect(grid.cards.index(index)).center()
+            QTest.mouseClick(grid.viewport(), Qt.LeftButton, Qt.NoModifier, point)
+
+        w.select_mode.click()
+        self.assertFalse(grid.dragEnabled())
+        click(0)
+        click(1)
+        self.assertEqual(len(grid.selectedIndexes()), 2)
+        click(0)
+        self.assertEqual(grid.selectedIndexes(), [grid.cards.index(1)])
+        buttons["Invert selection"].click()
+        self.assertEqual({i.row() for i in grid.selectedIndexes()}, {0, 2})
+        self.assertFalse(w.invert_all.isChecked())
+        buttons["Select none"].click()
+        self.assertFalse(grid.selectedIndexes())
+        self.assertFalse(w.pack_action.isEnabled())
+        buttons["Select all"].click()
+        self.assertEqual(len(grid.selectedIndexes()), 3)
+        self.assertTrue(w.pack_action.isEnabled())
+        w.select_mode.click()
+        self.assertTrue(grid.dragEnabled())
+        click(0)
+        self.assertEqual(grid.selectedIndexes(), [grid.cards.index(0)])
+
+    def test_pack_destinations(self):
+        media = Path("Media")
+        day = media / "Day1"
+        a, b = day / "CameraA", day / "CameraB"
+        interviews = Path("Interviews")
+        paths = [a / "one.png", b / "two.png", interviews / "three.png"]
+        roots = [media, interviews]
+        self.assertEqual(
+            pack_groups(paths, roots, 0), {day: paths[:2], interviews: paths[2:]}
+        )
+        self.assertEqual(pack_groups(paths, roots, 1), {p.parent: [p] for p in paths})
+        self.assertEqual(
+            pack_groups(paths, roots, 2), {media: paths[:2], interviews: paths[2:]}
+        )
+        self.assertEqual(
+            pack_groups(paths[:2], [media, a], 2), {a: paths[:1], media: paths[1:2]}
+        )
+
+    def test_pack_collisions(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        paths = []
+        for name in ("a", "b", "c", "d", "e"):
+            folder = root / name
+            folder.mkdir()
+            path = folder / "clip.mp4"
+            path.write_text(name)
+            paths.append(path)
+        answers = iter(["skip", "replace", "cancel"])
+        recorded = []
+        pack_files(
+            {root: paths},
+            "Packed",
+            False,
+            lambda *_: next(answers),
+            lambda source, target: recorded.append(source),
+        )
+        self.assertEqual(recorded, [paths[0], paths[2]])
+        self.assertEqual((root / "Packed" / "clip.mp4").read_text(), "c")
+        self.assertEqual([p.exists() for p in paths], [False, True, False, True, True])
+
+    def test_pack_media(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        shutil.copyfile(DATA / OBJECT_MODEL, self.config / OBJECT_MODEL)
+        root = self.config / "Media"
+        day = root / "Day1"
+        interviews = self.config / "Interviews"
+        for folder in (day / "A", day / "B", interviews):
+            folder.mkdir(parents=True)
+            Image.new("RGB", (96, 96), "blue").save(folder / f"{folder.name}.png")
+        w = self.open_window([str(root), str(interviews)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 3)
+        w.grid.setCurrentIndex(w.grid.cards.index(0))
+        w.grid.selectAll()
+        w.pack_action.trigger()
+        dialog = self.app.activeModalWidget()
+        self.assertIsInstance(dialog, PackToFolderDialog)
+        self.assertEqual(dialog.mode.currentIndex(), 0)
+        self.assertEqual(set(dialog.groups), {day, interviews})
+        dialog.mode.setCurrentIndex(1)
+        self.assertEqual(len(dialog.groups), 3)
+        dialog.mode.setCurrentIndex(2)
+        dialog.folder_name.setText("B-Roll")
+        self.assertIn(str(root / "B-Roll"), dialog.preview.toPlainText())
+        dialog.accept()
+        self.wait_for(
+            lambda: (
+                not w.packing
+                and all(
+                    Path(i["path"]).parent.name == "B-Roll" for i in w.grid.cards.items
+                )
+            )
+        )
+        self.assertEqual(
+            {Path(i["path"]) for i in w.grid.cards.items},
+            {
+                root / "B-Roll" / "A.png",
+                root / "B-Roll" / "B.png",
+                interviews / "B-Roll" / "Interviews.png",
+            },
+        )
+        self.assertFalse((day / "A" / "A.png").exists())
+        self.assertEqual(w.preview.source[0], w.grid.current()["path"])
+        self.wait_for(lambda: not w.preview.image.source.isNull())
+        w.grid.selectAll()
+        w.pack_action.trigger()
+        dialog = self.app.activeModalWidget()
+        self.assertEqual(dialog.folder_name.selectedText(), "B-Roll")
+        self.assertEqual(dialog.mode.currentIndex(), 2)
+        dialog.folder_name.setText("Copies")
+        dialog.copy_mode.setChecked(True)
+        (root / "Copies").mkdir()
+        (interviews / "Copies").mkdir()
+        dialog.accept()
+        self.wait_for(lambda: isinstance(self.app.activeModalWidget(), QMessageBox))
+        question = self.app.activeModalWidget()
+        question.checkBox().setChecked(True)
+        question.button(QMessageBox.Yes).click()
+        self.wait_for(lambda: len(w.grid.cards.items) == 6)
+        self.assertEqual(w.settings.value(PACK_MERGE), "merge")
+        self.wait_for(lambda: not w.preview.image.source.isNull())
+        self.assertTrue(all(Path(i["path"]).is_file() for i in w.grid.cards.items))
 
     def test_original_preview_video_and_grid_actions(self):
         folder = self.enterContext(TemporaryDirectory())
@@ -476,12 +624,12 @@ class SessionTest(unittest.TestCase):
         menu.close()
 
     def test_color_order(self):
-        panel = Colors()
+        panel = Colors(0)
         expected = [
             "#000000", "#000001", "#808080", "#FDFFFE", "#FFFFFF",
             "#800002", "#FF0000", "#FFFF00", "#00FF00", "#0000FF",
         ]
-        panel.set_index(dict(zip(reversed(expected), range(10, 0, -1))))
+        panel.set_index({(key,): 1 for key in reversed(expected)})
         self.assertEqual(panel.model.keys, expected)
         panel.selected({"color_keys": tuple(reversed(expected))})
         panel.mode.setCurrentIndex(1)
@@ -493,6 +641,46 @@ class SessionTest(unittest.TestCase):
         panel.search.setText("ff")
         self.assertEqual(panel.model.keys, [k for k in expected if "FF" in k])
 
+    def test_isolate_grouped_shade(self):
+        source = self.sample_library()
+        catalog = Catalog(self.config)
+        catalog.db.execute("UPDATE media SET palette='[[254,0,0]]' WHERE id=2")
+        catalog.db.commit()
+        catalog.db.close()
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        panel = w.color_filters
+        self.assertEqual(panel.index, {"#FE0000": 2, "#0000FF": 2})
+        w.isolate_color("#FF0000")
+        self.assertEqual(panel.included, {"#FE0000"})
+        self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == [1, 2])
+        panel.distance.setValue(0)
+        self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == [2])
+        panel.distance.setValue(12)
+        panel.invert.click()
+        self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == [3])
+
+    def test_grouped_colors(self):
+        panel = Colors()
+        black, near, blue = "#000000", "#020001", "#0000FF"
+        panel.set_index({(black, near): 2, (black,): 3, (near, blue): 1})
+        self.assertEqual(panel.index, {black: 6, blue: 1})
+        panel.search.setText("020001")
+        self.assertEqual(panel.model.keys, [black])
+        panel.search.clear()
+        panel.selected({"color_keys": (near, black)})
+        panel.mode.setCurrentIndex(1)
+        self.assertEqual(panel.model.keys, [black])
+        panel.toggle(black, False)
+        self.assertEqual(panel.shades(panel.included), {black, near})
+        panel.distance.setValue(0)
+        self.assertEqual(panel.index, {black: 5, near: 3, blue: 1})
+        self.assertEqual(panel.shades(panel.included), {black})
+        panel.toggle(near, True)
+        panel.distance.setValue(15)
+        self.assertFalse(panel.included)
+        self.assertEqual(panel.shades(panel.excluded), {black, near})
+
     def test_colors(self):
         source = self.sample_library()
         w = self.open_window([str(source)])
@@ -501,6 +689,7 @@ class SessionTest(unittest.TestCase):
         w.tabs.setCurrentWidget(panel)
         self.app.processEvents()
         red, blue = "#FF0000", "#0000FF"
+        panel.distance.setValue(17)
         self.assertEqual(panel.index, {red: 2, blue: 2})
         w.grid.setCurrentIndex(w.grid.cards.index(1))
         panel.mode.setCurrentIndex(1)
@@ -536,6 +725,7 @@ class SessionTest(unittest.TestCase):
         self.addCleanup(w.close)
         panel = w.color_filters
         self.assertEqual(w.tabs.currentWidget(), panel)
+        self.assertEqual(panel.distance.value(), 17)
         self.assertEqual((panel.included, panel.excluded), ({red}, {blue}))
         self.assertEqual(panel.search.text(), "ff00")
         self.assertEqual(panel.mode.currentIndex(), 2)

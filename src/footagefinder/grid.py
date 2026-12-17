@@ -3,6 +3,8 @@ from functools import lru_cache
 import qt_themes
 from PySide6.QtCore import (
     QAbstractListModel,
+    QItemSelection,
+    QItemSelectionModel,
     QMimeData,
     QModelIndex,
     QSize,
@@ -155,6 +157,18 @@ class MediaGrid(Grid):
         self.setSelectionMode(QListView.ExtendedSelection)
         self.setDragDropMode(QListView.DragOnly)
         self.setDefaultDropAction(Qt.CopyAction)
+
+    def set_select_mode(self, enabled):
+        self.setSelectionMode(
+            QListView.MultiSelection if enabled else QListView.ExtendedSelection
+        )
+        self.setDragEnabled(not enabled)
+
+    def invert_selection(self):
+        count = self.cards.rowCount()
+        if count:
+            selection = QItemSelection(self.cards.index(0), self.cards.index(count - 1))
+            self.selectionModel().select(selection, QItemSelectionModel.Toggle)
 
 
 class CastingGrid(Grid):

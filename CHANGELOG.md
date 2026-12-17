@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added **Pack to Folder** to move or copy selected files into a named folder under each source’s deepest common parent, each file’s parent or each source root. The dialog previews destinations and remembers recent names and the last destination option.
+- Added a **Select** checkbox for toggling files with a click, plus **Select all**, **Select none** and **Invert selection** beside the search field.
+- Added a **Color distance** slider to group similar shades. The default is 12. Set it to 0 to see exact colors.
+
+### Changed
+
+- Updated color filters and **Isolate to Color** to match every shade in a group. Each swatch counts a matching file once.
+- Simplified the file count, aligned the Orientation label with its dropdown and moved the sort menu into the top row.
+
 ## [0.5.1] - 2026-12-15
 
 ### Changed

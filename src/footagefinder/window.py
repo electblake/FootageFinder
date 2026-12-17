@@ -46,6 +46,7 @@ from .catalog import DATA
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
 from .models import OBJECT_MODEL
+from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog
 from .preview import PreviewDetails
 from .search import DEFAULT_DISTANCE, SORTS, WEIGHTS, Query
 from .themes import ThemeDialog
@@ -75,6 +76,7 @@ def row(layout, *widgets):
 
 
 class Window(QMainWindow):
+    packRequested = Signal(object, str, bool, object, object)
     deleteRequested = Signal(object, object)
     regroupRequested = Signal(int)
     nameRequested = Signal(object, str)
@@ -98,6 +100,18 @@ class Window(QMainWindow):
         self.themes = qt_themes.get_themes()
         self.theme_name = self.preference("appearance/theme", "github_dark")
         qt_themes.set_theme(self.themes[self.theme_name])
+        self.folder_merge = FolderMerge(self)
+        self.packing = False
+        self.pack_query = None
+        file_menu = self.menuBar().addMenu("&File")
+        self.pack_action = file_menu.addAction("Pack to Folder…", self.show_pack_dialog)
+        self.pack_action.setEnabled(False)
+        if self.settings is not None:
+            file_menu.addAction("Pack to Folder Settings…", self.show_pack_settings)
+            file_menu.addAction(
+                "Reset remembered merge decision",
+                lambda: self.settings.remove(PACK_MERGE),
+            )
         view = self.menuBar().addMenu("&View")
         view.addAction("&Theme...", self.show_theme)
         self.preview = PreviewDetails(self)
@@ -125,6 +139,8 @@ class Window(QMainWindow):
         self.nameRequested.connect(self.indexer.name_group)
         self.scanRequested.connect(self.indexer.scan)
         self.deleteRequested.connect(self.indexer.delete_files)
+        self.packRequested.connect(self.indexer.pack)
+        self.indexer.packed.connect(self.pack_finished)
         self.queryRequested.connect(self.worker.search)
         self.closing.connect(self.indexer.close)
         self.closing.connect(self.worker.close)
@@ -187,30 +203,53 @@ class Window(QMainWindow):
         center = QWidget()
         self.split.addWidget(center)
         middle = QVBoxLayout(center)
-        self.count = QLabel("Library")
+        self.count = QLabel("0")
+        self.count.setToolTip("Matching files")
         self.kind = combo(["All media", "Image", "Video"])
         self.orientation = combo(["All", "Portrait", "Landscape"])
         self.orientation.setAccessibleName("Orientation")
         self.orientation.setToolTip("Landscape includes square images and videos.")
         self.sort = combo(SORTS)
+        self.sort.setAccessibleName("Sort by")
         self.sort.setCurrentText(self.preference("sort", "Name"))
         self.invert_all = QCheckBox("Invert filters")
         self.invert_all.setToolTip(
             "Swap included and excluded identities, labels, colors and groups"
         )
-        row(
+        self.grid = MediaGrid(184, 180)
+        self.select_mode = QCheckBox("Select")
+        self.select_mode.setToolTip(
+            "Click to select or deselect individual files without holding Ctrl or Shift. "
+            "Drag to select multiple files."
+        )
+        self.select_mode.toggled.connect(self.grid.set_select_mode)
+        self.select_mode.setChecked(self.preference("interaction/select_mode", False))
+        filters = row(
             middle,
             self.count,
             self.kind,
             QLabel("Orientation"),
             self.orientation,
+            self.sort,
             self.invert_all,
+            self.select_mode,
         )
+        for control in (self.kind, self.orientation, self.sort):
+            filters.setStretchFactor(control, 1)
         self.search = QLineEdit()
         self.search.setClearButtonEnabled(True)
         self.search.setPlaceholderText("Search filenames, paths, people and objects…")
-        row(middle, self.search, self.sort).setStretch(0, 1)
-        self.grid = MediaGrid(184, 180)
+        pack_button = QToolButton()
+        pack_button.setDefaultAction(self.pack_action)
+        pack_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        row(
+            middle,
+            self.search,
+            button("Select all", self.grid.selectAll),
+            button("Select none", self.grid.clearSelection),
+            button("Invert selection", self.grid.invert_selection),
+            pack_button,
+        ).setStretch(0, 1)
         self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self.media_menu)
         middle.addWidget(self.grid, 1)
@@ -234,7 +273,7 @@ class Window(QMainWindow):
         self.tabs.addTab(self.labels, "Labels")
         self.labels.requested.connect(self.indexer.relabel)
         self.labels.changed.connect(self.refresh)
-        self.color_filters = Colors()
+        self.color_filters = Colors(self.preference("colors/distance", 12))
         self.tabs.addTab(self.color_filters, "Colors")
         self.color_filters.changed.connect(self.refresh)
         self.preview.isolate_color.connect(self.isolate_color)
@@ -328,6 +367,7 @@ class Window(QMainWindow):
         self.invert_all.toggled.connect(self.invert_filters)
         self.threshold.valueChanged.connect(self.refresh)
         self.grid.selectionModel().currentChanged.connect(self.selected)
+        self.grid.selectionModel().selectionChanged.connect(self.update_pack_action)
         self.grid.doubleClicked.connect(
             lambda index: QDesktopServices.openUrl(
                 QUrl.fromLocalFile(index.data(Qt.UserRole)["path"])
@@ -553,8 +593,10 @@ class Window(QMainWindow):
         self.scan_button.setText("Restart scan")
         self.status.setText("Discovering media…")
         self.bar.setRange(0, 0)
+        self.pack_action.setEnabled(False)
+        self.scan_roots = [Path(p).resolve() for p in self.folders()]
         self.scanRequested.emit(
-            [Path(p) for p in self.folders()],
+            self.scan_roots,
             self.stop,
             self.distance.value(),
             self.frame_count.value(),
@@ -576,6 +618,7 @@ class Window(QMainWindow):
         if stop is not self.stop:
             return
         self.scanning = False
+        self.update_pack_action()
         self.scan_button.setText("Index folders")
         self.cancel.setEnabled(False)
         if stop.is_set():
@@ -600,7 +643,9 @@ class Window(QMainWindow):
             self.reference = None
         self.ready = True
         self.show_cast()
-        self.refresh()
+        query = self.refresh()
+        if self.packing and self.moved is not None:
+            self.pack_query = query
 
     def update_filter_tabs(self):
         for name, panel in (
@@ -616,36 +661,44 @@ class Window(QMainWindow):
     def refresh(self):
         if self.ready:
             self.update_filter_tabs()
-            self.queryRequested.emit(
-                self.active,
-                Query(
-                    self.search.text(),
-                    self.kind.currentText(),
-                    self.sort.currentText(),
-                    tuple(self.controls[k].value() for k in WEIGHTS),
-                    self.controls["Radius"].value(),
-                    self.controls["Min. neighbors"].value(),
-                    self.reference,
-                    tuple(self.included_faces),
-                    self.face,
-                    self.threshold.value(),
-                    included_labels=frozenset(self.labels.included),
-                    excluded_labels=frozenset(self.labels.excluded),
-                    included_colors=frozenset(self.color_filters.included),
-                    excluded_colors=frozenset(self.color_filters.excluded),
-                    show_groups=self.tabs.currentWidget() is self.groups,
-                    included_groups=frozenset(self.groups.included),
-                    excluded_groups=frozenset(self.groups.excluded),
-                    group_names=tuple(self.groups.names.items()),
-                    excluded_faces=tuple(self.excluded_faces),
-                    has_faces=self.all_identities,
-                    isolated=self.isolated,
-                    reverse_match=self.reverse_match,
-                    orientation=self.orientation.currentText(),
-                ),
+            query = Query(
+                self.search.text(),
+                self.kind.currentText(),
+                self.sort.currentText(),
+                tuple(self.controls[k].value() for k in WEIGHTS),
+                self.controls["Radius"].value(),
+                self.controls["Min. neighbors"].value(),
+                self.reference,
+                tuple(self.included_faces),
+                self.face,
+                self.threshold.value(),
+                included_labels=frozenset(self.labels.included),
+                excluded_labels=frozenset(self.labels.excluded),
+                included_colors=self.color_filters.shades(self.color_filters.included),
+                excluded_colors=self.color_filters.shades(self.color_filters.excluded),
+                show_groups=self.tabs.currentWidget() is self.groups,
+                included_groups=frozenset(self.groups.included),
+                excluded_groups=frozenset(self.groups.excluded),
+                group_names=tuple(self.groups.names.items()),
+                excluded_faces=tuple(self.excluded_faces),
+                has_faces=self.all_identities,
+                isolated=self.isolated,
+                reverse_match=self.reverse_match,
+                orientation=self.orientation.currentText(),
             )
+            self.queryRequested.emit(self.active, query)
+            return query
 
     def show_results(self, query, items, group_index, groups):
+        moved = None
+        if self.packing:
+            if query is not self.pack_query:
+                return
+            moved = self.moved
+            self.pack_query = None
+            self.packing = False
+            self.split.setEnabled(True)
+            self.menuBar().setEnabled(True)
         if group_index is not None:
             self.groups.set_groups(group_index, groups)
             self.update_filter_tabs()
@@ -653,20 +706,26 @@ class Window(QMainWindow):
         self.last_query = query
         offset = self.grid.verticalScrollBar().value()
         previous = self.grid.current()
-        self.count.setText(f"Library · {len(items)}")
+        self.count.setText(str(len(items)))
+        self.update_pack_action()
         if preserve and self.grid.cards.insert_new(items):
-            if previous and previous != self.grid.current():
+            if previous and (
+                moved is not None or previous != self.grid.current()
+            ):
                 self.selected()
             elif previous:
                 self.labels.update_run()
             return
         self.grid.cards.replace(items)
+        self.update_pack_action()
         if self.restoring or previous:
             path = (
                 self.settings.value("session/path", type=str)
                 if self.restoring
                 else previous["path"]
             )
+            if moved:
+                path = moved.get(path, path)
             for i, item in enumerate(items):
                 if item["path"] == path:
                     self.grid.setCurrentIndex(self.grid.cards.index(i))
@@ -798,6 +857,47 @@ class Window(QMainWindow):
         if single:
             self.chosen = self.face_by_id[min(active)]
 
+    def update_pack_action(self):
+        self.pack_action.setEnabled(
+            not self.scanning
+            and self.active is self.stop
+            and self.grid.selectionModel().hasSelection()
+        )
+
+    def show_pack_settings(self):
+        dialog = PackSettingsDialog(self.settings, self)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.open()
+
+    def show_pack_dialog(self):
+        paths = [Path(i.data(Qt.UserRole)["path"]) for i in self.grid.selectedIndexes()]
+        dialog = PackToFolderDialog(self, paths, self.scan_roots)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+
+        def start():
+            self.packing = True
+            self.moved = None
+            self.split.setEnabled(False)
+            self.menuBar().setEnabled(False)
+            self.status.setText("Packing selected files…")
+            self.preview.display(None)
+            self.packRequested.emit(
+                dialog.groups,
+                dialog.folder_name.text(),
+                dialog.copy_mode.isChecked(),
+                self.folder_merge.ask_pack,
+                self.preview.image.pool,
+            )
+
+        dialog.accepted.connect(start)
+        dialog.open()
+
+    def pack_finished(self, moved, count):
+        self.moved = moved
+        self.bar.setRange(0, count)
+        self.bar.setValue(count)
+        self.status.setText(f"{count} files")
+
     def media_menu(self, position):
         index = self.grid.indexAt(position)
         if not index.isValid():
@@ -809,6 +909,7 @@ class Window(QMainWindow):
         title = "Delete Files" if len(paths) == 1 else f"Delete Files ({len(paths)})"
         menu = QMenu(self.grid)
         menu.addAction(title, lambda: self.delete_files(paths))
+        menu.addAction(self.pack_action)
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.grid.viewport().mapToGlobal(position))
 
@@ -828,7 +929,7 @@ class Window(QMainWindow):
 
     def isolate_color(self, key):
         panel = self.color_filters
-        panel.included = {key}
+        panel.included = {panel.representative[key]}
         panel.excluded.clear()
         panel.mode.setCurrentIndex(2)
         panel.search.clear()
@@ -982,6 +1083,9 @@ class Window(QMainWindow):
         self.change_order()
 
     def closeEvent(self, event):
+        if self.packing:
+            event.ignore()
+            return
         self.stop.set()
         self.preview.display(None)
         self.preview.image.pool.waitForDone()
@@ -1000,6 +1104,7 @@ class Window(QMainWindow):
         self.settings.setValue("split", self.split.saveState())
         self.settings.setValue("folders", self.folders())
         self.settings.setValue("sort", self.sort.currentText())
+        self.settings.setValue("interaction/select_mode", self.select_mode.isChecked())
         self.settings.setValue("cosine", self.threshold.value())
         self.settings.setValue("faceDistance", self.distance.value())
         self.settings.setValue("framesPerVideo", self.frame_count.value())
@@ -1008,6 +1113,7 @@ class Window(QMainWindow):
         self.settings.setValue("labels/mode", self.labels.mode.currentIndex())
         self.settings.setValue("labels/detector", self.labels.detector.currentData())
         self.settings.setValue("colors/mode", self.color_filters.mode.currentIndex())
+        self.settings.setValue("colors/distance", self.color_filters.distance.value())
         self.settings.setValue("groups/mode", self.groups.mode.currentIndex())
         if not self.restoring:
             self.save_session()

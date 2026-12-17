@@ -6,6 +6,7 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from send2trash import send2trash
 
 from .catalog import Catalog
+from .pack import pack_files
 from .search import Batch, Library, face_tree
 
 
@@ -13,6 +14,7 @@ class Indexer(QObject):
     progress = Signal(object, int, int, int)
     batch = Signal(object, object)
     finished = Signal(object)
+    packed = Signal(object, int)
 
     def __init__(self, data, *, in_memory=False):
         super().__init__()
@@ -29,9 +31,7 @@ class Indexer(QObject):
         self.stop = stop
         self.distance = distance
         self.frame_count = frame_count
-        cached, pending = self.catalog.plan(
-            [p.resolve() for p in roots], stop, frame_count
-        )
+        cached, pending = self.catalog.plan(roots, stop, frame_count)
         if stop.is_set():
             self.finished.emit(stop)
             return
@@ -75,6 +75,38 @@ class Indexer(QObject):
             self.finished.emit(stop)
         else:
             QTimer.singleShot(0, self, lambda: self.advance(stop))
+
+    @Slot(object, str, bool, object, object)
+    def pack(self, groups, name, copy_mode, ask, preview_pool):
+        preview_pool.waitForDone()
+        paths = {p: p for p in self.paths}
+        moved = {}
+        db = self.catalog.db
+
+        def record(source, target):
+            existing = paths.get(target, target)
+            stat = target.stat()
+            with db:
+                db.execute("DELETE FROM files WHERE path=?", (str(existing),))
+                db.execute(
+                    "INSERT INTO files SELECT ?, ?, ?, media FROM files WHERE path=?",
+                    (str(target), stat.st_size, stat.st_mtime_ns, str(source)),
+                )
+                if not copy_mode:
+                    db.execute("DELETE FROM files WHERE path=?", (str(source),))
+                    del paths[source]
+                    moved[str(source)] = str(target)
+            paths[target] = target
+            if source in self.updated:
+                self.updated.add(target)
+            if not copy_mode:
+                self.updated.discard(source)
+
+        pack_files(groups, name, copy_mode, ask, record)
+        self.paths = list(paths.values())
+        self.total = len(self.paths)
+        self.packed.emit(moved, self.total)
+        self.snapshot()
 
     @Slot(object, object)
     def delete_files(self, paths, preview_pool):
@@ -189,7 +221,7 @@ class Worker(QObject):
             self.library.identities,
             list(self.library.faces.values()),
             self.library.label_index.copy(),
-            dict(self.library.color_index),
+            dict(self.library.palettes),
             set(self.library.features),
         )
 

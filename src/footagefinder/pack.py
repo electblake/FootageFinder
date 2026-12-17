@@ -1,0 +1,404 @@
+import os
+import shutil
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from threading import Event
+
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QRegularExpression,
+    QStringListModel,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import QRegularExpressionValidator
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QCompleter,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QSpinBox,
+    QVBoxLayout,
+)
+
+
+def pack_groups(paths, roots, mode):
+    groups = {}
+    for path in paths:
+        parent = (
+            path.parent
+            if mode == 1
+            else max(
+                (root for root in roots if root in path.parents),
+                key=lambda root: len(root.parts),
+            )
+        )
+        groups.setdefault(parent, []).append(path)
+    if mode == 0:
+        return {
+            Path(os.path.commonpath([p.parent for p in files])): files
+            for files in groups.values()
+        }
+    return groups
+
+
+def pack_files(groups, name, copy_mode, ask, record):
+    for parent, files in groups.items():
+        destination = parent / name
+        if destination.is_dir():
+            if ask(parent, destination, True) != "merge":
+                return
+        else:
+            destination.mkdir()
+        for source in files:
+            target = destination / source.name
+            if source == target:
+                continue
+            replace = target.exists()
+            if replace:
+                answer = ask(source, target, False)
+                if answer == "cancel":
+                    return
+                if answer == "skip":
+                    continue
+            if copy_mode:
+                with (
+                    source.open("rb") as incoming,
+                    target.open("wb" if replace else "xb") as outgoing,
+                ):
+                    shutil.copyfileobj(incoming, outgoing)
+                shutil.copystat(source, target)
+            elif replace:
+                source.replace(target)
+            else:
+                source.rename(target)
+            record(source, target)
+
+
+def pack_subfolders(parents, limit):
+    names = {}
+    for parent in parents:
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                if entry.is_dir():
+                    names.setdefault(entry.name.casefold(), entry.name)
+                    if len(names) == limit:
+                        return list(names.values())
+    return list(names.values())
+
+
+class PackSettingsDialog(QDialog):
+    def __init__(self, settings, parent):
+        super().__init__(parent)
+        self.settings = settings
+        self.setWindowTitle("Pack to Folder Settings")
+        layout = QFormLayout(self)
+        self.recent = QSpinBox()
+        self.subfolders = QSpinBox()
+        for spin, label, key in (
+            (self.recent, "&Recent folder names", "actions/pack_recent_limit"),
+            (self.subfolders, "&Current subfolders", "actions/pack_subfolder_limit"),
+        ):
+            spin.setRange(0, 10000)
+            spin.setValue(settings.value(key, 100, type=int))
+            layout.addRow(label, spin)
+        layout.addRow(QLabel("Set a limit to 0 to turn off that source."))
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def accept(self):
+        self.settings.setValue("actions/pack_recent_limit", self.recent.value())
+        self.settings.setValue("actions/pack_subfolder_limit", self.subfolders.value())
+        self.settings.setValue(
+            "actions/pack_folder_name",
+            self.settings.value("actions/pack_folder_name", [], type=list)[
+                : self.recent.value()
+            ],
+        )
+        super().accept()
+
+
+class PackToFolderDialog(QDialog):
+    def __init__(self, parent, paths, roots):
+        super().__init__(parent)
+        self.setWindowTitle("Pack to Folder")
+        self.setMinimumWidth(480)
+        layout = QVBoxLayout(self)
+        label = QLabel("Enter the folder &name:")
+        layout.addWidget(label)
+        self.folder_name = QLineEdit()
+        self.folder_name.setValidator(
+            QRegularExpressionValidator(
+                QRegularExpression(
+                    r'(?!(?:\.|\.\.)$)[^<>:"/\\|?*\x00-\x1f]*[^<>:"/\\|?*\x00-\x1f. ]'
+                ),
+                self,
+            )
+        )
+        label.setBuddy(self.folder_name)
+        layout.addWidget(self.folder_name)
+        self.paths = paths
+        self.roots = roots
+        self.mode = QComboBox()
+        self.mode.addItems(
+            [
+                "Deepest common parent per source",
+                "Each file’s parent folder",
+                "Source media folder root",
+            ]
+        )
+        self.mode.setCurrentIndex(parent.preference("actions/pack_destination", 0))
+        layout.addWidget(QLabel("Create the folder in:"))
+        layout.addWidget(self.mode)
+        self.preview = QPlainTextEdit(readOnly=True)
+        self.preview.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.preview.setMaximumHeight(105)
+        layout.addWidget(self.preview)
+        self.mode.currentIndexChanged.connect(self.change_destination)
+        self.folder_name.textChanged.connect(self.update_preview)
+        self.copy_mode = QCheckBox("&Copy mode (keep the files in the source folders)")
+        layout.addWidget(self.copy_mode)
+        self.buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        self.folder_name.textChanged.connect(
+            lambda: self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(
+                self.folder_name.hasAcceptableInput()
+            )
+        )
+        layout.addWidget(self.buttons)
+        self.folder_name.setFocus()
+        self.groups = {}
+
+        self.settings = parent.settings
+        self.recent_limit = parent.preference("actions/pack_recent_limit", 100)
+        self.recent = parent.preference("actions/pack_folder_name", [])[
+            : self.recent_limit
+        ]
+        self.limit = parent.preference("actions/pack_subfolder_limit", 100)
+        if self.recent:
+            self.folder_name.setText(self.recent[0])
+            self.folder_name.selectAll()
+        if self.settings is not None:
+            self.accepted.connect(self.save_name)
+        self.executor = ThreadPoolExecutor(max_workers=1)
+        self.finished.connect(
+            lambda: self.executor.shutdown(wait=False, cancel_futures=True)
+        )
+        self.poll = QTimer(self)
+        self.poll.timeout.connect(self.load_subfolders)
+        self.finished.connect(self.poll.stop)
+        self.names = QStringListModel(self.recent, self)
+        self.completer = QCompleter(self.names, self)
+        self.completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        self.completer.setWidget(self.folder_name)
+        self.completer.popup().installEventFilter(self)
+        self.completer.activated[str].connect(self.folder_name.setText)
+        self.started = False
+        self.change_destination()
+        self.folder_name.textEdited.connect(self.suggest)
+
+    def change_destination(self):
+        self.poll.stop()
+        self.groups = pack_groups(self.paths, self.roots, self.mode.currentIndex())
+        self.update_preview()
+        self.names.setStringList(self.recent)
+        self.started = False
+
+    def update_preview(self):
+        name = self.folder_name.text()
+        self.preview.setPlainText(
+            "\n".join(
+                f"{len(files)} × {parent / name}"
+                for parent, files in self.groups.items()
+            )
+        )
+
+    def start_suggestions(self):
+        self.started = True
+        if self.limit:
+            self.scan = self.executor.submit(pack_subfolders, self.groups, self.limit)
+            self.poll.start(15)
+
+    def eventFilter(self, watched, event):
+        if (
+            event.type() == QEvent.Type.KeyPress
+            and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and watched == self.completer.popup()
+            and not watched.currentIndex().isValid()
+        ):
+            watched.hide()
+            self.buttons.button(QDialogButtonBox.StandardButton.Ok).click()
+            return True
+        return super().eventFilter(watched, event)
+
+    def load_subfolders(self):
+        if not self.scan.done():
+            return
+        self.poll.stop()
+        folders = self.scan.result()
+        known = {name.casefold() for name in self.recent}
+        self.names.setStringList(
+            self.recent + [name for name in folders if name.casefold() not in known]
+        )
+        if (
+            self.isVisible()
+            and self.folder_name.isModified()
+            and self.folder_name.hasFocus()
+        ):
+            self.suggest(self.folder_name.text())
+
+    def suggest(self, text):
+        if not self.started:
+            self.start_suggestions()
+        if text:
+            self.completer.setCompletionPrefix(text)
+            self.completer.complete()
+        else:
+            self.completer.popup().hide()
+
+    def save_name(self):
+        settings = self.settings
+        settings.setValue("actions/pack_destination", self.mode.currentIndex())
+        name = self.folder_name.text()
+        history = [name] + [
+            other for other in self.recent if other.casefold() != name.casefold()
+        ]
+        settings.setValue("actions/pack_folder_name", history[: self.recent_limit])
+
+
+PACK_MERGE = "remembered/pack_merge"
+
+
+class PackMergeDialog(QMessageBox):
+    # QMessageBox normally treats Escape and closing the window as clicking No.
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.reject()
+            return
+        super().keyPressEvent(event)
+
+    def closeEvent(self, event):
+        self.reject()
+
+
+@dataclass
+class MergeQuestion:
+    source: Path
+    destination: Path
+    folder: bool
+    source_created: str
+    destination_created: str
+    answered: Event = field(default_factory=Event)
+    answer: str = ""
+
+
+class FolderMerge(QObject):
+    question = Signal(object)
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.question.connect(self.show_question)
+
+    def ask_pack(self, source, destination, folder):
+        question = MergeQuestion(
+            source,
+            destination,
+            folder,
+            datetime.fromtimestamp(source.stat().st_birthtime).strftime(
+                "%Y-%m-%d %I:%M %p"
+            ),
+            datetime.fromtimestamp(destination.stat().st_birthtime).strftime(
+                "%Y-%m-%d %I:%M %p"
+            ),
+        )
+        self.question.emit(question)
+        question.answered.wait()
+        return question.answer
+
+    def show_question(self, question):
+        if question.folder:
+            settings = self.parent().settings
+            if settings is not None and settings.contains(PACK_MERGE):
+                question.answer = settings.value(PACK_MERGE)
+                question.answered.set()
+                return
+            dialog = PackMergeDialog(self.parent())
+            if settings is not None:
+                dialog.setCheckBox(QCheckBox("Remember my decision", dialog))
+        else:
+            dialog = QMessageBox(self.parent())
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        if question.folder:
+            dialog.setWindowTitle("Confirm Folder Replace")
+            dialog.setText(
+                f"This destination already contains a folder named '{question.destination.name}'."
+            )
+            dialog.setInformativeText(
+                f"Merge the selected files into this folder?\n\n{question.destination}\n"
+                f"Date created: {question.destination_created}\n\n"
+                "You’ll be asked before replacing any files with the same name."
+            )
+            yes = dialog.addButton(QMessageBox.StandardButton.Yes)
+            no = dialog.addButton(QMessageBox.StandardButton.No)
+            dialog.setDefaultButton(no)
+            dialog.setEscapeButton(no)
+
+            def answered():
+                clicked = dialog.clickedButton()
+                question.answer = "merge" if clicked is yes else "cancel"
+                if (
+                    settings is not None
+                    and clicked in (yes, no)
+                    and dialog.checkBox().isChecked()
+                ):
+                    settings.setValue(PACK_MERGE, question.answer)
+                question.answered.set()
+        else:
+            dialog.setWindowTitle("Replace or Skip File")
+            dialog.setText(
+                f"The destination already contains a file named '{question.destination.name}'."
+            )
+            dialog.setInformativeText(
+                f"Replace this file?\n\n{question.destination}\nDate created: {question.destination_created}"
+                f"\n\nWith this file:\n\n{question.source}\nDate created: {question.source_created}"
+            )
+            replace = dialog.addButton("&Replace", QMessageBox.ButtonRole.AcceptRole)
+            skip = dialog.addButton("&Skip", QMessageBox.ButtonRole.NoRole)
+            cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
+            dialog.setDefaultButton(skip)
+            dialog.setEscapeButton(cancel)
+
+            def answered():
+                clicked = dialog.clickedButton()
+                question.answer = (
+                    "replace"
+                    if clicked is replace
+                    else "skip"
+                    if clicked is skip
+                    else "cancel"
+                )
+                question.answered.set()
+
+        dialog.finished.connect(answered)
+        dialog.open()

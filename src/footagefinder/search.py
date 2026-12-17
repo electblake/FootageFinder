@@ -148,7 +148,7 @@ class Batch:
             LEFT JOIN people ON people.id=faces.person ORDER BY faces.id""")
         ]
         self.items = []
-        self.color_index = Counter()
+        self.palettes = Counter()
         self.features = {}
         face_media = {face["media"] for face in self.raw_faces}
         sample_times = defaultdict(list)
@@ -170,7 +170,7 @@ class Batch:
             item["color_keys"] = tuple(
                 dict.fromkeys(f"#{r:02X}{g:02X}{b:02X}" for r, g, b in item["colors"])
             )
-            self.color_index.update(item["color_keys"])
+            self.palettes[item["color_keys"]] += 1
             self.items.append(item)
         self.items.sort(key=lambda i: i["title"].casefold())
         self.load_labels(db)
@@ -237,7 +237,7 @@ class Library(Batch):
         self.items.extend(batch.items)
         self.items.sort(key=lambda i: i["title"].casefold())
         self.features.update(batch.features)
-        self.color_index.update(batch.color_index)
+        self.palettes.update(batch.palettes)
         for label, entry in batch.label_index.items():
             if label in self.label_index:
                 previous = self.label_index[label]

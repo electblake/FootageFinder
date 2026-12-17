@@ -1,5 +1,9 @@
 """Casting-style include and exclude controls for YOLO detections and palette colors."""
 
+from collections import Counter
+
+import cv2
+import numpy as np
 from PySide6.QtCore import QAbstractListModel, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
@@ -11,9 +15,12 @@ from PySide6.QtWidgets import (
     QListView,
     QMenu,
     QPushButton,
+    QSlider,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
+from scipy.spatial import cKDTree
 
 from .grid import exclusion_brush, thumbnail
 from .models import DETECTORS
@@ -278,18 +285,91 @@ def color_order(key):
     return family, luminance, r, g, b
 
 
+def color_groups(counts, distance):
+    """Seed groups with common shades and bound each member's CIELAB distance."""
+    if not distance or not counts:
+        return {key: [key] for key in counts}
+    keys = sorted(counts, key=lambda key: (-counts[key], key))
+    rgb = np.frombuffer(bytes.fromhex("".join(k[1:] for k in keys)), np.uint8)
+    lab = cv2.cvtColor(rgb.reshape(-1, 1, 3).astype("f") / 255, cv2.COLOR_RGB2Lab)
+    points = lab.reshape(-1, 3)
+    tree = cKDTree(points)
+    taken = set()
+    groups = {}
+    for i, key in enumerate(keys):
+        if i not in taken:
+            neighbors = set(tree.query_ball_point(points[i], distance)) - taken
+            groups[key] = [keys[j] for j in neighbors]
+            taken.update(neighbors)
+    return groups
+
+
 class Colors(FilterPanel):
     media_key = "color_keys"
 
-    def __init__(self):
+    def __init__(self, distance=12):
         super().__init__("color")
+        self.palettes = {}
+        self.counts = Counter()
+        self.members = {}
+        self.representative = {}
         self.search.setPlaceholderText("Find a color by hex code…")
+        controls = QHBoxLayout()
+        self.layout().insertLayout(1, controls)
+        controls.addWidget(QLabel("Color distance"))
+        slider = QSlider(Qt.Horizontal)
+        self.distance = QSpinBox()
+        for widget in (slider, self.distance):
+            widget.setRange(0, 50)
+            widget.setValue(distance)
+            widget.setAccessibleName("Color distance")
+            widget.setToolTip("Maximum CIELAB distance from the displayed swatch.")
+            controls.addWidget(widget)
+        slider.valueChanged.connect(self.distance.setValue)
+        self.distance.valueChanged.connect(slider.setValue)
+        self.distance.valueChanged.connect(self.change_distance)
+        hint = QLabel("0 shows exact colors. Higher values merge more shades.")
+        hint.setWordWrap(True)
+        self.layout().insertWidget(2, hint)
+        self.summary.setWordWrap(True)
 
-    def set_index(self, index):
+    def set_index(self, palettes):
+        self.palettes = palettes
+        self.counts = Counter()
+        for palette, files in palettes.items():
+            for key in palette:
+                self.counts[key] += files
+        self.regroup()
+
+    def change_distance(self):
+        self.regroup()
+        if self.included or self.excluded:
+            self.changed.emit()
+
+    def regroup(self):
+        self.members = color_groups(self.counts, self.distance.value())
+        self.representative = {
+            shade: key for key, shades in self.members.items() for shade in shades
+        }
+        self.excluded = self.group_keys(self.excluded)
+        self.included = self.group_keys(self.included) - self.excluded
+        index = Counter()
+        for palette, files in self.palettes.items():
+            for key in self.group_keys(palette):
+                index[key] += files
         super().set_index({key: index[key] for key in sorted(index, key=color_order)})
 
+    def group_keys(self, keys):
+        return {self.representative[k] for k in keys if k in self.representative}
+
+    def shades(self, groups):
+        return frozenset(shade for key in groups for shade in self.members[key])
+
+    def search_text(self, key):
+        return " ".join(self.members[key])
+
     def selected_keys(self):
-        return sorted(super().selected_keys(), key=color_order)
+        return sorted(self.group_keys(super().selected_keys()), key=color_order)
 
     def active_keys(self):
         return sorted(self.included | self.excluded, key=color_order)

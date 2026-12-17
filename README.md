@@ -15,3 +15,21 @@ Find photos and videos in your local library by face, object, color or visual si
   <a href="assets/screenshots/labels.png"><img src="assets/screenshots/labels.png" alt="Labels filters" width="12.6%"></a>
   <a href="assets/screenshots/colors.png"><img src="assets/screenshots/colors.png" alt="Colors filters" width="12.6%"></a>
 </p>
+
+## Group similar colors
+
+Use **Color distance** in the Colors tab to merge nearby shades. Start at **12**, increase it for fewer swatches, or set it to **0** for exact colors. FootageFinder remembers the setting. Each swatch represents a common shade and counts each matching file once. Hex search finds any shade in the group.
+
+The distance is measured in CIELAB from the displayed shade. Include and exclude filters apply to the whole group. Changing the distance follows the displayed shade into its new group. If included and excluded shades merge, exclusion wins.
+
+## Pack to Folder
+
+After indexing, select files in the library and choose **Pack to Folder…** from the toolbar, File menu or right-click menu. Enter one name and review the destination paths and file counts. Choose **Copy mode** to keep the originals.
+
+| Destination | Where the named folder is created |
+| --- | --- |
+| Deepest common parent per source (default) | In the closest folder shared by the selected files within each source |
+| Each file’s parent folder | In every folder containing selected files |
+| Source media folder root | Directly inside each selected file’s indexed source root |
+
+For overlapping sources, the most specific root wins. FootageFinder remembers the last confirmed destination option and recent folder names. Use **File → Pack to Folder Settings…** to adjust suggestions. Existing folders prompt for a merge, and matching filenames prompt for Replace, Skip or Cancel. Cancel stops the remaining transfers and leaves completed transfers in place.
