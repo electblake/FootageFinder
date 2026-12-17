@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-17
+
+### Added
+
+- Added a **Recursive** checkbox for each source folder. **Add folder** starts with subfolders unchecked. Existing sources keep their recursive behavior, and FootageFinder remembers each choice.
+
+### Changed
+
+- Updated the grid automatically when adding or removing sources or changing **Recursive**. Previously analyzed media stays cached for reuse.
+
+### Fixed
+
+- Prevented results from earlier scans and files packed outside the current sources from reappearing in the grid.
+- Fixed **Stop** waiting for a slow directory read during discovery. Stopping now shows saved media for the current sources and keeps completed work for the next scan.
+- Made large file hashing and face and label detection respond to **Stop** between chunks or samples.
+
 ## [0.7.1] - 2026-12-17
 
 ### Changed

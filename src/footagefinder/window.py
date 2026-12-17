@@ -23,11 +23,11 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QGroupBox,
+    QHeaderView,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
-    QListWidget,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -38,13 +38,15 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTabWidget,
     QToolButton,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from . import explorer
 from .activity import Activity
-from .catalog import DATA
+from .catalog import DATA, in_sources
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
 from .models import DEFAULT_FACE_CONFIDENCE, OBJECT_MODEL
@@ -177,20 +179,29 @@ class Window(QMainWindow):
         sources = QGroupBox("Source folders")
         sidebar_layout.addWidget(sources)
         left = QVBoxLayout(sources)
-        self.roots = QListWidget()
-        self.roots.setMaximumHeight(130)
-        self.roots.setMinimumHeight(85)
+        self.roots = QTreeWidget()
+        self.roots.setRootIsDecorated(False)
+        self.roots.setHeaderLabels(["Folder", "Recursive"])
+        header = self.roots.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.roots.setMaximumHeight(165)
+        self.roots.setMinimumHeight(110)
         self.roots.setTextElideMode(Qt.ElideLeft)
         self.roots.setContextMenuPolicy(Qt.CustomContextMenu)
         self.roots.customContextMenuRequested.connect(self.folder_menu)
         saved_folders = self.preference("folders", [])
-        self.roots.addItems(roots or saved_folders)
+        direct_only = {Path(p) for p in self.preference("nonRecursiveFolders", [])}
+        for folder in roots or saved_folders:
+            self.insert_folder(folder, Path(folder) not in direct_only)
+        self.roots.itemChanged.connect(self.sources_changed)
         same_session = (
             not no_profile
             and self.folders() == saved_folders
             and self.settings.contains("session/search")
         )
-        self.restoring = same_session and bool(self.roots.count())
+        self.restoring = same_session and bool(saved_folders)
         left.addWidget(self.roots)
         row(
             left,
@@ -433,7 +444,7 @@ class Window(QMainWindow):
         self.identities, self.faces = [], []
         self.selected()
         self.show_cast()
-        if self.roots.count():
+        if self.roots.topLevelItemCount():
             self.load_media()
 
     def setup_group_controls(self):
@@ -523,7 +534,9 @@ class Window(QMainWindow):
         s = self.settings
         if s.contains("session/allIdentities"):
             self.all_identities = s.value("session/allIdentities", type=bool)
-        self.roots.setCurrentRow(s.value("session/folderRow", type=int))
+        self.roots.setCurrentItem(
+            self.roots.topLevelItem(s.value("session/folderRow", type=int))
+        )
         self.search.setText(s.value("session/search", type=str))
         self.kind.setCurrentText(s.value("session/kind", type=str))
         self.orientation.setCurrentText(s.value("session/orientation", "All", type=str))
@@ -575,7 +588,7 @@ class Window(QMainWindow):
         s.remove("session")
         if self.all_identities is not None:
             s.setValue("session/allIdentities", self.all_identities)
-        s.setValue("session/folderRow", self.roots.currentRow())
+        s.setValue("session/folderRow", self.roots.indexOfTopLevelItem(self.roots.currentItem()))
         s.setValue("session/search", self.search.text())
         s.setValue("session/kind", self.kind.currentText())
         s.setValue("session/orientation", self.orientation.currentText())
@@ -625,8 +638,19 @@ class Window(QMainWindow):
         self.groups.populate()
         dialog.deleteLater()
 
+    def insert_folder(self, path, recursive):
+        item = QTreeWidgetItem([path, ""])
+        item.setToolTip(0, path)
+        item.setToolTip(1, "Include media in all subfolders")
+        item.setCheckState(1, Qt.Checked if recursive else Qt.Unchecked)
+        self.roots.addTopLevelItem(item)
+
+    def source_items(self):
+        for i in range(self.roots.topLevelItemCount()):
+            yield self.roots.topLevelItem(i)
+
     def folders(self):
-        return [self.roots.item(i).text() for i in range(self.roots.count())]
+        return [item.text(0) for item in self.source_items()]
 
     def distance_changed(self, value):
         self.distance_value.setText(f"{value / 100:.2f}")
@@ -634,21 +658,34 @@ class Window(QMainWindow):
 
     def add_folder(self):
         path = QFileDialog.getExistingDirectory(self, "Add folder")
-        if path and path not in self.folders():
-            self.roots.addItem(path)
+        if path and Path(path) not in map(Path, self.folders()):
+            self.insert_folder(path, recursive=False)
+            self.load_media()
 
     def remove_folder(self):
-        self.roots.takeItem(self.roots.currentRow())
+        if self.roots.selectedItems():
+            self.roots.takeTopLevelItem(self.roots.indexOfTopLevelItem(self.roots.currentItem()))
+            self.sources_changed()
+
+    def sources_changed(self):
+        self.load_media()
+        # Hide removed paths immediately, while discovery runs in the indexer.
+        items = [
+            item for item in self.grid.cards.items
+            if in_sources(Path(item["path"]), self.scan_roots)
+        ]
+        if len(items) != self.grid.cards.rowCount():
+            self.display_items(items, preserve=True)
 
     def open_folder(self):
-        folder = Path(self.roots.selectedItems()[0].text()).absolute()
+        folder = Path(self.roots.selectedItems()[0].text(0)).absolute()
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def folder_menu(self, position):
         item = self.roots.itemAt(position)
         if item is None:
             return
-        self.roots.setCurrentItem(item, QItemSelectionModel.ClearAndSelect)
+        self.roots.setCurrentItem(item, 0, QItemSelectionModel.ClearAndSelect)
         menu = QMenu(self.roots)
         menu.addAction("Reveal in File Explorer", self.open_folder)
         menu.aboutToHide.connect(menu.deleteLater)
@@ -686,7 +723,10 @@ class Window(QMainWindow):
         self.activity.bar.setRange(0, 0)
         self.scan_counts = None
         self.pack_action.setEnabled(False)
-        self.scan_roots = [Path(p).resolve() for p in self.folders()]
+        self.scan_roots = {
+            Path(item.text(0)).resolve(): item.checkState(1) == Qt.Checked
+            for item in self.source_items()
+        }
         for root in self.scan_roots:
             self.activity.log(f"Source folder: {root}")
         self.scanRequested.emit(
@@ -730,7 +770,9 @@ class Window(QMainWindow):
         self.cancel.setText("Stop")
         if self.scan_counts is None:
             self.activity.progress(0, 0)
-            self.activity.report(f"{self.task} stopped during discovery")
+            self.activity.report(
+                f"{self.task} stopped during discovery · Showing saved media for current sources"
+            )
             return
         done, total, updated = self.scan_counts
         state = f"{self.task} stopped" if stop.is_set() else f"{self.task} complete"
@@ -804,7 +846,9 @@ class Window(QMainWindow):
             self.queryRequested.emit(self.active, query)
             return query
 
-    def show_results(self, query, items, group_index, groups):
+    def show_results(self, stop, query, items, group_index, groups):
+        if stop is not self.stop:
+            return
         moved = None
         if self.packing:
             if query is not self.pack_query:
@@ -819,6 +863,9 @@ class Window(QMainWindow):
             self.update_filter_tabs()
         preserve = self.last_query == query
         self.last_query = query
+        self.display_items(items, preserve, moved)
+
+    def display_items(self, items, preserve, moved=None):
         offset = self.grid.verticalScrollBar().value()
         previous = self.grid.current()
         self.count.setText(str(len(items)))
@@ -1269,6 +1316,10 @@ class Window(QMainWindow):
         self.settings.setValue("preview/split", self.preview.split.saveState())
         self.settings.setValue("split", self.split.saveState())
         self.settings.setValue("folders", self.folders())
+        self.settings.setValue(
+            "nonRecursiveFolders",
+            [item.text(0) for item in self.source_items() if item.checkState(1) == Qt.Unchecked],
+        )
         self.settings.setValue("sort", self.sort.currentText())
         self.settings.setValue("interaction/select_mode", self.select_mode.isChecked())
         self.settings.setValue("cosine", self.threshold.value())

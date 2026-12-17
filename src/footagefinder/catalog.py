@@ -2,7 +2,7 @@ import json
 import os
 import sqlite3
 from functools import cached_property
-from hashlib import file_digest
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 
@@ -130,15 +130,36 @@ def still_image(path):
         return ImageOps.exif_transpose(source).convert("RGB")
 
 
-def discover(directory, stop):
+def in_sources(path, roots):
+    return path.parent in roots or any(
+        recursive and root in path.parents for root, recursive in roots.items()
+    )
+
+
+def discover(directory, stop, recursive):
+    if stop.is_set():
+        return
     with os.scandir(directory) as entries:
         for entry in entries:
             if stop.is_set():
                 return
             if entry.is_dir(follow_symlinks=False):
-                yield from discover(entry.path, stop)
+                if recursive:
+                    yield from discover(entry.path, stop, recursive)
+                    if stop.is_set():
+                        return
             elif Path(entry.name).suffix.lower() in IMAGES | VIDEOS and entry.is_file():
-                yield Path(entry.path)
+                yield Path(entry.path), entry.stat()
+
+
+def discover_sources(roots, stop):
+    paths = {}
+    for root, recursive in roots.items():
+        for path, stat in discover(root, stop, recursive):
+            if stop.is_set():
+                return paths
+            paths[path] = stat
+    return paths
 
 
 class Catalog:
@@ -342,7 +363,7 @@ class Catalog:
         with self.db:
             return self.label_missing(media, path, kind, model)
 
-    def label_missing(self, media, path, kind, model):
+    def label_missing(self, media, path, kind, model, stop=None):
         if kind == "Image":
             if self.labeled(media, False, model):
                 return False
@@ -358,6 +379,8 @@ class Catalog:
             (media, model),
         )
         for seconds, blob, width, height in rows:
+            if stop is not None and stop.is_set():
+                break
             with Image.open(BytesIO(blob)) as image:
                 self.detect_objects(
                     media,
@@ -396,8 +419,13 @@ class Catalog:
         ).fetchone()
         known = cached
         if not cached:
+            hasher = sha256()
             with path.open("rb") as source:
-                digest = file_digest(source, "sha256").digest()
+                while chunk := source.read(1024 * 1024):
+                    if stop.is_set():
+                        return False
+                    hasher.update(chunk)
+            digest = hasher.digest()
             known = self.db.execute(
                 "SELECT id FROM media WHERE digest=?", (digest,)
             ).fetchone()
@@ -427,6 +455,8 @@ class Catalog:
                 )
             if known and "faces" in self.processors:
                 for seconds, previous in self.pending_faces(media):
+                    if stop.is_set():
+                        break
                     if video:
                         blob, width, height = self.db.execute(
                             """SELECT v.image,m.width,m.height FROM video_frames v
@@ -440,7 +470,7 @@ class Catalog:
                         self.detect_faces(media, 0, np.asarray(still_image(path)), (1, 1), previous)
                     changed = True
             if known and "objects" in self.processors:
-                changed = self.label_missing(media, path, kind, self.object_model) or changed
+                changed = self.label_missing(media, path, kind, self.object_model, stop) or changed
             return changed
 
     def labeled(self, media, video, model):
@@ -466,14 +496,12 @@ class Catalog:
                 "INSERT INTO scope VALUES(?)", ((str(p),) for p in paths)
             )
 
-    def plan(self, roots, stop, frame_count):
+    def plan(self, paths, stop, frame_count):
         """Separate cache hits before starting any model work."""
         cached, pending = [], []
-        paths = sorted({p for root in roots for p in discover(root, stop)})
-        for path in paths:
+        for path, stat in paths.items():
             if stop.is_set():
                 break
-            stat = path.stat()
             hit = self.db.execute(
                 """SELECT f.media FROM files f
                 WHERE f.path=? AND f.size=? AND f.modified=?
@@ -497,10 +525,13 @@ class Catalog:
                 cached.append(path)
             else:
                 pending.append(path)
+        if not stop.is_set():
+            pending.sort()
         return cached, pending
 
     def scan(self, roots, progress, stop, frame_count=1):
-        cached, pending = self.plan(roots, stop, frame_count)
+        paths = discover_sources(dict.fromkeys(roots, True), stop)
+        cached, pending = self.plan(paths, stop, frame_count)
         total = len(cached) + len(pending)
         if cached:
             progress(len(cached), total, 0)

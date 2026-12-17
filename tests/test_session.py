@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
+from PySide6.QtCore import QEventLoop, QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import QContextMenuEvent, QIcon, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -119,6 +119,61 @@ class SessionTest(unittest.TestCase):
             confirmation.assert_called_once()
             self.assertIn("Open in FootageFinder", w.activity.output.toPlainText())
 
+    def test_grid_tracks_source_folders(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "media"
+        nested = source / "nested"
+        sibling = self.config / "media-old"
+        nested.mkdir(parents=True)
+        sibling.mkdir()
+        for folder, color in ((source, "red"), (nested, "blue"), (sibling, "green")):
+            Image.new("RGB", (96, 96), color).save(folder / f"{color}.png")
+
+        w = self.open_window([str(source), str(sibling)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        old_stop, old_query, old_items = w.stop, w.last_query, w.grid.cards.items
+
+        def titles():
+            return {item["title"] for item in w.grid.cards.items}
+
+        def add(folder):
+            with patch(
+                "footagefinder.window.QFileDialog.getExistingDirectory",
+                return_value=str(folder),
+            ):
+                w.add_folder()
+
+        add(nested)
+        w.roots.setCurrentItem(w.roots.topLevelItem(0))
+        w.remove_folder()
+        self.assertEqual(titles(), {"blue.png", "green.png"})
+        w.show_results(old_stop, old_query, old_items, None, None)
+        self.assertEqual(titles(), {"blue.png", "green.png"})
+        w.roots.setCurrentItem(w.roots.topLevelItem(0))
+        w.remove_folder()
+        self.assertEqual(titles(), {"blue.png"})
+        w.roots.setCurrentItem(w.roots.topLevelItem(0))
+        w.remove_folder()
+        self.assertFalse(titles())
+        self.wait_for(lambda: not w.scanning and w.active is w.stop)
+        add(source)
+        self.wait_for(lambda: not w.scanning and titles() == {"red.png"})
+        item = w.roots.topLevelItem(0)
+        self.assertEqual(item.checkState(1), Qt.Unchecked)
+        item.setCheckState(1, Qt.Checked)
+        self.wait_for(lambda: not w.scanning and titles() == {"red.png", "blue.png"})
+        self.assertIn("2 reused", w.activity.status.text())
+        item.setCheckState(1, Qt.Unchecked)
+        self.assertEqual(titles(), {"red.png"})
+        self.wait_for(lambda: not w.scanning and w.active is w.stop)
+        w.close()
+
+        reopened = self.open_window([])
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.roots.topLevelItem(0).checkState(1), Qt.Unchecked)
+        self.assertEqual([i["title"] for i in reopened.grid.cards.items], ["red.png"])
+
     def test_open_source_folder(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         w = Window([], data=root, config=root, no_profile=True)
@@ -126,12 +181,13 @@ class SessionTest(unittest.TestCase):
         w.setAttribute(Qt.WA_DontShowOnScreen)
         w.show()
         self.assertFalse(w.open_folder_button.isEnabled())
-        w.roots.addItems([str(root), str(root / "other folder")])
-        w.roots.setCurrentRow(0)
+        w.insert_folder(str(root), recursive=False)
+        w.insert_folder(str(root / "other folder"), recursive=False)
+        w.roots.setCurrentItem(w.roots.topLevelItem(0))
         with patch("footagefinder.window.QDesktopServices.openUrl") as open_url:
             w.open_folder_button.click()
             self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), root)
-            point = w.roots.visualItemRect(w.roots.item(1)).center()
+            point = w.roots.visualItemRect(w.roots.topLevelItem(1)).center()
             w.roots.customContextMenuRequested.emit(point)
             menu = self.app.activePopupWidget()
             (action,) = menu.actions()
@@ -149,7 +205,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(APP_ICON.read_bytes(), original.read_bytes())
         icon = QIcon(str(APP_ICON))
         for size in (16, 32, 48, 256):
-            self.assertEqual(icon.pixmap(size, size).width(), size)
+            self.assertEqual(icon.pixmap(QSize(size, size), 1.0).width(), size)
 
     def test_preview_long_values(self):
         preview = PreviewDetails(None)
@@ -445,6 +501,72 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(list(source.iterdir()), [source / "video.mp4"])
         w.search.clear()
         self.wait_for(lambda: len(grid.cards.items) == 1)
+
+    def test_stop_during_blocked_discovery(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "images"
+        other = self.config / "other"
+        for folder in (source, other):
+            folder.mkdir()
+            Image.new("RGB", (96, 96), "red").save(folder / "known.png")
+        catalog = Catalog(self.config)
+        catalog.processors = set()
+        catalog.scan([source, other], lambda *_: None, Event())
+        catalog.db.close()
+        Image.new("RGB", (96, 96), "blue").save(source / "new.png")
+        started, release = Event(), Event()
+
+        def blocked_read(roots, stop):
+            started.set()
+            release.wait(15)
+            return {}
+
+        with patch("footagefinder.workers.discover_sources", blocked_read):
+            w = Window([str(source)], data=self.config, config=self.config)
+            self.addCleanup(w.close)
+            self.addCleanup(release.set)
+            self.wait_for(started.is_set)
+            w.cancel.click()
+            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+            self.assertEqual(Path(w.grid.cards.items[0]["path"]), source / "known.png")
+            self.assertIn("stopped during discovery", w.activity.status.text())
+            self.assertTrue(w.refresh_media.isEnabled())
+
+        w.refresh_media.click()
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
+        self.assertIn("1 reused", w.activity.status.text())
+        release.set()
+
+    def test_stop_detection_keeps_known_media(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "images"
+        source.mkdir()
+        for color in ("blue", "red"):
+            Image.new("RGB", (96, 96), color).save(source / f"{color}.png")
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+
+        def detect(rgb, model):
+            started.set()
+            release.wait(15)
+            return []
+
+        with patch("footagefinder.catalog.Models") as models:
+            detector = models.return_value.objects
+            detector.side_effect = detect
+            w.detect_labels.click()
+            self.wait_for(started.is_set)
+            w.cancel.click()
+            release.set()
+            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
+            detector.assert_called_once()
+            w.detect_labels.click()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(detector.call_count, 2)
+            self.assertIn("1 reused", w.activity.status.text())
 
     def test_live_search_stop_and_resume(self):
         with TemporaryDirectory() as folder:

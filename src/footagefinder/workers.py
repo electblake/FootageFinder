@@ -1,11 +1,14 @@
 """The indexer owns SQLite. Queries and face clustering have independent event loops."""
 
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from send2trash import send2trash
 
-from .catalog import Catalog
+from .catalog import Catalog, discover_sources, in_sources
 from .pack import pack_files
 from .search import Batch, Library, face_tree
 
@@ -35,19 +38,43 @@ class Indexer(QObject):
         self.stop = stop
         self.distance = distance
         self.frame_count = frame_count
-        cached, pending = self.catalog.plan(roots, stop, frame_count)
+        self.roots = roots
+        # A network directory read can block even after Stop. Only the filesystem
+        # task owns that read, so the indexer can still publish the local catalog.
+        pool = ThreadPoolExecutor(max_workers=1)
+        discovery = pool.submit(discover_sources, roots, stop)
+        pool.shutdown(wait=False)
+        # Keep catalog edits queued until this scan has its own scope. Stop
+        # wakes the indexer immediately even if directory enumeration is blocked.
+        while not discovery.done():
+            if stop.wait(0.04):
+                break
+        self.updated = set()
+        self.completed = []
+        if not stop.is_set():
+            cached, pending = self.catalog.plan(discovery.result(), stop, self.frame_count)
         if stop.is_set():
+            self.paths = []
+            self.pending = deque()
+            self.total = 0
             self.finished.emit(stop)
+            QTimer.singleShot(0, self, lambda: self.show_known(stop))
             return
         self.paths = cached
         self.total = len(cached) + len(pending)
-        self.pending = iter(pending)
-        self.updated = set()
-        self.completed = []
+        self.pending = deque(pending)
         self.progress.emit(stop, len(cached), self.total, 0)
         self.snapshot()
         self.published = monotonic()
         self.advance(stop)
+
+    def show_known(self, stop):
+        if stop is not self.stop:
+            return
+        known = (Path(name) for (name,) in self.catalog.db.execute("SELECT path FROM files"))
+        self.paths = [path for path in known if in_sources(path, self.roots)]
+        self.total = len(self.paths)
+        self.snapshot()
 
     def snapshot(self):
         self.catalog.set_scope(self.paths)
@@ -57,26 +84,35 @@ class Indexer(QObject):
     def advance(self, stop):
         if stop is not self.stop:
             return
-        if not stop.is_set():
-            for path in self.pending:
-                self.indexing.emit(stop, str(path))
-                changed = self.catalog.index(path, self.frame_count, stop)
-                if stop.is_set() and not changed:
-                    break
-                self.paths.append(path)
-                self.completed.append(path)
-                if changed:
-                    self.updated.add(path)
-                if monotonic() - self.published >= 0.4:
-                    break
-        done = stop.is_set() or len(self.paths) == self.total
+        while self.pending and not stop.is_set():
+            path = self.pending[0]
+            self.indexing.emit(stop, str(path))
+            changed = self.catalog.index(path, self.frame_count, stop)
+            if stop.is_set() and not changed:
+                break
+            self.pending.popleft()
+            self.paths.append(path)
+            self.completed.append(path)
+            if changed:
+                self.updated.add(path)
+            if monotonic() - self.published >= 0.4:
+                break
+        processed = len(self.paths)
+        if stop.is_set() and self.pending:
+            # A file waiting for more samples or detections may already have a preview.
+            self.catalog.set_scope(self.pending)
+            rows = self.catalog.db.execute("SELECT path FROM scope JOIN files USING(path)")
+            known = [Path(row[0]) for row in rows]
+            self.pending.clear()
+            self.paths.extend(known)
+            self.completed.extend(known)
         if self.completed:
             self.catalog.set_scope(self.completed)
             self.batch.emit(stop, Batch(self.catalog.db))
             self.completed.clear()
             self.published = monotonic()
-        self.progress.emit(stop, len(self.paths), self.total, len(self.updated))
-        if done:
+        self.progress.emit(stop, processed, self.total, len(self.updated))
+        if not self.pending:
             self.finished.emit(stop)
         else:
             QTimer.singleShot(0, self, lambda: self.advance(stop))
@@ -110,7 +146,7 @@ class Indexer(QObject):
         complete = pack_files(
             groups, name, copy_mode, ask, record, self.pack_progress.emit
         )
-        self.paths = list(paths.values())
+        self.paths = [path for path in paths.values() if in_sources(path, self.roots)]
         self.total = len(self.paths)
         self.packed.emit(moved, complete)
         self.snapshot()
@@ -127,7 +163,7 @@ class Indexer(QObject):
         removed = set(paths)
         self.paths = [p for p in self.paths if str(p) not in removed]
         pending = [p for p in self.pending if str(p) not in removed]
-        self.pending = iter(pending)
+        self.pending = deque(pending)
         self.total = len(self.paths) + len(pending)
         self.updated.intersection_update(self.paths)
         self.snapshot()
@@ -160,7 +196,7 @@ class Grouper(QObject):
 
 class Worker(QObject):
     loaded = Signal(object, object, object, object, object, object)
-    results = Signal(object, object, object, object)
+    results = Signal(object, object, object, object, object)
     cluster = Signal(object, object)
 
     def __init__(self, distance):
@@ -238,7 +274,7 @@ class Worker(QObject):
             items = self.library.search(query)
             index = self.library.group_index
             self.results.emit(
-                query, items, index, self.library.groups if index is not None else None
+                stop, query, items, index, self.library.groups if index is not None else None
             )
 
     @Slot()

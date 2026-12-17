@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, color or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.7.1.exe](https://github.com/electblake/FootageFinder/releases/download/v0.7.1/FootageFinder-Windows-x64-Setup-0.7.1.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.8.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.8.0/FootageFinder-Windows-x64-Setup-0.8.0.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -23,6 +23,10 @@ From version 0.7.0 onward, choose **Help → Check for updates… → Check for 
 Select **Install in File Explorer** during Windows setup or choose **Help → Install in File Explorer** later. Right-click a folder, a drive or the background of an open folder and choose **Open in FootageFinder** to load media from that location. On Windows 11, look under **Show more options**. The option is off by default, stays enabled across upgrades and is removed on uninstall.
 
 ## Process source folders
+
+**Add folder** scans only files directly in the folder. Check **Recursive** to include all its subfolders. To include just a few subfolders, leave the parent unchecked and add those subfolders as separate rows. Changes refresh the grid immediately, and each setting is saved with your sources.
+
+**Stop** keeps completed work. During discovery, it shows saved media for the current sources. Those results can include files moved or deleted since the last scan. Use **Refresh Media** to check the folders again and load any remaining files.
 
 Opening folders or clicking **Refresh Media** loads photos, video samples, previews, colors and visual similarity data. Saved faces and labels appear automatically. Choose a detector when you want new results.
 

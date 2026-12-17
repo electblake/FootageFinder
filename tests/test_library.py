@@ -1,16 +1,17 @@
+import os
 import shutil
 import unittest
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import av
 import numpy as np
 from PIL import Image
 
-from footagefinder.catalog import DATA, Catalog, features, segment_frame
+from footagefinder.catalog import DATA, Catalog, discover, features, segment_frame
 from footagefinder.models import OBJECT_MODEL
 from footagefinder.search import Library, Query
 
@@ -30,6 +31,17 @@ def write_clip(path):
 
 
 class LibraryTest(unittest.TestCase):
+    def test_nonrecursive_discovery_skips_subdirectories(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        child = root / "child"
+        child.mkdir()
+        (root / "photo.jpg").touch()
+        (child / "clip.mp4").touch()
+        with patch("footagefinder.catalog.os.scandir", wraps=os.scandir) as scan:
+            paths = [path for path, _ in discover(root, Event(), recursive=False)]
+            scan.assert_called_once_with(root)
+        self.assertEqual(paths, [root / "photo.jpg"])
+
     def test_video_processors_use_only_missing_samples(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         write_clip(root / "clip.mp4")
