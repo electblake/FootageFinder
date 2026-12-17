@@ -14,6 +14,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QStyleOptionViewItem,
 )
@@ -228,13 +229,17 @@ class SessionTest(unittest.TestCase):
             paths.append(path)
         answers = iter(["skip", "replace", "cancel"])
         recorded = []
-        pack_files(
+        reports = []
+        complete = pack_files(
             {root: paths},
             "Packed",
             False,
             lambda *_: next(answers),
             lambda source, target: recorded.append(source),
+            lambda transferred, message: reports.append(transferred),
         )
+        self.assertFalse(complete)
+        self.assertEqual(reports, [True, False, True])
         self.assertEqual(recorded, [paths[0], paths[2]])
         self.assertEqual((root / "Packed" / "clip.mp4").read_text(), "c")
         self.assertEqual([p.exists() for p in paths], [False, True, False, True, True])
@@ -281,6 +286,8 @@ class SessionTest(unittest.TestCase):
             },
         )
         self.assertFalse((day / "A" / "A.png").exists())
+        self.assertIn("Moved 3 of 3", w.activity.status.text())
+        self.assertIn(str(root / "B-Roll" / "A.png"), w.activity.output.toPlainText())
         self.assertEqual(w.preview.source[0], w.grid.current()["path"])
         self.wait_for(lambda: not w.preview.image.source.isNull())
         w.grid.selectAll()
@@ -299,6 +306,9 @@ class SessionTest(unittest.TestCase):
         question.button(QMessageBox.Yes).click()
         self.wait_for(lambda: len(w.grid.cards.items) == 6)
         self.assertEqual(w.settings.value(PACK_MERGE), "merge")
+        self.assertIn("Copied 3 of 3", w.activity.status.text())
+        self.assertEqual(w.activity.bar.maximum(), 3)
+        self.assertEqual(w.activity.bar.value(), 3)
         self.wait_for(lambda: not w.preview.image.source.isNull())
         self.assertTrue(all(Path(i["path"]).is_file() for i in w.grid.cards.items))
 
@@ -402,6 +412,8 @@ class SessionTest(unittest.TestCase):
                 w = self.open_window([str(source)])
                 self.wait_for(started.is_set)
                 self.assertTrue(w.scanning)
+                self.assertEqual(w.activity.bar.maximum(), 4)
+                self.assertEqual(w.activity.bar.value(), 2)
                 for control in (
                     w.grid,
                     w.search,
@@ -423,16 +435,40 @@ class SessionTest(unittest.TestCase):
                 release.set()
                 self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 3)
                 self.assertEqual(w.grid.current()["title"], "red.png")
+                self.assertIn("Scan stopped", w.activity.status.text())
                 w.close()
 
             w = self.open_window([])
             self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 4)
-            self.assertIn("3 reused", w.status.text())
+            self.assertIn("3 reused", w.activity.status.text())
             w.scan_button.click()
             self.wait_for(lambda: not w.scanning)
-            self.assertIn("0 updated", w.status.text())
-            self.assertIn("4 reused", w.status.text())
+            self.assertIn("0 updated", w.activity.status.text())
+            self.assertIn("4 reused", w.activity.status.text())
             w.close()
+
+    def test_activity_dock(self):
+        w = self.open_window([str(self.sample_library())])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning)
+        dock = w.activity
+        self.assertEqual(w.dockWidgetArea(dock), Qt.BottomDockWidgetArea)
+        self.assertEqual(w.findChildren(QProgressBar), [dock.bar])
+        self.assertEqual(dock.bar.value(), 3)
+        output = dock.output.toPlainText()
+        self.assertIn("Discovering media", output)
+        self.assertIn("Found 3 files", output)
+        self.assertIn("Scan complete", output)
+        with patch("footagefinder.activity.QApplication") as app:
+            dock.copy.click()
+            app.clipboard().setText.assert_called_once_with(output)
+        dock.clear.click()
+        self.assertEqual(dock.output.toPlainText(), "")
+        self.assertIn("Scan complete", dock.status.text())
+        dock.toggleViewAction().trigger()
+        self.assertFalse(dock.isVisible())
+        dock.toggleViewAction().trigger()
+        self.assertTrue(dock.isVisible())
 
     def sample_library(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))

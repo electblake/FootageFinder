@@ -30,7 +30,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
-    QProgressBar,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -42,6 +41,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .activity import Activity
 from .catalog import DATA
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
@@ -118,6 +118,10 @@ class Window(QMainWindow):
         self.addDockWidget(Qt.RightDockWidgetArea, self.preview)
         view.addAction(self.preview.toggleViewAction())
         self.resizeDocks([self.preview], [350], Qt.Horizontal)
+        self.activity = Activity(self)
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.activity)
+        self.resizeDocks([self.activity], [190], Qt.Vertical)
+        view.addAction(self.activity.toggleViewAction())
         self.stop = Event()
         self.face = self.reference = None
         self.ready = False
@@ -140,6 +144,7 @@ class Window(QMainWindow):
         self.scanRequested.connect(self.indexer.scan)
         self.deleteRequested.connect(self.indexer.delete_files)
         self.packRequested.connect(self.indexer.pack)
+        self.indexer.pack_progress.connect(self.pack_progress)
         self.indexer.packed.connect(self.pack_finished)
         self.queryRequested.connect(self.worker.search)
         self.closing.connect(self.indexer.close)
@@ -147,6 +152,7 @@ class Window(QMainWindow):
         self.worker.cluster.connect(self.grouper.group)
         self.grouper.grouped.connect(self.worker.grouped)
         self.indexer.progress.connect(self.progress)
+        self.indexer.indexing.connect(self.indexing)
         self.indexer.batch.connect(self.worker.receive)
         self.indexer.finished.connect(self.worker.finish)
         self.indexer.finished.connect(self.finished)
@@ -193,12 +199,6 @@ class Window(QMainWindow):
         self.cancel = button("Stop scan", self.stop_scan)
         self.cancel.setEnabled(False)
         row(left, self.scan_button, self.cancel)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        left.addWidget(self.bar)
-        self.status = QLabel("Add folders to begin")
-        self.status.setWordWrap(True)
-        left.addWidget(self.status)
         sidebar_layout.addStretch()
         center = QWidget()
         self.split.addWidget(center)
@@ -586,15 +586,20 @@ class Window(QMainWindow):
         self.roots.takeItem(self.roots.currentRow())
 
     def scan(self):
+        if self.scanning:
+            self.activity.log("Restarting scan")
         self.stop.set()
         self.stop = Event()
         self.scanning = True
         self.cancel.setEnabled(True)
         self.scan_button.setText("Restart scan")
-        self.status.setText("Discovering media…")
-        self.bar.setRange(0, 0)
+        self.activity.report("Discovering media…")
+        self.activity.bar.setRange(0, 0)
+        self.scan_counts = None
         self.pack_action.setEnabled(False)
         self.scan_roots = [Path(p).resolve() for p in self.folders()]
+        for root in self.scan_roots:
+            self.activity.log(f"Source folder: {root}")
         self.scanRequested.emit(
             self.scan_roots,
             self.stop,
@@ -605,14 +610,26 @@ class Window(QMainWindow):
 
     def stop_scan(self):
         self.stop.set()
-        self.status.setText("Stopping scan…")
+        self.activity.report("Stopping scan…")
+
+    def indexing(self, stop, path):
+        if stop is self.stop:
+            self.activity.log(f"Indexing {path}")
 
     def progress(self, stop, i, total, new):
         if stop is not self.stop:
             return
-        self.bar.setRange(0, max(1, total))
-        self.bar.setValue(i)
-        self.status.setText(f"{i} / {total} files · {new} updated · {i - new} reused")
+        if not self.scanning:
+            self.activity.report(f"Library updated · {total} files")
+            return
+        if self.scan_counts is None:
+            self.activity.log(f"Found {total} files · {i} cached · {total - i} to index")
+        self.scan_counts = i, total, new
+        self.activity.progress(i, total)
+        if not stop.is_set():
+            self.activity.status.setText(
+                f"Indexing {i} / {total} files · {new} updated · {i - new} reused"
+            )
 
     def finished(self, stop):
         if stop is not self.stop:
@@ -621,9 +638,17 @@ class Window(QMainWindow):
         self.update_pack_action()
         self.scan_button.setText("Index folders")
         self.cancel.setEnabled(False)
-        if stop.is_set():
-            self.bar.setRange(0, max(1, self.bar.maximum()))
-            self.status.setText(f"Stopped · {self.bar.value()} files ready")
+        if self.scan_counts is None:
+            self.activity.progress(0, 0)
+            self.activity.report("Scan stopped during discovery")
+            return
+        done, total, updated = self.scan_counts
+        state = "Scan stopped" if stop.is_set() else "Scan complete"
+        if not total:
+            self.activity.progress(1, 1)
+        self.activity.report(
+            f"{state} · {done} / {total} files · {updated} updated · {done - updated} reused"
+        )
 
     def loaded(self, stop, identities, faces, objects, colors, media_ids):
         if stop is not self.stop:
@@ -879,7 +904,14 @@ class Window(QMainWindow):
             self.moved = None
             self.split.setEnabled(False)
             self.menuBar().setEnabled(False)
-            self.status.setText("Packing selected files…")
+            self.pack_total = len(paths)
+            self.pack_done = self.pack_skipped = 0
+            self.pack_verb = "Copied" if dialog.copy_mode.isChecked() else "Moved"
+            self.activity.progress(0, self.pack_total)
+            action = "Copying" if dialog.copy_mode.isChecked() else "Moving"
+            self.activity.report(f"Pack to Folder · {action} {self.pack_total} files")
+            for parent in dialog.groups:
+                self.activity.log(f"Destination: {parent / dialog.folder_name.text()}")
             self.preview.display(None)
             self.packRequested.emit(
                 dialog.groups,
@@ -892,11 +924,21 @@ class Window(QMainWindow):
         dialog.accepted.connect(start)
         dialog.open()
 
-    def pack_finished(self, moved, count):
+    def pack_progress(self, transferred, message):
+        self.pack_done += 1
+        if not transferred:
+            self.pack_skipped += 1
+        self.activity.progress(self.pack_done, self.pack_total)
+        self.activity.status.setText(f"Packing {self.pack_done} / {self.pack_total} files")
+        self.activity.log(message)
+
+    def pack_finished(self, moved, complete):
         self.moved = moved
-        self.bar.setRange(0, count)
-        self.bar.setValue(count)
-        self.status.setText(f"{count} files")
+        state = "complete" if complete else "cancelled"
+        self.activity.report(
+            f"Pack to Folder {state} · {self.pack_verb} {self.pack_done - self.pack_skipped}"
+            f" of {self.pack_total} files · {self.pack_skipped} skipped"
+        )
 
     def media_menu(self, position):
         index = self.grid.indexAt(position)

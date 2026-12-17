@@ -14,7 +14,9 @@ class Indexer(QObject):
     progress = Signal(object, int, int, int)
     batch = Signal(object, object)
     finished = Signal(object)
-    packed = Signal(object, int)
+    indexing = Signal(object, str)
+    pack_progress = Signal(bool, str)
+    packed = Signal(object, bool)
 
     def __init__(self, data, *, in_memory=False):
         super().__init__()
@@ -55,6 +57,7 @@ class Indexer(QObject):
             return
         if not stop.is_set():
             for path in self.pending:
+                self.indexing.emit(stop, str(path))
                 changed = self.catalog.index(path, self.frame_count, stop)
                 if stop.is_set() and not changed:
                     break
@@ -102,10 +105,12 @@ class Indexer(QObject):
             if not copy_mode:
                 self.updated.discard(source)
 
-        pack_files(groups, name, copy_mode, ask, record)
+        complete = pack_files(
+            groups, name, copy_mode, ask, record, self.pack_progress.emit
+        )
         self.paths = list(paths.values())
         self.total = len(self.paths)
-        self.packed.emit(moved, self.total)
+        self.packed.emit(moved, complete)
         self.snapshot()
 
     @Slot(object, object)

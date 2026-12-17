@@ -52,24 +52,26 @@ def pack_groups(paths, roots, mode):
     return groups
 
 
-def pack_files(groups, name, copy_mode, ask, record):
+def pack_files(groups, name, copy_mode, ask, record, report):
     for parent, files in groups.items():
         destination = parent / name
         if destination.is_dir():
             if ask(parent, destination, True) != "merge":
-                return
+                return False
         else:
             destination.mkdir()
         for source in files:
             target = destination / source.name
             if source == target:
+                report(False, f"Already in destination: {source}")
                 continue
             replace = target.exists()
             if replace:
                 answer = ask(source, target, False)
                 if answer == "cancel":
-                    return
+                    return False
                 if answer == "skip":
+                    report(False, f"Skipped {source}")
                     continue
             if copy_mode:
                 with (
@@ -83,6 +85,9 @@ def pack_files(groups, name, copy_mode, ask, record):
             else:
                 source.rename(target)
             record(source, target)
+            action = "Copied" if copy_mode else "Moved"
+            report(True, f"{action} {source} → {target}")
+    return True
 
 
 def pack_subfolders(parents, limit):
