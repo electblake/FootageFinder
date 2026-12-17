@@ -1,6 +1,8 @@
 import json
 import os
 import sqlite3
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property
 from hashlib import sha256
 from io import BytesIO
@@ -164,8 +166,41 @@ def discover_sources(roots, stop):
     return paths
 
 
+class FaceQueue:
+    """Bound outstanding frames and write their results in submission order."""
+
+    def __init__(self, catalog, threads):
+        self.catalog = catalog
+        self.threads = threads
+        self.pool = ThreadPoolExecutor(max_workers=threads)
+        self.jobs = OrderedDict()
+
+    def submit(self, media, seconds, rgb, scale, previous):
+        key = media, seconds
+        if key in self.jobs:
+            return False
+        job = self.pool.submit(
+            self.catalog.models.faces, rgb, self.catalog.face_confidence, previous
+        )
+        self.jobs[key] = scale, job
+        if len(self.jobs) == self.threads:
+            self.write_next()
+        return True
+
+    def write_next(self):
+        (media, seconds), (scale, job) = self.jobs.popitem(last=False)
+        faces = job.result()
+        with self.catalog.db:
+            self.catalog.save_faces(media, seconds, scale, faces)
+
+    def finish(self):
+        while self.jobs:
+            self.write_next()
+        self.pool.shutdown()
+
+
 class Catalog:
-    """Owned by one worker thread. Each completed file is an atomic unit."""
+    """Owned by one worker thread. Each face result commits with its frame marker."""
 
     def __init__(self, data=DATA, *, in_memory=False):
         if not in_memory:
@@ -252,18 +287,13 @@ class Catalog:
             )
 
     def analyze_frame(self, media, image, seconds, width, height):
-        rgb = np.asarray(image)
-        sx, sy = width / image.width, height / image.height
-        if "faces" in self.processors:
-            self.detect_faces(media, seconds, rgb, (sx, sy), None)
         if "objects" in self.processors:
-            self.detect_objects(media, seconds, rgb, self.object_model, (sx, sy))
+            scale = width / image.width, height / image.height
+            self.detect_objects(media, seconds, np.asarray(image), self.object_model, scale)
 
-    def detect_faces(self, media, seconds, rgb, scale, previous):
+    def save_faces(self, media, seconds, scale, faces):
         sx, sy = scale
-        for crop, embedding, score, box in self.models.faces(
-            rgb, self.face_confidence, previous
-        ):
+        for crop, embedding, score, box in faces:
             x, y, w, h = box
             self.db.execute(
                 """INSERT INTO faces(media,seconds,score,box,crop,embedding)
@@ -296,7 +326,9 @@ class Catalog:
     def analyze_image(self, media, path):
         image = still_image(path)
         self.analyze_frame(media, image, 0, *image.size)
+        rgb = np.asarray(image) if "faces" in self.processors else None
         self.update_preview(media, image, image.size, 0, features(image))
+        return rgb
 
     def update_preview(self, media, image, size, duration, vector):
         width, height = size
@@ -428,7 +460,7 @@ class Catalog:
             "INSERT INTO object_runs VALUES(?,?,?)", (media, model, seconds)
         )
 
-    def index(self, path, frame_count, stop):
+    def index(self, path, frame_count, stop, faces):
         stat = path.stat()
         key = (str(path), stat.st_size, stat.st_mtime_ns)
         cached = self.db.execute(
@@ -472,30 +504,32 @@ class Catalog:
                         return False
                     changed = True
             elif not known:
-                self.analyze_image(media, path)
+                rgb = self.analyze_image(media, path)
             if not cached:
                 self.db.execute(
                     "INSERT OR REPLACE INTO files VALUES(?,?,?,?)", (*key, media)
                 )
-            if known and "faces" in self.processors:
-                for seconds, previous in self.pending_faces(media):
-                    if stop.is_set():
-                        break
-                    if video:
-                        blob, width, height = self.db.execute(
-                            """SELECT v.image,m.width,m.height FROM video_frames v
-                            JOIN media m ON m.id=v.media WHERE v.media=? AND v.seconds=?""",
-                            (media, seconds),
-                        ).fetchone()
-                        with Image.open(BytesIO(blob)) as image:
-                            scale = width / image.width, height / image.height
-                            self.detect_faces(media, seconds, np.asarray(image), scale, previous)
-                    else:
-                        self.detect_faces(media, 0, np.asarray(still_image(path)), (1, 1), previous)
-                    changed = True
             if known and "objects" in self.processors:
                 changed = self.label_missing(media, path, kind, self.object_model, stop) or changed
-            return changed
+        if "faces" in self.processors:
+            for seconds, previous in self.pending_faces(media):
+                if stop.is_set():
+                    break
+                if video:
+                    blob, width, height = self.db.execute(
+                        """SELECT v.image,m.width,m.height FROM video_frames v
+                        JOIN media m ON m.id=v.media WHERE v.media=? AND v.seconds=?""",
+                        (media, seconds),
+                    ).fetchone()
+                    with Image.open(BytesIO(blob)) as image:
+                        scale = width / image.width, height / image.height
+                        rgb = np.asarray(image)
+                else:
+                    scale = (1, 1)
+                    if known:
+                        rgb = np.asarray(still_image(path))
+                changed |= faces.submit(media, seconds, rgb, scale, previous)
+        return changed
 
     def labeled(self, media, video, model):
         if video:
@@ -561,13 +595,15 @@ class Catalog:
         if cached:
             progress(len(cached), total, 0)
         new = 0
+        faces = FaceQueue(self, 1)
         for path in pending:
             if stop.is_set():
                 break
-            new += self.index(path, frame_count, stop)
+            new += self.index(path, frame_count, stop, faces)
             if stop.is_set():
                 break
             cached.append(path)
             progress(len(cached), total, new)
+        faces.finish()
         self.set_scope(cached)
         return new

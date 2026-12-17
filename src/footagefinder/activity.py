@@ -36,6 +36,10 @@ class Activity(QDockWidget):
         controls.addWidget(self.status, 1)
         self.copy = QPushButton("Copy output")
         self.clear = QPushButton("Clear logs")
+        self.cancel = QPushButton("Stop")
+        self.cancel.setEnabled(False)
+        self.cancel.hide()
+        controls.addWidget(self.cancel)
         controls.addWidget(self.copy)
         controls.addWidget(self.clear)
 

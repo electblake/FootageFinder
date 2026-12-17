@@ -68,16 +68,9 @@ class Models:
         self.active_model = None
 
     @cached_property
-    def detector(self):
-        return session(FACE_MODELS / "det_10g.onnx")
-
-    @cached_property
-    def encoder(self):
-        return session(FACE_MODELS / "w600k_r50.onnx")
-
-    @cached_property
-    def centers(self):
-        return [anchors(s) for s in (8, 16, 32)]
+    def faces(self):
+        # Create the shared CPU sessions on the indexer before submitting work.
+        return FaceModels().detect
 
     def load_detector(self, model):
         path = self.data / model
@@ -121,7 +114,28 @@ class Models:
         )
         self.active_model = model
 
-    def faces(self, rgb, threshold, previous):
+    def objects(self, rgb, model):
+        if model != self.active_model:
+            self.load_detector(model)
+        image, scale, offset = letterbox(rgb, True)
+        rows = infer(self.yolo, image / 255)[0][0].T
+        rows = rows[rows[:, 4:].max(axis=1) > 0.35]
+        labels = rows[:, 4:].argmax(axis=1).tolist()
+        scores = rows[:, 4:].max(axis=1).tolist()
+        rows[:, :2] -= rows[:, 2:4] / 2 + offset
+        boxes = (rows[:, :4] / scale).tolist()
+        for j in cv2.dnn.NMSBoxesBatched(boxes, scores, labels, 0.35, 0.45):
+            label = self.labels[labels[j]]
+            yield label[:1].upper() + label[1:], scores[j], boxes[j]
+
+
+class FaceModels:
+    def __init__(self):
+        self.detector = session(FACE_MODELS / "det_10g.onnx")
+        self.encoder = session(FACE_MODELS / "w600k_r50.onnx")
+        self.centers = [anchors(s) for s in (8, 16, 32)]
+
+    def detect(self, rgb, threshold, previous):
         image, scale, _ = letterbox(rgb, False)
         heads = infer(self.detector, (image - 127.5) / 128)
         boxes, scores, landmarks = [], [], []
@@ -137,6 +151,7 @@ class Models:
             points = heads[i + 6][keep].reshape(-1, 5, 2) * stride + center[:, None]
             landmarks.extend(points / scale)
 
+        results = []
         for j in cv2.dnn.NMSBoxes(boxes, scores, threshold, 0.4):
             # Higher scores still suppress overlapping boxes, but are already encoded.
             if previous is not None and scores[j] > np.float32(previous):
@@ -148,18 +163,5 @@ class Models:
             vector = infer(self.encoder, (crop.astype(np.float32) - 127.5) / 127.5)[0][
                 0
             ]
-            yield crop, vector / np.linalg.norm(vector), scores[j], boxes[j]
-
-    def objects(self, rgb, model):
-        if model != self.active_model:
-            self.load_detector(model)
-        image, scale, offset = letterbox(rgb, True)
-        rows = infer(self.yolo, image / 255)[0][0].T
-        rows = rows[rows[:, 4:].max(axis=1) > 0.35]
-        labels = rows[:, 4:].argmax(axis=1).tolist()
-        scores = rows[:, 4:].max(axis=1).tolist()
-        rows[:, :2] -= rows[:, 2:4] / 2 + offset
-        boxes = (rows[:, :4] / scale).tolist()
-        for j in cv2.dnn.NMSBoxesBatched(boxes, scores, labels, 0.35, 0.45):
-            label = self.labels[labels[j]]
-            yield label[:1].upper() + label[1:], scores[j], boxes[j]
+            results.append((crop, vector / np.linalg.norm(vector), scores[j], boxes[j]))
+        return results

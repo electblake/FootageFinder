@@ -2,7 +2,7 @@ import shutil
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Barrier, Event, get_ident
 from time import monotonic
 from unittest.mock import patch
 
@@ -60,7 +60,7 @@ class SessionTest(unittest.TestCase):
         config = root / "profile"
         with patch("footagefinder.window.QSettings") as settings:
             empty = Window([], data=root, config=config, no_profile=True)
-            self.assertEqual(empty.folders(), [])
+            self.assertEqual(empty.sources.folders(), [])
             empty.close()
             self.assertFalse(config.exists())
             config.mkdir()
@@ -73,9 +73,9 @@ class SessionTest(unittest.TestCase):
             window = Window([str(source)], data=root, config=config, no_profile=True)
             self.addCleanup(window.close)
             self.wait_for(lambda: len(window.grid.cards.items) == 1)
-            self.assertEqual(window.frame_count.value(), 1)
-            self.assertEqual(window.folders(), [str(source)])
-            window.frame_count.setValue(3)
+            self.assertEqual(window.sources.frame_count.value(), 1)
+            self.assertEqual(window.sources.folders(), [str(source)])
+            window.sources.frame_count.setValue(3)
             dialog = ThemeDialog(window.themes, window.settings, window)
             dialog.apply_theme()
             with patch(
@@ -139,27 +139,27 @@ class SessionTest(unittest.TestCase):
 
         def add(folder):
             with patch(
-                "footagefinder.window.QFileDialog.getExistingDirectory",
+                "footagefinder.sources.QFileDialog.getExistingDirectory",
                 return_value=str(folder),
             ):
-                w.add_folder()
+                w.add_source.trigger()
 
         add(nested)
-        w.roots.setCurrentItem(w.roots.topLevelItem(0))
-        w.remove_folder()
+        w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
+        w.sources.remove_folder()
         self.assertEqual(titles(), {"blue.png", "green.png"})
         w.show_results(old_stop, old_query, old_items, None, None)
         self.assertEqual(titles(), {"blue.png", "green.png"})
-        w.roots.setCurrentItem(w.roots.topLevelItem(0))
-        w.remove_folder()
+        w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
+        w.sources.remove_folder()
         self.assertEqual(titles(), {"blue.png"})
-        w.roots.setCurrentItem(w.roots.topLevelItem(0))
-        w.remove_folder()
+        w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
+        w.sources.remove_folder()
         self.assertFalse(titles())
         self.wait_for(lambda: not w.scanning and w.active is w.stop)
         add(source)
         self.wait_for(lambda: not w.scanning and titles() == {"red.png"})
-        item = w.roots.topLevelItem(0)
+        item = w.sources.roots.topLevelItem(0)
         self.assertEqual(item.checkState(1), Qt.Unchecked)
         item.setCheckState(1, Qt.Checked)
         self.wait_for(lambda: not w.scanning and titles() == {"red.png", "blue.png"})
@@ -171,7 +171,7 @@ class SessionTest(unittest.TestCase):
 
         reopened = self.open_window([])
         self.addCleanup(reopened.close)
-        self.assertEqual(reopened.roots.topLevelItem(0).checkState(1), Qt.Unchecked)
+        self.assertEqual(reopened.sources.roots.topLevelItem(0).checkState(1), Qt.Unchecked)
         self.assertEqual([i["title"] for i in reopened.grid.cards.items], ["red.png"])
 
     def test_open_source_folder(self):
@@ -180,25 +180,25 @@ class SessionTest(unittest.TestCase):
         self.addCleanup(w.close)
         w.setAttribute(Qt.WA_DontShowOnScreen)
         w.show()
-        self.assertFalse(w.open_folder_button.isEnabled())
-        w.insert_folder(str(root), recursive=False)
-        w.insert_folder(str(root / "other folder"), recursive=False)
-        w.roots.setCurrentItem(w.roots.topLevelItem(0))
+        w.sources.insert_folder(str(root), recursive=False)
+        w.sources.insert_folder(str(root / "other folder"), recursive=False)
+        w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
         with patch("footagefinder.window.QDesktopServices.openUrl") as open_url:
-            w.open_folder_button.click()
+            w.sources.roots.itemDoubleClicked.emit(w.sources.roots.currentItem(), 0)
             self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), root)
-            point = w.roots.visualItemRect(w.roots.topLevelItem(1)).center()
-            w.roots.customContextMenuRequested.emit(point)
+            point = w.sources.roots.visualItemRect(w.sources.roots.topLevelItem(1)).center()
+            w.sources.roots.customContextMenuRequested.emit(point)
             menu = self.app.activePopupWidget()
-            (action,) = menu.actions()
+            add, action, remove = menu.actions()
+            self.assertEqual(add.text(), "Add folder...")
+            self.assertEqual(remove.text(), "Remove")
             self.assertEqual(action.text(), "Reveal in File Explorer")
             action.trigger()
             menu.close()
             self.assertEqual(
                 Path(open_url.call_args.args[0].toLocalFile()), root / "other folder"
             )
-        w.roots.clearSelection()
-        self.assertFalse(w.open_folder_button.isEnabled())
+        w.sources.roots.clearSelection()
 
     def test_light_icon(self):
         original = Path(__file__).resolve().parents[1] / "assets" / APP_ICON.name
@@ -540,9 +540,9 @@ class SessionTest(unittest.TestCase):
             started.clear()
             release.clear()
             with patch(
-                "footagefinder.window.QFileDialog.getExistingDirectory", return_value=str(second)
+                "footagefinder.sources.QFileDialog.getExistingDirectory", return_value=str(second)
             ):
-                w.add_folder()
+                w.add_source.trigger()
             self.wait_for(lambda: started.is_set() and len(visible()) == 3)
             self.assertTrue(w.scanning)
             remaining = {first / "blue.png", second / "blue.png"}
@@ -576,14 +576,14 @@ class SessionTest(unittest.TestCase):
             self.wait_for(lambda: started.is_set() and w.grid.cards.rowCount() == 1)
             self.assertTrue(w.scanning)
             w.grid.setCurrentIndex(w.grid.cards.index(0))
-            w.cancel.click()
+            w.activity.cancel.click()
             self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
             self.assertEqual(w.grid.current()["title"], "known.png")
             self.assertEqual(Path(w.grid.cards.items[0]["path"]), source / "known.png")
             self.assertIn("stopped during discovery", w.activity.status.text())
-            self.assertTrue(w.refresh_media.isEnabled())
+            self.assertTrue(w.sources.refresh_media.isEnabled())
 
-        w.refresh_media.click()
+        w.sources.refresh_media.click()
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
         self.assertIn("1 reused", w.activity.status.text())
         release.set()
@@ -608,13 +608,13 @@ class SessionTest(unittest.TestCase):
         with patch("footagefinder.catalog.Models") as models:
             detector = models.return_value.objects
             detector.side_effect = detect
-            w.detect_labels.click()
+            w.labels.run_all.click()
             self.wait_for(started.is_set)
-            w.cancel.click()
+            w.activity.cancel.click()
             release.set()
             self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
             detector.assert_called_once()
-            w.detect_labels.click()
+            w.labels.run_all.click()
             self.wait_for(lambda: not w.scanning)
             self.assertEqual(detector.call_count, 2)
             self.assertIn("1 reused", w.activity.status.text())
@@ -654,12 +654,12 @@ class SessionTest(unittest.TestCase):
                     w.search,
                     w.labels,
                     w.cast,
-                    w.frame_count,
+                    w.sources.frame_count,
 
-                    w.cancel,
+                    w.activity.cancel,
                 ):
                     self.assertTrue(control.isEnabled())
-                self.assertFalse(w.refresh_media.isEnabled())
+                self.assertFalse(w.sources.refresh_media.isEnabled())
                 self.assertEqual(len(w.grid.cards.items), 2)
                 w.search.setText("red.png")
                 self.wait_for(lambda: len(w.grid.cards.items) == 1)
@@ -667,7 +667,7 @@ class SessionTest(unittest.TestCase):
                 w.search.clear()
                 self.wait_for(lambda: len(w.grid.cards.items) == 2)
                 w.grid.setCurrentIndex(w.grid.cards.index(1))
-                w.cancel.click()
+                w.activity.cancel.click()
                 release.set()
                 self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 3)
                 self.assertEqual(w.grid.current()["title"], "red.png")
@@ -677,7 +677,7 @@ class SessionTest(unittest.TestCase):
             w = self.open_window([])
             self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 4)
             self.assertIn("3 reused", w.activity.status.text())
-            w.refresh_media.click()
+            w.sources.refresh_media.click()
             self.wait_for(lambda: not w.scanning)
             self.assertIn("0 updated", w.activity.status.text())
             self.assertIn("4 reused", w.activity.status.text())
@@ -820,20 +820,28 @@ class SessionTest(unittest.TestCase):
             models.return_value.faces.return_value = [
                 (np.zeros((32, 32, 3), dtype="uint8"), np.float32([1, 0]), 0.8, [0, 0, 1, 1])
             ]
-            self.assertEqual(w.refresh_media.text(), "Refresh Media")
-            self.assertEqual(w.detect_faces.text(), "Detect Faces")
+            self.assertEqual(w.sources.refresh_media.text(), "Refresh Media")
+            self.assertEqual(w.dockWidgetArea(w.sources), Qt.LeftDockWidgetArea)
+            self.assertEqual(w.sources.findChildren(QPushButton), [w.sources.refresh_media])
+            for panel, action in (
+                (w.sources.widget(), w.sources.refresh_media),
+                (w.tabs.widget(0), w.run_casting),
+                (w.labels, w.labels.run_all),
+            ):
+                layout = panel.layout()
+                self.assertIs(layout.itemAt(layout.count() - 1).widget(), action)
+            self.assertIs(w.labels.layout().itemAt(w.labels.layout().count() - 2).widget(), w.labels.run)
             self.assertEqual(w.run_casting.text(), "Detect Faces in all folders")
-            self.assertEqual(w.detect_labels.text(), "Detect Labels")
             self.assertEqual(w.labels.run_all.text(), "Detect Labels in all folders")
-            w.detect_labels.click()
+            w.labels.run_all.click()
             self.wait_for(lambda: not w.scanning and "Person" in w.labels.index)
             self.assertIn("Label detection complete", w.activity.status.text())
             models.return_value.faces.assert_not_called()
-            w.detect_faces.click()
+            w.run_casting.click()
             self.wait_for(lambda: not w.scanning and len(w.faces) == 1)
             self.assertIn("Face detection complete", w.activity.status.text())
             self.assertIn("Person", w.labels.index)
-            w.refresh_media.click()
+            w.sources.refresh_media.click()
             self.wait_for(lambda: not w.scanning and len(w.faces) == 1)
             self.assertIn("Person", w.labels.index)
             models.return_value.objects.assert_called_once()
@@ -872,6 +880,33 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(models.return_value.objects.call_count, 3)
             models.return_value.faces.assert_not_called()
 
+    def test_parallel_face_detection(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "photos"
+        source.mkdir()
+        for name, color in (("a", "red"), ("b", "red"), ("c", "blue")):
+            Image.new("RGB", (96, 96), color).save(source / f"{name}.png")
+        workers = set()
+        barrier = Barrier(2, timeout=5)
+
+        def detect(rgb, threshold, previous):
+            workers.add(get_ident())
+            barrier.wait()
+            return [(rgb, np.float32([1, 0]), 0.9, [0, 0, 1, 1])]
+
+        with patch("footagefinder.catalog.Models") as models:
+            models.return_value.faces.side_effect = detect
+            w = self.open_window([str(source)])
+            self.addCleanup(w.close)
+            self.wait_for(lambda: not w.scanning)
+            w.face_threads.setValue(2)
+            w.run_casting.click()
+            self.wait_for(lambda: not w.scanning and len(w.faces) == 2)
+            self.assertEqual(len(workers), 2)
+            w.run_casting.click()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(models.return_value.faces.call_count, 2)
+
     def test_casting_face_confidence(self):
         source = self.sample_library()
         db = Catalog(self.config).db
@@ -884,6 +919,8 @@ class SessionTest(unittest.TestCase):
             ]
             w = self.open_window([str(source)])
             self.addCleanup(w.close)
+            self.assertEqual(w.face_threads.value(), 1)
+            w.face_threads.setValue(2)
             self.assertEqual(w.face_confidence.value(), 0.55)
             models.return_value.faces.assert_not_called()
             w.face_confidence.setValue(0.4)
@@ -895,6 +932,7 @@ class SessionTest(unittest.TestCase):
             w.close()
             reopened = self.open_window([str(source)])
             self.addCleanup(reopened.close)
+            self.assertEqual(reopened.face_threads.value(), 2)
             self.assertEqual(reopened.face_confidence.value(), 0.4)
             self.assertEqual(len(reopened.faces), 3)
             self.assertEqual(models.return_value.faces.call_count, 3)
@@ -1160,8 +1198,8 @@ class SessionTest(unittest.TestCase):
             db.close()
 
             w = self.open_window([str(source)])
-            self.assertEqual(w.frame_count.value(), 1)
-            w.frame_count.setValue(10)
+            self.assertEqual(w.sources.frame_count.value(), 1)
+            w.sources.frame_count.setValue(10)
             w.grid.setCurrentIndex(w.grid.cards.index(2))
             table = w.preview.table
             self.assertTrue(w.preview.isVisible())
@@ -1228,7 +1266,7 @@ class SessionTest(unittest.TestCase):
             w.close()
 
             w = self.open_window([])
-            self.assertEqual(w.frame_count.value(), 10)
+            self.assertEqual(w.sources.frame_count.value(), 10)
             self.assertEqual(w.grid.current()["title"], "red.jpg")
             self.assertFalse(w.preview.isVisible())
             w.preview.toggleViewAction().trigger()

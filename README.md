@@ -24,20 +24,24 @@ Select **Install in File Explorer** during Windows setup or choose **Help → In
 
 ## Process source folders
 
-**Add folder** scans only files directly in the folder. Check **Recursive** to include all its subfolders. To include just a few subfolders, leave the parent unchecked and add those subfolders as separate rows. Changes refresh the grid immediately, and each setting is saved with your sources.
+Open **View > Source folders** to show the dock. Right-click the list to add a folder, or right-click a folder to remove it or reveal it in File Explorer.
 
-When you open FootageFinder or add a folder, the grid shows cached media from the current sources while discovery runs. Once discovery finishes, the grid drops missing files and adds new media as it is processed. **Stop** during discovery keeps the cached view. Use **Refresh Media** to check the folders again.
+**File > Add folder** scans only files directly in the folder. Check **Recursive** to include all its subfolders. To include just a few subfolders, leave the parent unchecked and add those subfolders as separate rows. Changes refresh the grid immediately, and each setting is saved with your sources.
 
-Opening folders or clicking **Refresh Media** loads photos, video samples, previews, colors and visual similarity data. Saved faces and labels appear automatically. Choose a detector when you want new results.
+When you open FootageFinder or add a folder, the grid shows cached media from the current sources while discovery runs. Once discovery finishes, the grid drops missing files and adds new media as it is processed. **Stop** in **Activity** during discovery keeps the cached view. Use **Refresh Media** to check the folders again.
+
+Opening folders or clicking **Refresh Media** loads photos, video samples, previews, colors and visual similarity data. Saved faces and labels appear automatically. Run detection from the bottom of the corresponding tab.
 
 - **Detect Faces** uses the confidence set in **Casting**.
 - **Detect Labels** uses the model selected in **Labels**.
 
-Both actions include new files in all source folders and reuse completed work. You can also run each detector from its own tab. **Label selected media** in Labels processes only the current file.
+Both actions include new files in all source folders and reuse completed work. **Label selected media** in Labels processes only the current file.
 
 ## Detect more or fewer faces
 
 In **Casting**, adjust **Face confidence** and click **Detect Faces in all folders**. Start at **0.55**. Lower values can pick up missed faces and more false positives. Higher values hide weaker detections. FootageFinder remembers the setting and only runs face detection again on frames that need a lower cutoff.
+
+**Face detection threads** sets how many images or sampled video frames can run at once. It defaults to **1** and takes effect on the next detection run. Each ONNX session also uses four internal CPU threads. Higher worker counts use more memory.
 
 **Face distance** controls which faces form an identity. **Min. cosine** controls how closely results must match a selected face.
 

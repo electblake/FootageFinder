@@ -8,7 +8,7 @@ from time import monotonic
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from send2trash import send2trash
 
-from .catalog import Catalog, discover_sources, in_sources
+from .catalog import Catalog, FaceQueue, discover_sources, in_sources
 from .pack import pack_files
 from .search import Batch, Library, face_tree
 
@@ -28,8 +28,11 @@ class Indexer(QObject):
         self.catalog = None
         self.paths = []
 
-    @Slot(object, object, int, int, str, float, object)
-    def scan(self, roots, stop, distance, frame_count, model, face_confidence, processors):
+    @Slot(object, object, int, int, str, float, int, object)
+    def scan(
+        self, roots, stop, distance, frame_count, model, face_confidence, face_threads, processors
+    ):
+        self.face_threads = face_threads
         if self.catalog is None:
             self.catalog = Catalog(self.data, in_memory=self.in_memory)
         self.catalog.processors = processors
@@ -103,10 +106,11 @@ class Indexer(QObject):
     def advance(self, stop):
         if stop is not self.stop:
             return
+        faces = FaceQueue(self.catalog, self.face_threads)
         while self.pending and not stop.is_set():
             path = self.pending[0]
             self.indexing.emit(stop, str(path))
-            changed = self.catalog.index(path, self.frame_count, stop)
+            changed = self.catalog.index(path, self.frame_count, stop, faces)
             if stop.is_set() and not changed:
                 break
             self.pending.popleft()
@@ -116,6 +120,7 @@ class Indexer(QObject):
                 self.updated.add(path)
             if monotonic() - self.published >= 0.4:
                 break
+        faces.finish()
         processed = len(self.paths)
         if stop.is_set() and self.pending:
             # A file waiting for more samples or detections may already have a preview.

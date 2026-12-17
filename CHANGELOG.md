@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added **Face detection threads** to **Casting** to process multiple images or sampled video frames in parallel. The setting defaults to one thread and is saved between sessions.
+
 ### Changed
 
 - Updated Windows Setup to remember each user's install folder, CPU or CUDA build, shortcuts, File Explorer integration and launch preference across upgrades and reinstalls. First-time installs keep the same defaults.
+- Moved **Source folders** into its own dock with **Refresh Media** at the bottom. Right-click the list to manage folders or use **File > Add folder**.
+- Moved **Stop** to **Activity** and kept **Detect Faces** and **Detect Labels** at the bottom of their respective **Casting** and **Labels** tabs.
 
 ## [0.10.0] - 2026-12-17
 

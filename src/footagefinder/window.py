@@ -20,11 +20,9 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -38,8 +36,6 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTabWidget,
     QToolButton,
-    QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -54,6 +50,7 @@ from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialo
 from .preview import PreviewDetails
 from .quality_panel import Quality
 from .search import DEFAULT_DISTANCE, SORTS, WEIGHTS, Query
+from .sources import SourceFolders
 from .themes import ThemeDialog
 from .updates import UpdateDialog
 from .workers import Grouper, Indexer, Worker
@@ -86,7 +83,7 @@ class Window(QMainWindow):
     deleteRequested = Signal(object, object)
     regroupRequested = Signal(int)
     nameRequested = Signal(object, str)
-    scanRequested = Signal(object, object, int, int, str, float, object)
+    scanRequested = Signal(object, object, int, int, str, float, int, object)
     queryRequested = Signal(object, object)
     closing = Signal()
 
@@ -170,79 +167,24 @@ class Window(QMainWindow):
         self.worker.results.connect(self.show_results)
         self.split = QSplitter()
         self.setCentralWidget(self.split)
-        sidebar = QScrollArea()
-        sidebar.setWidgetResizable(True)
-        controls = QWidget()
-        sidebar.setWidget(controls)
-        sidebar.setMinimumWidth(235)
-        self.split.addWidget(sidebar)
-        sidebar_layout = QVBoxLayout(controls)
-        sources = QGroupBox("Source folders")
-        sidebar_layout.addWidget(sources)
-        left = QVBoxLayout(sources)
-        self.roots = QTreeWidget()
-        self.roots.setRootIsDecorated(False)
-        self.roots.setHeaderLabels(["Folder", "Recursive"])
-        header = self.roots.header()
-        header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.roots.setMaximumHeight(165)
-        self.roots.setMinimumHeight(110)
-        self.roots.setTextElideMode(Qt.ElideLeft)
-        self.roots.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.roots.customContextMenuRequested.connect(self.folder_menu)
         saved_folders = self.preference("folders", [])
         direct_only = {Path(p) for p in self.preference("nonRecursiveFolders", [])}
-        for folder in roots or saved_folders:
-            self.insert_folder(folder, Path(folder) not in direct_only)
-        self.roots.itemChanged.connect(self.sources_changed)
+        self.sources = SourceFolders(
+            self, roots or saved_folders, direct_only, self.preference("framesPerVideo", 1)
+        )
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.sources)
+        self.resizeDocks([self.sources], [252], Qt.Horizontal)
+        view.addAction(self.sources.toggleViewAction())
+        self.add_source = file_menu.addAction("Add folder...", self.sources.add_folder)
+        self.sources.changed.connect(self.sources_changed)
+        self.sources.refresh_media.clicked.connect(self.load_media)
+        self.activity.cancel.clicked.connect(self.stop_scan)
         same_session = (
             not no_profile
-            and self.folders() == saved_folders
+            and self.sources.folders() == saved_folders
             and self.settings.contains("session/search")
         )
         self.restoring = same_session and bool(saved_folders)
-        left.addWidget(self.roots)
-        row(
-            left,
-            button("Add folder...", self.add_folder),
-            button("Remove", self.remove_folder),
-        )
-        self.open_folder_button = button("Open Folder", self.open_folder)
-        self.open_folder_button.setEnabled(False)
-        self.roots.itemSelectionChanged.connect(
-            lambda: self.open_folder_button.setEnabled(bool(self.roots.selectedItems()))
-        )
-        left.addWidget(self.open_folder_button)
-        self.frame_count = QSpinBox()
-        self.frame_count.setRange(1, 2_147_483_647)
-        self.frame_count.setValue(self.preference("framesPerVideo", 1))
-        self.frame_count.setToolTip(
-            "Refresh Media to sample the middle of each equal segment. Two frames sample 25% and 75%."
-        )
-        row(left, QLabel("Frames per video"), self.frame_count)
-        self.refresh_media = button("Refresh Media", self.load_media)
-        self.refresh_media.setToolTip(
-            "Load photos and videos, previews, colors and visual similarity data. "
-            "Reuse saved faces and labels without running either detector."
-        )
-        self.cancel = button("Stop", self.stop_scan)
-        self.cancel.setEnabled(False)
-        left.addWidget(self.refresh_media)
-        self.detect_faces = button("Detect Faces", self.run_faces)
-        self.detect_faces.setToolTip(
-            "Find faces in all source folders using the confidence set in Casting."
-        )
-        self.detect_labels = button("Detect Labels", self.run_labels)
-        self.detect_labels.setToolTip(
-            "Detect labels in all source folders using the model selected in Labels."
-        )
-        left.addWidget(self.detect_faces)
-        left.addWidget(self.detect_labels)
-        left.addWidget(self.cancel)
-        self.cancel.hide()
-        sidebar_layout.addStretch()
         center = QWidget()
         self.split.addWidget(center)
         middle = QVBoxLayout(center)
@@ -314,7 +256,6 @@ class Window(QMainWindow):
         )
         self.tabs.addTab(self.labels, "Labels")
         self.labels.run_all.clicked.connect(self.run_labels)
-        self.labels.run_all.setToolTip(self.detect_labels.toolTip())
         self.labels.requested.connect(self.indexer.relabel)
         self.labels.changed.connect(self.refresh)
         self.color_filters = Colors(self.preference("colors/distance", 12))
@@ -347,9 +288,6 @@ class Window(QMainWindow):
             "Raise to keep only stronger detections. Click Detect Faces to apply."
         )
         row(cast, QLabel("Face confidence"), self.face_confidence)
-        self.run_casting = button("Detect Faces in all folders", self.run_faces)
-        self.run_casting.setToolTip(self.detect_faces.toolTip())
-        cast.addWidget(self.run_casting)
         self.applied_confidence = self.face_confidence.value()
         self.confidence_hint = QLabel("Run face detection to apply changes")
         self.confidence_hint.hide()
@@ -411,11 +349,24 @@ class Window(QMainWindow):
         self.near_face = button("Find similar faces", self.find_face)
         self.rename = button("Name ID", self.name_person)
         row(cast, self.near_face, self.rename)
-        self.split.setSizes([252, 780, 368])
-        self.split.setStretchFactor(1, 1)
+        self.face_threads = QSpinBox()
+        self.face_threads.setRange(1, 64)
+        self.face_threads.setValue(self.preference("casting/faceThreads", 1))
+        self.face_threads.setAccessibleName("Face detection threads")
+        self.face_threads.setToolTip(
+            "Number of images or video frames to process at once on the next run. "
+            "Each worker uses additional memory."
+        )
+        row(cast, QLabel("Face detection threads"), self.face_threads)
+        self.run_casting = button("Detect Faces in all folders", self.run_faces)
+        self.run_casting.setToolTip("Find faces in all source folders using the chosen confidence.")
+        cast.addWidget(self.run_casting)
+        self.split.setSizes([780, 368])
+        self.split.setStretchFactor(0, 1)
         if not no_profile and self.settings.contains("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
-            self.split.restoreState(self.settings.value("split"))
+        if not no_profile and self.settings.contains("media/split"):
+            self.split.restoreState(self.settings.value("media/split"))
         if not no_profile and self.settings.contains("dockState"):
             self.restoreState(self.settings.value("dockState"))
             self.preview.split.restoreState(self.settings.value("preview/split"))
@@ -448,7 +399,7 @@ class Window(QMainWindow):
         self.identities, self.faces = [], []
         self.selected()
         self.show_cast()
-        if self.roots.topLevelItemCount():
+        if self.sources.roots.topLevelItemCount():
             self.load_media()
 
     def setup_group_controls(self):
@@ -538,8 +489,8 @@ class Window(QMainWindow):
         s = self.settings
         if s.contains("session/allIdentities"):
             self.all_identities = s.value("session/allIdentities", type=bool)
-        self.roots.setCurrentItem(
-            self.roots.topLevelItem(s.value("session/folderRow", type=int))
+        self.sources.roots.setCurrentItem(
+            self.sources.roots.topLevelItem(s.value("session/folderRow", type=int))
         )
         self.search.setText(s.value("session/search", type=str))
         self.kind.setCurrentText(s.value("session/kind", type=str))
@@ -589,8 +540,7 @@ class Window(QMainWindow):
             "colors": self.color_filters.list,
             "groups": self.groups.list,
             "quality": self.quality.scroll,
-            "sources": self.roots,
-            "sidebar": self.split.widget(0),
+            "sources": self.sources.roots,
         }
 
     def save_session(self):
@@ -598,7 +548,7 @@ class Window(QMainWindow):
         s.remove("session")
         if self.all_identities is not None:
             s.setValue("session/allIdentities", self.all_identities)
-        s.setValue("session/folderRow", self.roots.indexOfTopLevelItem(self.roots.currentItem()))
+        s.setValue("session/folderRow", self.sources.roots.indexOfTopLevelItem(self.sources.roots.currentItem()))
         s.setValue("session/search", self.search.text())
         s.setValue("session/kind", self.kind.currentText())
         s.setValue("session/orientation", self.orientation.currentText())
@@ -639,7 +589,7 @@ class Window(QMainWindow):
 
     def restore_positions(self):
         for name, view in self.scroll_views().items():
-            if view not in (self.split.widget(0), self.quality.scroll):
+            if view is not self.quality.scroll:
                 view.doItemsLayout()
             view.verticalScrollBar().setValue(
                 self.settings.value("session/scroll/" + name, type=int)
@@ -654,34 +604,9 @@ class Window(QMainWindow):
         self.quality.populate()
         dialog.deleteLater()
 
-    def insert_folder(self, path, recursive):
-        item = QTreeWidgetItem([path, ""])
-        item.setToolTip(0, path)
-        item.setToolTip(1, "Include media in all subfolders")
-        item.setCheckState(1, Qt.Checked if recursive else Qt.Unchecked)
-        self.roots.addTopLevelItem(item)
-
-    def source_items(self):
-        for i in range(self.roots.topLevelItemCount()):
-            yield self.roots.topLevelItem(i)
-
-    def folders(self):
-        return [item.text(0) for item in self.source_items()]
-
     def distance_changed(self, value):
         self.distance_value.setText(f"{value / 100:.2f}")
         self.group_timer.start()
-
-    def add_folder(self):
-        path = QFileDialog.getExistingDirectory(self, "Add folder")
-        if path and Path(path) not in map(Path, self.folders()):
-            self.insert_folder(path, recursive=False)
-            self.load_media()
-
-    def remove_folder(self):
-        if self.roots.selectedItems():
-            self.roots.takeTopLevelItem(self.roots.indexOfTopLevelItem(self.roots.currentItem()))
-            self.sources_changed()
 
     def sources_changed(self):
         self.load_media()
@@ -692,20 +617,6 @@ class Window(QMainWindow):
         ]
         if len(items) != self.grid.cards.rowCount():
             self.display_items(items, preserve=True)
-
-    def open_folder(self):
-        folder = Path(self.roots.selectedItems()[0].text(0)).absolute()
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
-
-    def folder_menu(self, position):
-        item = self.roots.itemAt(position)
-        if item is None:
-            return
-        self.roots.setCurrentItem(item, 0, QItemSelectionModel.ClearAndSelect)
-        menu = QMenu(self.roots)
-        menu.addAction("Reveal in File Explorer", self.open_folder)
-        menu.aboutToHide.connect(menu.deleteLater)
-        menu.popup(self.roots.viewport().mapToGlobal(position))
 
     def load_media(self):
         self.scan("Media refresh", "Loading media", set())
@@ -720,12 +631,9 @@ class Window(QMainWindow):
 
     def set_processing(self, active):
         self.scanning = active
-        self.cancel.setEnabled(active)
-        self.cancel.setVisible(active)
-        for control in (
-            self.refresh_media, self.detect_faces, self.detect_labels,
-            self.run_casting, self.labels.run_all,
-        ):
+        self.activity.cancel.setEnabled(active)
+        self.activity.cancel.setVisible(active)
+        for control in (self.sources.refresh_media, self.run_casting, self.labels.run_all):
             control.setEnabled(not active)
 
     def scan(self, task, action, processors):
@@ -734,14 +642,14 @@ class Window(QMainWindow):
         self.stop.set()
         self.stop = Event()
         self.set_processing(True)
-        self.cancel.setText(f"Stop {task.lower()}")
+        self.activity.cancel.setText(f"Stop {task.lower()}")
         self.activity.report(f"{task} · Discovering media…")
         self.activity.bar.setRange(0, 0)
         self.scan_counts = None
         self.pack_action.setEnabled(False)
         self.scan_roots = {
             Path(item.text(0)).resolve(): item.checkState(1) == Qt.Checked
-            for item in self.source_items()
+            for item in self.sources.source_items()
         }
         for root in self.scan_roots:
             self.activity.log(f"Source folder: {root}")
@@ -749,9 +657,10 @@ class Window(QMainWindow):
             self.scan_roots,
             self.stop,
             self.distance.value(),
-            self.frame_count.value(),
+            self.sources.frame_count.value(),
             self.labels.detector.currentData(),
             self.applied_confidence,
+            self.face_threads.value(),
             processors,
         )
 
@@ -783,7 +692,7 @@ class Window(QMainWindow):
             return
         self.set_processing(False)
         self.update_pack_action()
-        self.cancel.setText("Stop")
+        self.activity.cancel.setText("Stop")
         if self.scan_counts is None:
             self.activity.progress(0, 0)
             self.activity.report(
@@ -879,6 +788,8 @@ class Window(QMainWindow):
             self.pack_query = None
             self.packing = False
             self.split.setEnabled(True)
+            self.sources.setEnabled(True)
+            self.add_source.setEnabled(True)
             self.menuBar().setEnabled(True)
         if group_index is not None:
             self.groups.set_groups(group_index, groups)
@@ -1088,6 +999,8 @@ class Window(QMainWindow):
             self.packing = True
             self.moved = None
             self.split.setEnabled(False)
+            self.sources.setEnabled(False)
+            self.add_source.setEnabled(False)
             self.menuBar().setEnabled(False)
             self.pack_total = len(paths)
             self.pack_done = self.pack_skipped = 0
@@ -1338,18 +1251,19 @@ class Window(QMainWindow):
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("dockState", self.saveState())
         self.settings.setValue("preview/split", self.preview.split.saveState())
-        self.settings.setValue("split", self.split.saveState())
-        self.settings.setValue("folders", self.folders())
+        self.settings.setValue("media/split", self.split.saveState())
+        self.settings.setValue("folders", self.sources.folders())
         self.settings.setValue(
             "nonRecursiveFolders",
-            [item.text(0) for item in self.source_items() if item.checkState(1) == Qt.Unchecked],
+            [item.text(0) for item in self.sources.source_items() if item.checkState(1) == Qt.Unchecked],
         )
         self.settings.setValue("sort", self.sort.currentText())
         self.settings.setValue("interaction/select_mode", self.select_mode.isChecked())
         self.settings.setValue("cosine", self.threshold.value())
+        self.settings.setValue("casting/faceThreads", self.face_threads.value())
         self.settings.setValue("casting/faceConfidence", self.face_confidence.value())
         self.settings.setValue("faceDistance", self.distance.value())
-        self.settings.setValue("framesPerVideo", self.frame_count.value())
+        self.settings.setValue("framesPerVideo", self.sources.frame_count.value())
         self.settings.setValue("panel", self.tabs.currentIndex())
         self.settings.setValue("casting/mode", self.mode.currentIndex())
         self.settings.setValue("labels/mode", self.labels.mode.currentIndex())
