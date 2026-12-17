@@ -7,7 +7,6 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
-    QLabel,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -15,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from .labels import FilterControls, FilterList, FilterModel
-from .quality import SECTIONS, QualityFilter
+from .quality import SECTIONS, QualityFilter, quality_label
 
 
 class Quality(FilterControls):
@@ -67,11 +66,6 @@ class Quality(FilterControls):
         self.outside.toggled.connect(self.apply_filters)
         bitrate_layout.addWidget(self.outside)
         sections.addStretch()
-        hint = QLabel(
-            "Click to include. Ctrl+click to exclude. Match any within a section and all across sections."
-        )
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
         actions = QHBoxLayout()
         layout.addLayout(actions)
         self.invert = QPushButton("Invert filters")
@@ -83,7 +77,7 @@ class Quality(FilterControls):
         self.populate()
 
     def caption(self, key):
-        return f"{key}  ·  {self.counts[key]:,}"
+        return f"{quality_label(key)} ({self.counts[key]:,})"
 
     def decoration(self, key):
         return None

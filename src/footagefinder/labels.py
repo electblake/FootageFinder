@@ -46,7 +46,7 @@ class FilterModel(QAbstractListModel):
             return key
         if role == Qt.DisplayRole:
             caption = panel.caption(key)
-            return caption + " · Excluded" if key in panel.excluded else caption
+            return caption + " (excluded)" if key in panel.excluded else caption
         if role == Qt.DecorationRole:
             return panel.decoration(key)
         if role in (Qt.BackgroundRole, Qt.ForegroundRole):
@@ -123,13 +123,16 @@ class FilterControls(QWidget):
 class FilterPanel(FilterControls):
     def __init__(self, noun):
         super().__init__()
-        self.noun = noun
         self.index = {}
         self.media = None
         layout = QVBoxLayout(self)
         self.mode = QComboBox()
         self.mode.addItems([f"All {noun}s", "Selected media", "Active filters"])
-        layout.addWidget(self.mode)
+        self.summary = QLabel()
+        header = QHBoxLayout()
+        header.addWidget(self.summary)
+        header.addWidget(self.mode, 1)
+        layout.addLayout(header)
         self.search = QLineEdit()
         self.search.setPlaceholderText(f"Find a {noun}…")
         self.search.setClearButtonEnabled(True)
@@ -141,13 +144,6 @@ class FilterPanel(FilterControls):
         self.list.setIconSize(QSize(52, 42))
         self.list.setSelectionMode(QListView.NoSelection)
         layout.addWidget(self.list, 1)
-        self.summary = QLabel()
-        layout.addWidget(self.summary)
-        hint = QLabel(
-            f"Click to include any matching {noun}. Ctrl+click to exclude. Click again to undo."
-        )
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
         actions = QHBoxLayout()
         layout.addLayout(actions)
         self.invert = QPushButton("Invert filters")
@@ -198,9 +194,7 @@ class FilterPanel(FilterControls):
         ]
         self.model.endResetModel()
         scroll.setValue(offset)
-        self.summary.setText(
-            f"{len(self.model.keys)} {self.noun}s · {len(self.included)} included · {len(self.excluded)} excluded"
-        )
+        self.summary.setText(str(len(self.model.keys)))
         self.invert.setEnabled(bool(self.included or self.excluded))
         self.clear.setEnabled(self.invert.isEnabled())
 
@@ -236,7 +230,7 @@ class Groups(FilterPanel):
         return self.index[key]["title"]
 
     def caption(self, key):
-        return f"{self.search_text(key)} · {self.index[key]['count']}"
+        return f"{self.search_text(key)} ({self.index[key]['count']})"
 
     def decoration(self, key):
         return thumbnail(self.index[key]["thumb"])
@@ -333,10 +327,6 @@ class Colors(FilterPanel):
         slider.valueChanged.connect(self.distance.setValue)
         self.distance.valueChanged.connect(slider.setValue)
         self.distance.valueChanged.connect(self.change_distance)
-        hint = QLabel("0 shows exact colors. Higher values merge more shades.")
-        hint.setWordWrap(True)
-        self.layout().insertWidget(2, hint)
-        self.summary.setWordWrap(True)
 
     def set_index(self, palettes):
         self.palettes = palettes
@@ -380,7 +370,7 @@ class Colors(FilterPanel):
         return sorted(self.included | self.excluded, key=color_order)
 
     def caption(self, key):
-        return f"{key} · {self.index[key]}"
+        return f"{key} ({self.index[key]})"
 
     def decoration(self, key):
         return QColor(key)
@@ -400,7 +390,7 @@ class Labels(FilterPanel):
         for model, title in DETECTORS.items():
             self.detector.addItem(title, model)
         self.layout().insertWidget(0, self.detector)
-        self.run_all = QPushButton("Detect Labels in all folders")
+        self.run_all = QPushButton("Detect Labels")
         self.run_all.setToolTip("Detect labels in all source folders using the selected model.")
         self.run = QPushButton("Label selected media")
         self.run.setToolTip(
@@ -442,8 +432,8 @@ class Labels(FilterPanel):
 
     def caption(self, key):
         if self.mode.currentIndex() == 1:
-            return f"{key} · {self.media['detections'][key]:.0%}"
-        return f"{key} · {self.index[key]['count']}"
+            return f"{key} ({self.media['detections'][key]:.0%})"
+        return f"{key} ({self.index[key]['count']})"
 
     def decoration(self, key):
         source = self.media if self.mode.currentIndex() == 1 else self.index[key]

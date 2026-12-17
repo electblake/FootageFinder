@@ -238,7 +238,7 @@ class Window(QMainWindow):
         self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self.media_menu)
         middle.addWidget(self.grid, 1)
-        self.details = QLabel("Double-click a thumbnail to open the original.")
+        self.details = QLabel()
         self.details.setWordWrap(True)
         self.details.setTextFormat(Qt.PlainText)
         self.details.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -272,10 +272,9 @@ class Window(QMainWindow):
         self.quality.changed.connect(self.refresh)
         self.tabs.setCurrentIndex(self.preference("panel", 0))
         cast = QVBoxLayout(right)
-        self.casting = QLabel("Casting")
-        cast.addWidget(self.casting)
+        self.casting = QLabel()
         self.mode = combo(["Identities", "All faces", "Selected media"])
-        cast.addWidget(self.mode)
+        row(cast, self.casting, self.mode).setStretch(1, 1)
         self.face_confidence = QDoubleSpinBox()
         self.face_confidence.setRange(0.0, 1.0)
         self.face_confidence.setSingleStep(0.05)
@@ -285,11 +284,11 @@ class Window(QMainWindow):
         self.face_confidence.setAccessibleName("Face confidence")
         self.face_confidence.setToolTip(
             "Lower to detect more faces, including possible false positives. "
-            "Raise to keep only stronger detections. Click Detect Faces to apply."
+            "Raise to keep only stronger detections."
         )
         row(cast, QLabel("Face confidence"), self.face_confidence)
         self.applied_confidence = self.face_confidence.value()
-        self.confidence_hint = QLabel("Run face detection to apply changes")
+        self.confidence_hint = QLabel("Face confidence pending")
         self.confidence_hint.hide()
         cast.addWidget(self.confidence_hint)
         self.face_confidence.valueChanged.connect(
@@ -321,11 +320,6 @@ class Window(QMainWindow):
         self.cast.customContextMenuRequested.connect(self.casting_menu)
         self.preview.identity_menu_requested.connect(self.identity_menu)
         cast.addWidget(self.cast, 1)
-        self.exclusion_hint = QLabel(
-            "Click to include any matching identity. Ctrl+click to exclude. Repeat to undo."
-        )
-        self.exclusion_hint.setWordWrap(True)
-        cast.addWidget(self.exclusion_hint)
         self.match = QLabel()
         self.match.setWordWrap(True)
         cast.addWidget(self.match)
@@ -358,7 +352,7 @@ class Window(QMainWindow):
             "Each worker uses additional memory."
         )
         row(cast, QLabel("Face detection threads"), self.face_threads)
-        self.run_casting = button("Detect Faces in all folders", self.run_faces)
+        self.run_casting = button("Detect Faces", self.run_faces)
         self.run_casting.setToolTip("Find faces in all source folders using the chosen confidence.")
         cast.addWidget(self.run_casting)
         self.split.setSizes([780, 368])
@@ -419,9 +413,6 @@ class Window(QMainWindow):
         minimum.setToolTip("Number of files within the radius, including the file itself.")
         form.addRow("Radius", radius)
         form.addRow("Min. neighbors", minimum)
-        hint = QLabel("Increase radius or lower the minimum to group more files.")
-        hint.setWordWrap(True)
-        form.addRow(hint)
         self.controls = {"Radius": radius, "Min. neighbors": minimum}
 
         self.weight_toggle = QToolButton()
@@ -437,12 +428,6 @@ class Window(QMainWindow):
         fields = QWidget()
         weights.setWidget(fields)
         form = QFormLayout(fields)
-        scope = QLabel(
-            "Weights affect grouping and “Find similar to selected”. "
-            "Higher values count more. Zero ignores a feature."
-        )
-        scope.setWordWrap(True)
-        form.addRow(scope)
         descriptions = {
             "RGB": "Distribution of red, green and blue levels.",
             "HSV": "Distribution of hue, saturation and value.",
@@ -643,7 +628,7 @@ class Window(QMainWindow):
         self.stop = Event()
         self.set_processing(True)
         self.activity.cancel.setText(f"Stop {task.lower()}")
-        self.activity.report(f"{task} · Discovering media…")
+        self.activity.report("Discovering media…")
         self.activity.bar.setRange(0, 0)
         self.scan_counts = None
         self.pack_action.setEnabled(False)
@@ -670,21 +655,21 @@ class Window(QMainWindow):
 
     def indexing(self, stop, path):
         if stop is self.stop:
-            self.activity.log(f"{self.action} · {path}")
+            self.activity.log(str(path))
 
     def progress(self, stop, i, total, new):
         if stop is not self.stop:
             return
         if not self.scanning:
-            self.activity.report(f"Library updated · {total} files")
+            self.activity.report(f"{total} files")
             return
         if self.scan_counts is None:
-            self.activity.log(f"Found {total} files · {i} cached · {total - i} to process")
+            self.activity.log(f"Found {total} files ({i} cached, {total - i} pending)")
         self.scan_counts = i, total, new
         self.activity.progress(i, total)
         if not stop.is_set():
             self.activity.status.setText(
-                f"{self.action} · {i} / {total} files · {new} updated · {i - new} reused"
+                f"{self.action} {i}/{total}"
             )
 
     def finished(self, stop):
@@ -696,7 +681,7 @@ class Window(QMainWindow):
         if self.scan_counts is None:
             self.activity.progress(0, 0)
             self.activity.report(
-                f"{self.task} stopped during discovery · Showing saved media for current sources"
+                f"{self.task} stopped during discovery"
             )
             return
         done, total, updated = self.scan_counts
@@ -704,7 +689,7 @@ class Window(QMainWindow):
         if not total:
             self.activity.progress(1, 1)
         self.activity.report(
-            f"{state} · {done} / {total} files · {updated} updated · {done - updated} reused"
+            f"{state} ({updated} updated, {done - updated} reused)"
         )
 
     def loaded(self, stop, identities, faces, objects, colors, quality_counts, media_ids):
@@ -854,20 +839,9 @@ class Window(QMainWindow):
                 self.colors.setItemData(
                     self.colors.count() - 1, color, Qt.DecorationRole
                 )
-            timing = (
-                f"{item['duration']:.2f}s · Frames analyzed: {item['frame_count']}  ·  "
-                if item["kind"] == "Video"
-                else ""
-            )
-            self.details.setToolTip(
-                ", ".join(f"{s:.3f}s" for s in item["sample_times"])
-            )
-            self.details.setText(
-                f"{item['path']}\n{timing}{item['width']} × {item['height']}  ·  {item['tags']}"
-            )
+            self.details.setText(item["path"])
         else:
-            self.details.setToolTip("")
-            self.details.setText("Double-click a thumbnail to open the original.")
+            self.details.clear()
         if self.mode.currentIndex() == 2:
             self.show_cast()
 
@@ -878,7 +852,7 @@ class Window(QMainWindow):
             items = [f for f in self.faces if item and f["media"] == item["media"]]
         if self.cast.cards.items != items:
             self.cast.cards.replace(items)
-        self.casting.setText(f"Casting · {len(items)}")
+        self.casting.setText(str(len(items)))
         self.sync_cast()
 
     def people_for(self, anchors):
@@ -889,13 +863,14 @@ class Window(QMainWindow):
             selection = QItemSelection()
             cards = self.cast.cards
             cards.excluded = set()
+            self.match.show()
             if self.all_identities:
                 if cards.items:
                     selection.select(cards.index(0), cards.index(len(cards.items) - 1))
-                self.match.setText("All identities included · With faces")
+                self.match.setText("With faces")
             else:
                 cards.excluded = {i["person"] for i in self.identities}
-                self.match.setText("All identities excluded · Without faces")
+                self.match.setText("Without faces")
             self.cast.selectionModel().select(
                 selection, QItemSelectionModel.ClearAndSelect
             )
@@ -937,12 +912,13 @@ class Window(QMainWindow):
         self.cast.viewport().update()
         total = len(included) + len(excluded)
         self.tabs.setTabText(0, f"Casting ({total})" if total else "Casting")
+        self.match.setVisible(bool(total))
         self.match.setText(
-            f"Exclude similar to face #{self.face} · {len(included)} included"
+            f"Exclude similar to face #{self.face}, {len(included)} included"
             if self.face is not None and self.reverse_match
-            else f"Similar to face #{self.face} · {len(excluded)} excluded"
+            else f"Similar to face #{self.face}, {len(excluded)} excluded"
             if self.face is not None
-            else f"{len(included)} included · {len(excluded)} excluded"
+            else f"{len(included)} included, {len(excluded)} excluded"
         )
         self.invert_cast.setEnabled(bool(total))
         self.clear_cast.setEnabled(bool(total))
@@ -1007,7 +983,7 @@ class Window(QMainWindow):
             self.pack_verb = "Copied" if dialog.copy_mode.isChecked() else "Moved"
             self.activity.progress(0, self.pack_total)
             action = "Copying" if dialog.copy_mode.isChecked() else "Moving"
-            self.activity.report(f"Pack to Folder · {action} {self.pack_total} files")
+            self.activity.report(f"{action} {self.pack_total} files")
             for parent in dialog.groups:
                 self.activity.log(f"Destination: {parent / dialog.folder_name.text()}")
             self.preview.display(None)
@@ -1032,10 +1008,10 @@ class Window(QMainWindow):
 
     def pack_finished(self, moved, complete):
         self.moved = moved
-        state = "complete" if complete else "cancelled"
+        state = "" if complete else "Cancelled. "
         self.activity.report(
-            f"Pack to Folder {state} · {self.pack_verb} {self.pack_done - self.pack_skipped}"
-            f" of {self.pack_total} files · {self.pack_skipped} skipped"
+            f"{state}{self.pack_verb} {self.pack_done - self.pack_skipped}"
+            f" of {self.pack_total} files ({self.pack_skipped} skipped)"
         )
 
     def media_menu(self, position):

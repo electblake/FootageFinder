@@ -24,7 +24,7 @@ Select **Install in File Explorer** during Windows setup or choose **Help → In
 
 ## Process source folders
 
-Open **View > Source folders** to show the dock. Right-click the list to add a folder, or right-click a folder to remove it or reveal it in File Explorer.
+Open **View > Source folders** to show the dock. Drag one or more folders from File Explorer or another app onto the list. Right-click a folder to remove it or reveal it in File Explorer.
 
 **File > Add folder** scans only files directly in the folder. Check **Recursive** to include all its subfolders. To include just a few subfolders, leave the parent unchecked and add those subfolders as separate rows. Changes refresh the grid immediately, and each setting is saved with your sources.
 
@@ -39,7 +39,7 @@ Both actions include new files in all source folders and reuse completed work. *
 
 ## Detect more or fewer faces
 
-In **Casting**, adjust **Face confidence** and click **Detect Faces in all folders**. Start at **0.55**. Lower values can pick up missed faces and more false positives. Higher values hide weaker detections. FootageFinder remembers the setting and only runs face detection again on frames that need a lower cutoff.
+In **Casting**, adjust **Face confidence** and click **Detect Faces**. Start at **0.55**. Lower values can pick up missed faces and more false positives. Higher values hide weaker detections. FootageFinder remembers the setting and only runs face detection again on frames that need a lower cutoff.
 
 **Face detection threads** sets how many images or sampled video frames can run at once. It defaults to **1** and takes effect on the next detection run. Each ONNX session also uses four internal CPU threads. Higher worker counts use more memory.
 

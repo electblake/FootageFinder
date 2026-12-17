@@ -15,7 +15,7 @@ DEFAULT_FACE_CONFIDENCE = 0.55
 FACE_MODELS = Path.home() / ".insightface/models/buffalo_l"
 OBJECT_MODEL = "yolov8n-oiv7.onnx"
 DETECTORS = {
-    f"{family.lower()}{size}{suffix}.onnx": f"{family}{size} · {dataset}"
+    f"{family.lower()}{size}{suffix}.onnx": f"{family}{size} ({dataset})"
     for family, suffix, dataset in (
         ("YOLOv8", "-oiv7", "Open Images V7"),
         ("YOLOv8", "", "COCO"),

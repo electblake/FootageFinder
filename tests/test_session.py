@@ -8,9 +8,11 @@ from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import QEventLoop, QPoint, QSize, Qt, QTimer
-from PySide6.QtGui import QContextMenuEvent, QIcon, QPalette
-from PySide6.QtTest import QTest
+from PySide6.QtCore import QEventLoop, QMimeData, QPoint, QPointF, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import (
+    QContextMenuEvent, QDragEnterEvent, QDragMoveEvent, QDropEvent, QIcon, QPalette,
+)
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import (
     QApplication,
     QMessageBox,
@@ -173,6 +175,36 @@ class SessionTest(unittest.TestCase):
         self.addCleanup(reopened.close)
         self.assertEqual(reopened.sources.roots.topLevelItem(0).checkState(1), Qt.Unchecked)
         self.assertEqual([i["title"] for i in reopened.grid.cards.items], ["red.png"])
+
+    def test_drop_source_folders(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        first, second, third = (self.config / name for name in ("first", "second folder", "third"))
+        for folder in (first, second, third):
+            folder.mkdir()
+        photo = second / "red.png"
+        Image.new("RGB", (96, 96), "red").save(photo)
+        w = self.open_window([str(first)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning)
+        viewport = w.sources.roots.viewport()
+        changes = QSignalSpy(w.sources.changed)
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(p)) for p in (first, photo, second, second, third)])
+        args = (QPointF(10, 10), Qt.CopyAction | Qt.MoveAction, mime, Qt.LeftButton, Qt.NoModifier)
+        for _ in range(2):
+            for event_type in (QDragEnterEvent, QDragMoveEvent, QDropEvent):
+                event = event_type(*args)
+                QApplication.sendEvent(viewport, event)
+                self.assertTrue(event.isAccepted())
+                self.assertEqual(event.dropAction(), Qt.CopyAction)
+        self.assertEqual(changes.count(), 1)
+        self.assertEqual(w.sources.folders(), [str(first), str(second), str(third)])
+        self.assertEqual(w.scan_roots, {first: True, second: False, third: False})
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+        mime.setUrls([QUrl.fromLocalFile(str(photo)), QUrl("https://example.org/")])
+        event = QDragEnterEvent(*args)
+        QApplication.sendEvent(viewport, event)
+        self.assertFalse(event.isAccepted())
 
     def test_open_source_folder(self):
         root = Path(self.enterContext(TemporaryDirectory()))
@@ -762,7 +794,7 @@ class SessionTest(unittest.TestCase):
         self.wait_for(lambda: panel.model.keys == ["ungrouped"])
         w.controls["Min. neighbors"].setValue(2)
         self.wait_for(lambda: panel.model.keys == ["1", "ungrouped"])
-        self.assertEqual(panel.caption("1"), "Group 1 · 2")
+        self.assertEqual(panel.caption("1"), "Group 1 (2)")
         viewport = panel.list.viewport()
         point = panel.list.visualRect(panel.model.index(0)).center()
         self.app.sendEvent(
@@ -779,7 +811,7 @@ class SessionTest(unittest.TestCase):
         ):
             action.trigger()
         menu.close()
-        self.wait_for(lambda: panel.caption("1") == "Sunsets · 2")
+        self.wait_for(lambda: panel.caption("1") == "Sunsets (2)")
         QTest.mouseClick(viewport, Qt.LeftButton, Qt.NoModifier, point)
         self.wait_for(lambda: len(w.grid.cards.items) == 2)
         w.invert_all.click()
@@ -794,16 +826,16 @@ class SessionTest(unittest.TestCase):
             )
         )
         w.controls["Radius"].setValue(1.5)
-        self.wait_for(lambda: panel.caption("1") == "Sunsets · 3")
+        self.wait_for(lambda: panel.caption("1") == "Sunsets (3)")
         w.controls["Radius"].setValue(0.25)
-        self.wait_for(lambda: panel.caption("1") == "Sunsets · 2")
+        self.wait_for(lambda: panel.caption("1") == "Sunsets (2)")
         panel.toggle("ungrouped", True)
         self.wait_for(lambda: len(w.grid.cards.items) == 2)
         w.close()
         w = self.open_window([])
         self.addCleanup(w.close)
         self.assertEqual(w.groups.excluded, {"ungrouped"})
-        self.assertEqual(w.groups.caption("1"), "Sunsets · 2")
+        self.assertEqual(w.groups.caption("1"), "Sunsets (2)")
         self.assertEqual(len(w.grid.cards.items), 2)
 
     def test_source_folder_processors(self):
@@ -831,14 +863,16 @@ class SessionTest(unittest.TestCase):
                 layout = panel.layout()
                 self.assertIs(layout.itemAt(layout.count() - 1).widget(), action)
             self.assertIs(w.labels.layout().itemAt(w.labels.layout().count() - 2).widget(), w.labels.run)
-            self.assertEqual(w.run_casting.text(), "Detect Faces in all folders")
-            self.assertEqual(w.labels.run_all.text(), "Detect Labels in all folders")
+            self.assertEqual(w.run_casting.text(), "Detect Faces")
+            self.assertEqual(w.labels.run_all.text(), "Detect Labels")
             w.labels.run_all.click()
             self.wait_for(lambda: not w.scanning and "Person" in w.labels.index)
             self.assertIn("Label detection complete", w.activity.status.text())
             models.return_value.faces.assert_not_called()
             w.run_casting.click()
             self.wait_for(lambda: not w.scanning and len(w.faces) == 1)
+            self.assertEqual(w.casting.text(), "1")
+            self.assertEqual(w.labels.summary.text(), "1")
             self.assertIn("Face detection complete", w.activity.status.text())
             self.assertIn("Person", w.labels.index)
             w.sources.refresh_media.click()

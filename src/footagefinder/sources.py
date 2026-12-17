@@ -7,7 +7,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QHeaderView,
-    QLabel,
     QMenu,
     QPushButton,
     QSpinBox,
@@ -16,6 +15,36 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+
+class FolderList(QTreeWidget):
+    foldersDropped = Signal(list)
+
+    def __init__(self):
+        super().__init__()
+        self.setDragDropMode(QTreeWidget.DropOnly)
+
+    def dragEnterEvent(self, event):
+        if event.possibleActions() & Qt.CopyAction and any(
+            url.isLocalFile() and Path(url.toLocalFile()).is_dir()
+            for url in event.mimeData().urls()
+        ):
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+
+    def dragMoveEvent(self, event):
+        event.setDropAction(Qt.CopyAction)
+        event.accept()
+
+    def dropEvent(self, event):
+        folders = [
+            url.toLocalFile() for url in event.mimeData().urls()
+            if url.isLocalFile() and Path(url.toLocalFile()).is_dir()
+        ]
+        if folders and event.possibleActions() & Qt.CopyAction:
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+            self.foldersDropped.emit(folders)
 
 
 class SourceFolders(QDockWidget):
@@ -27,7 +56,8 @@ class SourceFolders(QDockWidget):
         body = QWidget()
         self.setWidget(body)
         layout = QVBoxLayout(body)
-        self.roots = QTreeWidget()
+        self.roots = FolderList()
+        self.roots.foldersDropped.connect(self.add_folders)
         self.roots.setRootIsDecorated(False)
         self.roots.setHeaderLabels(["Folder", "Recursive"])
         header = self.roots.header()
@@ -43,7 +73,6 @@ class SourceFolders(QDockWidget):
         self.roots.itemChanged.connect(lambda: self.changed.emit())
         self.roots.itemDoubleClicked.connect(self.open_folder)
         layout.addWidget(self.roots, 1)
-        layout.addWidget(QLabel("Right-click to add or manage folders."))
         self.frame_count = QSpinBox()
         self.frame_count.setRange(1, 2_147_483_647)
         self.frame_count.setValue(frames)
@@ -76,8 +105,15 @@ class SourceFolders(QDockWidget):
 
     def add_folder(self):
         path = QFileDialog.getExistingDirectory(self, "Add folder")
-        if path and Path(path) not in map(Path, self.folders()):
-            self.insert_folder(path, recursive=False)
+        if path:
+            self.add_folders([path])
+
+    def add_folders(self, paths):
+        existing = set(map(Path, self.folders()))
+        new = [path for path in dict.fromkeys(map(Path, paths)) if path not in existing]
+        for path in new:
+            self.insert_folder(str(path), recursive=False)
+        if new:
             self.changed.emit()
 
     def remove_folder(self):

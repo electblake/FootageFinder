@@ -90,15 +90,15 @@ class Cards(QAbstractListModel):
             title = item["title"]
             if face:
                 caption = (
-                    f"{item['count']} media"
+                    str(item["count"])
                     if "count" in item
-                    else f"#{item['id']} · {item['seconds']:.1f}s"
+                    else f"#{item['id']} at {item['seconds']:.1f}s"
                 )
                 if excluded:
                     caption = "Excluded"
             else:
                 caption = item["caption"] or (
-                    f"Video · {item['duration']:.1f}s"
+                    f"{item['duration']:.1f}s"
                     if item["kind"] == "Video"
                     else f"{item['width']} × {item['height']}"
                 )
@@ -106,7 +106,7 @@ class Cards(QAbstractListModel):
         if role == Qt.ToolTipRole:
             if not face:
                 return item["path"] + "\n" + item["tags"]
-            return f"ID {item['person']} · Face {item['id']} · {item['seconds']:.1f}s"
+            return f"ID {item['person']} / Face {item['id']} at {item['seconds']:.1f}s"
 
 
 class MediaCards(Cards):

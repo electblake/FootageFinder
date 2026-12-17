@@ -26,6 +26,11 @@ SECTIONS = {
 }
 
 
+def quality_label(key):
+    # Keep the stored filter keys independent of their display text.
+    return key.split(" · ")[-1].removesuffix(" Quality")
+
+
 def resolution(width, height):
     long, short = sorted((width, height), reverse=True)
     # Recognize cinema crops down to 75% of the usual frame height.

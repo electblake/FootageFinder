@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from .grid import thumbnail
+from .quality import quality_label
 
 
 class PreviewImage(QLabel):
@@ -213,14 +214,14 @@ class PreviewDetails(QDockWidget):
             return
         video = item["kind"] == "Video"
         self.add("Name", item["title"])
-        self.add("Type", f"{item['kind']} · {Path(item['path']).suffix[1:].upper()}")
+        self.add("Type", Path(item["path"]).suffix[1:].upper())
         self.add("Dimensions", f"{item['width']} × {item['height']} px")
         self.add("Size", f"{item['size']:,} bytes")
         if video:
             self.add("Duration", f"{item['duration']:.3f} s")
             if item["quality"]:
-                self.add("Estimated quality", item["quality"][0])
-                self.add("Resolution", item["quality"][1])
+                self.add("Estimated quality", quality_label(item["quality"][0]))
+                self.add("Resolution", quality_label(item["quality"][1]))
                 self.add("Video codec", item["codec"].upper())
                 self.add("Frame rate", f"{item['fps']:.3f} fps")
                 self.add("Video bitrate", f"{item['bitrate'] / 1e6:.3f} Mbps")
@@ -239,7 +240,7 @@ class PreviewDetails(QDockWidget):
                 if face["name"]
                 else face["title"]
             )
-            text = f"{name} · {face['score']:.1%}"
+            text = f"{name} ({face['score']:.1%})"
             if video:
                 text += f" at {face['seconds']:.3f} s"
             cell = self.add(f"Face #{face['id']}", text, thumbnail(face["crop"]))
@@ -251,7 +252,7 @@ class PreviewDetails(QDockWidget):
             item["detections"].items(), key=lambda pair: -pair[1]
         ):
             count, seconds = item["label_hits"][label]
-            text = f"{label} · {score:.1%}"
+            text = f"{label} ({score:.1%})"
             if video:
                 text += f" at {seconds:.3f} s"
             self.add(f"Label × {count}", text)
