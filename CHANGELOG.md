@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-17
+
 ### Added
 
 - Added **Pack to Folder** to move or copy selected files into a named folder under each source’s deepest common parent, each file’s parent or each source root. The dialog previews destinations and remembers recent names and the last destination option.
+- Added **Pack to Folder Settings** to manage folder suggestions and **Replace**, **Skip** and **Cancel** options for filename conflicts.
 - Added a **Select** checkbox for toggling files with a click, plus **Select all**, **Select none** and **Invert selection** beside the search field.
 - Added a **Color distance** slider to group similar shades. The default is 12. Set it to 0 to see exact colors.
 - Added a dockable **Activity** panel with timestamped logs for media refreshes, face and object detection, and **Pack to Folder**. Use **Copy output** or **Clear logs** to manage the session log.
