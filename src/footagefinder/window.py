@@ -207,10 +207,10 @@ class Window(QMainWindow):
         self.frame_count.setRange(1, 2_147_483_647)
         self.frame_count.setValue(self.preference("framesPerVideo", 1))
         self.frame_count.setToolTip(
-            "Refresh media to sample the middle of each equal segment. Two frames sample 25% and 75%."
+            "Refresh Media to sample the middle of each equal segment. Two frames sample 25% and 75%."
         )
         row(left, QLabel("Frames per video"), self.frame_count)
-        self.refresh_media = button("Refresh media", self.load_media)
+        self.refresh_media = button("Refresh Media", self.load_media)
         self.refresh_media.setToolTip(
             "Load photos and videos, previews, colors and visual similarity data. "
             "Reuse saved faces and labels without running either detector."
@@ -218,16 +218,16 @@ class Window(QMainWindow):
         self.cancel = button("Stop", self.stop_scan)
         self.cancel.setEnabled(False)
         left.addWidget(self.refresh_media)
-        self.detect_faces = button("Detect faces", self.run_faces)
+        self.detect_faces = button("Detect Faces", self.run_faces)
         self.detect_faces.setToolTip(
             "Find faces in all source folders using the confidence set in Casting."
         )
-        self.detect_objects = button("Detect objects", self.run_objects)
-        self.detect_objects.setToolTip(
-            "Label objects in all source folders using the model selected in Labels."
+        self.detect_labels = button("Detect Labels", self.run_labels)
+        self.detect_labels.setToolTip(
+            "Detect labels in all source folders using the model selected in Labels."
         )
         left.addWidget(self.detect_faces)
-        left.addWidget(self.detect_objects)
+        left.addWidget(self.detect_labels)
         left.addWidget(self.cancel)
         self.cancel.hide()
         sidebar_layout.addStretch()
@@ -269,7 +269,7 @@ class Window(QMainWindow):
             filters.setStretchFactor(control, 1)
         self.search = QLineEdit()
         self.search.setClearButtonEnabled(True)
-        self.search.setPlaceholderText("Search filenames, paths, people and objects…")
+        self.search.setPlaceholderText("Search filenames, paths, people and labels…")
         pack_button = QToolButton()
         pack_button.setDefaultAction(self.pack_action)
         pack_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
@@ -302,8 +302,8 @@ class Window(QMainWindow):
             detector.findData(self.preference("labels/detector", OBJECT_MODEL))
         )
         self.tabs.addTab(self.labels, "Labels")
-        self.labels.run_all.clicked.connect(self.run_objects)
-        self.labels.run_all.setToolTip(self.detect_objects.toolTip())
+        self.labels.run_all.clicked.connect(self.run_labels)
+        self.labels.run_all.setToolTip(self.detect_labels.toolTip())
         self.labels.requested.connect(self.indexer.relabel)
         self.labels.changed.connect(self.refresh)
         self.color_filters = Colors(self.preference("colors/distance", 12))
@@ -329,10 +329,10 @@ class Window(QMainWindow):
         self.face_confidence.setAccessibleName("Face confidence")
         self.face_confidence.setToolTip(
             "Lower to detect more faces, including possible false positives. "
-            "Raise to keep only stronger detections. Click Detect faces to apply."
+            "Raise to keep only stronger detections. Click Detect Faces to apply."
         )
         row(cast, QLabel("Face confidence"), self.face_confidence)
-        self.run_casting = button("Detect faces in all folders", self.run_faces)
+        self.run_casting = button("Detect Faces in all folders", self.run_faces)
         self.run_casting.setToolTip(self.detect_faces.toolTip())
         cast.addWidget(self.run_casting)
         self.applied_confidence = self.face_confidence.value()
@@ -662,15 +662,15 @@ class Window(QMainWindow):
         self.confidence_hint.hide()
         self.scan("Face detection", "Detecting faces", {"faces"})
 
-    def run_objects(self):
-        self.scan("Object detection", "Detecting objects", {"objects"})
+    def run_labels(self):
+        self.scan("Label detection", "Detecting labels", {"objects"})
 
     def set_processing(self, active):
         self.scanning = active
         self.cancel.setEnabled(active)
         self.cancel.setVisible(active)
         for control in (
-            self.refresh_media, self.detect_faces, self.detect_objects,
+            self.refresh_media, self.detect_faces, self.detect_labels,
             self.run_casting, self.labels.run_all,
         ):
             control.setEnabled(not active)

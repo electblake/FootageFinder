@@ -1,7 +1,7 @@
 [project]
 name = "footagefinder"
-version = "0.7.0"
-description = "Local image and video search with Casting, object detection and visual clustering"
+version = "0.7.1"
+description = "Local image and video search with Casting, label detection and visual clustering"
 readme = "README.md"
 authors = [
     { name = "electblake", email = "22871+electblake@users.noreply.github.com" }

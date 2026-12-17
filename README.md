@@ -5,9 +5,9 @@
 
 # FootageFinder
 
-Find photos and videos in your local library by face, object, color or visual similarity.
+Find photos and videos in your local library by face, label, color or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.7.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.7.0/FootageFinder-Windows-x64-Setup-0.7.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.7.1.exe](https://github.com/electblake/FootageFinder/releases/download/v0.7.1/FootageFinder-Windows-x64-Setup-0.7.1.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -24,16 +24,16 @@ Select **Install in File Explorer** during Windows setup or choose **Help → In
 
 ## Process source folders
 
-Opening folders or clicking **Refresh media** loads photos, video samples, previews, colors and visual similarity data. Saved faces and object labels appear automatically. Choose a detector when you want new results.
+Opening folders or clicking **Refresh Media** loads photos, video samples, previews, colors and visual similarity data. Saved faces and labels appear automatically. Choose a detector when you want new results.
 
-- **Detect faces** uses the confidence set in **Casting**.
-- **Detect objects** uses the model selected in **Labels**.
+- **Detect Faces** uses the confidence set in **Casting**.
+- **Detect Labels** uses the model selected in **Labels**.
 
 Both actions include new files in all source folders and reuse completed work. You can also run each detector from its own tab. **Label selected media** in Labels processes only the current file.
 
 ## Detect more or fewer faces
 
-In **Casting**, adjust **Face confidence** and click **Detect faces in all folders**. Start at **0.55**. Lower values can pick up missed faces and more false positives. Higher values hide weaker detections. FootageFinder remembers the setting and only runs face detection again on frames that need a lower cutoff.
+In **Casting**, adjust **Face confidence** and click **Detect Faces in all folders**. Start at **0.55**. Lower values can pick up missed faces and more false positives. Higher values hide weaker detections. FootageFinder remembers the setting and only runs face detection again on frames that need a lower cutoff.
 
 **Face distance** controls which faces form an identity. **Min. cosine** controls how closely results must match a selected face.
 

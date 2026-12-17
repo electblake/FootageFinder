@@ -647,9 +647,14 @@ class SessionTest(unittest.TestCase):
             models.return_value.faces.return_value = [
                 (np.zeros((32, 32, 3), dtype="uint8"), np.float32([1, 0]), 0.8, [0, 0, 1, 1])
             ]
-            w.detect_objects.click()
+            self.assertEqual(w.refresh_media.text(), "Refresh Media")
+            self.assertEqual(w.detect_faces.text(), "Detect Faces")
+            self.assertEqual(w.run_casting.text(), "Detect Faces in all folders")
+            self.assertEqual(w.detect_labels.text(), "Detect Labels")
+            self.assertEqual(w.labels.run_all.text(), "Detect Labels in all folders")
+            w.detect_labels.click()
             self.wait_for(lambda: not w.scanning and "Person" in w.labels.index)
-            self.assertIn("Object detection complete", w.activity.status.text())
+            self.assertIn("Label detection complete", w.activity.status.text())
             models.return_value.faces.assert_not_called()
             w.detect_faces.click()
             self.wait_for(lambda: not w.scanning and len(w.faces) == 1)

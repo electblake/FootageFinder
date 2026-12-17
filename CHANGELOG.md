@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-17
+
+### Changed
+
+- Renamed the YOLO action to **Detect Labels** in **Sources** and **Labels**. Search and Activity now use the same terminology.
+- Capitalized **Refresh Media** and **Detect Faces** consistently in Sources and Casting.
+
 ## [0.7.0] - 2026-12-17
 
 ### Added
