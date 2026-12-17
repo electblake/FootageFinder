@@ -52,6 +52,7 @@ from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialo
 from .preview import PreviewDetails
 from .search import DEFAULT_DISTANCE, SORTS, WEIGHTS, Query
 from .themes import ThemeDialog
+from .updates import UpdateDialog
 from .workers import Grouper, Indexer, Worker
 
 CONFIG = user_config_path("FootageFinder", appauthor=False)
@@ -125,6 +126,8 @@ class Window(QMainWindow):
         self.resizeDocks([self.activity], [190], Qt.Vertical)
         view.addAction(self.activity.toggleViewAction())
         help_menu = self.menuBar().addMenu("&Help")
+        self.update_dialog = None
+        help_menu.addAction("Check for updates…", self.show_updates)
         help_menu.addAction("Install in File Explorer", self.install_explorer)
         self.stop = Event()
         self.face = self.reference = None
@@ -976,6 +979,15 @@ class Window(QMainWindow):
             and self.grid.selectionModel().hasSelection()
         )
 
+    def show_updates(self):
+        self.update_dialog = UpdateDialog(self)
+        self.update_dialog.finished.connect(self.update_dialog.deleteLater)
+        self.update_dialog.finished.connect(self.update_closed)
+        self.update_dialog.open()
+
+    def update_closed(self):
+        self.update_dialog = None
+
     def install_explorer(self):
         title = "Install in File Explorer"
         answer = QMessageBox.question(
@@ -1233,9 +1245,13 @@ class Window(QMainWindow):
         self.change_order()
 
     def closeEvent(self, event):
-        if self.packing:
+        if self.packing or (
+            self.update_dialog is not None and self.update_dialog.future is not None
+        ):
             event.ignore()
             return
+        if self.update_dialog is not None:
+            self.update_dialog.close()
         self.stop.set()
         self.preview.display(None)
         self.preview.image.pool.waitForDone()

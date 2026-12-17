@@ -90,6 +90,18 @@ class SessionTest(unittest.TestCase):
             )
             self.assertFalse((root / "library.sqlite3").exists())
 
+    def test_updates_from_help(self):
+        w = Window([], no_profile=True)
+        self.addCleanup(w.close)
+        menu = next(a.menu() for a in w.menuBar().actions() if a.text() == "&Help")
+        action = next(a for a in menu.actions() if a.text() == "Check for updates…")
+        action.trigger()
+        self.assertTrue(w.update_dialog.isVisible())
+        w.update_dialog.reject()
+        self.assertIsNone(w.update_dialog)
+        action.trigger()
+        self.assertTrue(w.update_dialog.check_button.isEnabled())
+
     def test_install_explorer_from_help(self):
         w = Window([], no_profile=True)
         self.addCleanup(w.close)
