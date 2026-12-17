@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.10.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.10.0/FootageFinder-Windows-x64-Setup-0.10.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.11.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.11.0/FootageFinder-Windows-x64-Setup-0.11.0.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -37,6 +37,14 @@ Opening folders or clicking **Refresh Media** loads photos, video samples, previ
 
 Both actions include new files in all source folders and reuse completed work. **Label selected media** in Labels processes only the current file.
 
+## Filter by folder
+
+Open **View > Path filters** below **Source folders**. Check a folder name to show files directly inside it. Check **Recursive** on that row to include deeper folders. Selecting several names shows files from any of them. Clear all folder checks to remove the path filter.
+
+**Pack to Folder** adds destinations to history when files are moved or copied. **Include source folders** adds the source roots to the list. **Include subfolder dirs** adds their immediate children. Folders named `B-Roll` share one row across all three lists. Hover over the name to see the full paths.
+
+Path filters apply to loaded media. To load files below a source root, enable **Recursive** in **Source folders** or add the subfolder as a source.
+
 ## Detect more or fewer faces
 
 In **Casting**, adjust **Face confidence** and click **Detect Faces**. Start at **0.55**. Lower values can pick up missed faces and more false positives. Higher values hide weaker detections. FootageFinder remembers the setting and only runs face detection again on frames that need a lower cutoff.
@@ -53,7 +61,7 @@ The distance is measured in CIELAB from the displayed shade. Include and exclude
 
 ## Filter video quality
 
-In **Quality**, click a row to include it or Ctrl+click to exclude it. A clip can match any included row within a section and must match every active section. For example, include **Full HD · 1080p** and both **Low Quality** and **Very Low Quality** to review heavily compressed HD clips. Use **Video** in the media selector to hide photos when using exclusions alone.
+In **Quality**, click a row to include it or Ctrl+click to exclude it. A clip can match any included row within a section and must match every active section. For example, include **1080p** and both **Low** and **Very Low** to review heavily compressed HD clips. Use **Video** in the media selector to hide photos when using exclusions alone.
 
 - **Quality Presets** estimate compression from video bits per pixel per frame. The thresholds for Low, Standard and High are 0.01, 0.04 and 0.12. Lower values are Very Low. The estimate multiplies the rate by 1.5 for HEVC and VP9 or 1.8 for AV1. Static scenes can look good at low rates, and high rates cannot reveal blur or upscaling.
 - **Resolution** groups landscape and portrait clips together. It uses the shorter side and also recognizes wide crops with at least 75% of the usual height.
