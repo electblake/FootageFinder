@@ -1017,6 +1017,64 @@ class SessionTest(unittest.TestCase):
         self.assertFalse(panel.included)
         self.assertEqual(panel.shades(panel.excluded), {black, near})
 
+    def test_quality(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "media"
+        source.mkdir()
+        write_clip(source / "clip.mp4")
+        Image.new("RGB", (160, 120), "red").save(source / "photo.png")
+        catalog = Catalog(self.config)
+        catalog.processors = set()
+        catalog.scan([source], lambda *_: None, Event())
+        catalog.db.close()
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        panel = w.quality
+        w.tabs.setCurrentWidget(panel)
+        self.app.processEvents()
+        self.assertEqual(panel.counts["Below SD"], 1)
+
+        def click(section, row, modifier=Qt.NoModifier):
+            view = panel.lists[section]
+            point = view.visualRect(view.model().index(row)).center()
+            QTest.mouseClick(view.viewport(), Qt.LeftButton, modifier, point)
+
+        def expect(*names):
+            self.wait_for(lambda: [i["title"] for i in w.grid.cards.items] == list(names))
+
+        click("Resolution", 6)
+        expect("clip.mp4")
+        click("Quality Presets", 0)
+        expect()
+        click("Quality Presets", 2)
+        click("Quality Presets", 1)
+        expect("clip.mp4")
+        click("Video Bitrate", 4, Qt.ControlModifier)
+        expect()
+        panel.clear.click()
+        expect("clip.mp4", "photo.png")
+        panel.minimum.setValue(2)
+        expect()
+        panel.invert.click()
+        expect("clip.mp4", "photo.png")
+        w.invert_all.click()
+        expect()
+        panel.minimum.setValue(0)
+        panel.maximum.setValue(2)
+        click("Resolution", 6)
+        click("Video Bitrate", 0, Qt.ControlModifier)
+        expect("clip.mp4")
+        w.close()
+        w = self.open_window([])
+        self.addCleanup(w.close)
+        self.assertIs(w.tabs.currentWidget(), w.quality)
+        self.assertEqual(w.quality.maximum.value(), 2)
+        self.assertEqual(w.quality.included, {"Below SD"})
+        self.assertEqual(w.quality.excluded, {"Very High · 50+ Mbps"})
+        expect("clip.mp4")
+        w.quality.clear.click()
+        expect("clip.mp4", "photo.png")
+
     def test_colors(self):
         source = self.sample_library()
         w = self.open_window([str(source)])

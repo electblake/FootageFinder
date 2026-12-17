@@ -214,7 +214,7 @@ class Grouper(QObject):
 
 
 class Worker(QObject):
-    loaded = Signal(object, object, object, object, object, object)
+    loaded = Signal(object, object, object, object, object, object, object)
     results = Signal(object, object, object, object, object)
     cluster = Signal(object, object)
 
@@ -284,6 +284,7 @@ class Worker(QObject):
             list(self.library.faces.values()),
             self.library.label_index.copy(),
             dict(self.library.palettes),
+            self.library.quality_counts.copy(),
             set(self.library.features),
         )
 

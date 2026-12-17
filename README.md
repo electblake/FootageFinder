@@ -5,9 +5,9 @@
 
 # FootageFinder
 
-Find photos and videos in your local library by face, label, color or visual similarity.
+Find photos and videos in your local library by face, label, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.9.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.9.0/FootageFinder-Windows-x64-Setup-0.9.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.10.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.10.0/FootageFinder-Windows-x64-Setup-0.10.0.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -46,6 +46,16 @@ In **Casting**, adjust **Face confidence** and click **Detect Faces in all folde
 Use **Color distance** in the Colors tab to merge nearby shades. Start at **12**, increase it for fewer swatches, or set it to **0** for exact colors. FootageFinder remembers the setting. Each swatch represents a common shade and counts each matching file once. Hex search finds any shade in the group.
 
 The distance is measured in CIELAB from the displayed shade. Include and exclude filters apply to the whole group. Changing the distance follows the displayed shade into its new group. If included and excluded shades merge, exclusion wins.
+
+## Filter video quality
+
+In **Quality**, click a row to include it or Ctrl+click to exclude it. A clip can match any included row within a section and must match every active section. For example, include **Full HD · 1080p** and both **Low Quality** and **Very Low Quality** to review heavily compressed HD clips. Use **Video** in the media selector to hide photos when using exclusions alone.
+
+- **Quality Presets** estimate compression from video bits per pixel per frame. The thresholds for Low, Standard and High are 0.01, 0.04 and 0.12. Lower values are Very Low. The estimate multiplies the rate by 1.5 for HEVC and VP9 or 1.8 for AV1. Static scenes can look good at low rates, and high rates cannot reveal blur or upscaling.
+- **Resolution** groups landscape and portrait clips together. It uses the shorter side and also recognizes wide crops with at least 75% of the usual height.
+- **Video Bitrate** measures the average video payload without audio. Bands start at 2, 8, 20 and 50 Mbps. Custom minimum and maximum values are inclusive. Set either to zero for **Any**.
+
+The first scan reads the video packets once per unique clip, including previously indexed clips. Later scans reuse the saved measurements.
 
 ## Pack to Folder
 

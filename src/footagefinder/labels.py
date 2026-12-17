@@ -58,7 +58,7 @@ class FilterModel(QAbstractListModel):
                     if role == Qt.BackgroundRole
                     else QPalette.HighlightedText
                 )
-                return panel.list.palette().brush(QPalette.Active, color)
+                return panel.palette().brush(QPalette.Active, color)
 
 
 class FilterList(QListView):
@@ -88,14 +88,42 @@ class FilterList(QListView):
         super().keyPressEvent(event)
 
 
-class FilterPanel(QWidget):
+class FilterControls(QWidget):
     changed = Signal()
 
+    def __init__(self):
+        super().__init__()
+        self.included = set()
+        self.excluded = set()
+
+    def toggle(self, label, exclude):
+        target, other = (
+            (self.excluded, self.included)
+            if exclude
+            else (self.included, self.excluded)
+        )
+        other.discard(label)
+        target.symmetric_difference_update({label})
+        self.apply_filters()
+
+    def swap(self):
+        self.included, self.excluded = self.excluded, self.included
+        self.apply_filters()
+
+    def clear_filters(self):
+        self.included.clear()
+        self.excluded.clear()
+        self.apply_filters()
+
+    def apply_filters(self):
+        self.populate()
+        self.changed.emit()
+
+
+class FilterPanel(FilterControls):
     def __init__(self, noun):
         super().__init__()
         self.noun = noun
-        self.included = set()
-        self.excluded = set()
         self.index = {}
         self.media = None
         layout = QVBoxLayout(self)
@@ -142,29 +170,6 @@ class FilterPanel(QWidget):
         self.media = item
         if self.mode.currentIndex() == 1:
             self.populate()
-
-    def toggle(self, label, exclude):
-        target, other = (
-            (self.excluded, self.included)
-            if exclude
-            else (self.included, self.excluded)
-        )
-        other.discard(label)
-        target.symmetric_difference_update({label})
-        self.apply_filters()
-
-    def swap(self):
-        self.included, self.excluded = self.excluded, self.included
-        self.apply_filters()
-
-    def clear_filters(self):
-        self.included.clear()
-        self.excluded.clear()
-        self.apply_filters()
-
-    def apply_filters(self):
-        self.populate()
-        self.changed.emit()
 
     def selected_keys(self):
         return self.media[self.media_key]

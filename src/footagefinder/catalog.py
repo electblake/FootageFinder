@@ -55,6 +55,8 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS media(
  id INTEGER PRIMARY KEY, digest BLOB UNIQUE, kind TEXT, width INTEGER, height INTEGER,
  duration REAL, thumb BLOB, features BLOB, palette TEXT);
+CREATE TABLE IF NOT EXISTS video_encoding(
+ media INTEGER PRIMARY KEY REFERENCES media, codec TEXT, fps REAL, bitrate REAL);
 CREATE TABLE IF NOT EXISTS video_frames(
  media INTEGER REFERENCES media, seconds REAL, image BLOB NOT NULL, features BLOB NOT NULL,
  PRIMARY KEY(media,seconds)) WITHOUT ROWID;
@@ -313,6 +315,21 @@ class Catalog:
             ),
         )
 
+    def index_encoding(self, media, path, stop):
+        with av.open(str(path)) as video:
+            stream = video.streams.video[0]
+            size = 0
+            for packet in video.demux(stream):
+                if stop.is_set():
+                    return False
+                size += packet.size
+            duration = float(stream.duration * stream.time_base)
+            self.db.execute(
+                "INSERT INTO video_encoding VALUES(?,?,?,?)",
+                (media, stream.name, float(stream.average_rate), size * 8 / duration),
+            )
+        return True
+
     def analyze_video(self, media, path, count, stop):
         self.db.execute("DELETE FROM video_samples WHERE media=?", (media,))
         vectors = []
@@ -447,6 +464,13 @@ class Catalog:
                 if changed and not self.analyze_video(media, path, frame_count, stop):
                     self.db.rollback()
                     return False
+                if not self.db.execute(
+                    "SELECT 1 FROM video_encoding WHERE media=?", (media,)
+                ).fetchone():
+                    if not self.index_encoding(media, path, stop):
+                        self.db.rollback()
+                        return False
+                    changed = True
             elif not known:
                 self.analyze_image(media, path)
             if not cached:
@@ -505,7 +529,8 @@ class Catalog:
             hit = self.db.execute(
                 """SELECT f.media FROM files f
                 WHERE f.path=? AND f.size=? AND f.modified=?
-                AND (? OR (SELECT count(*) FROM video_samples WHERE media=f.media)=?)""",
+                AND (? OR (EXISTS (SELECT 1 FROM video_encoding WHERE media=f.media)
+                    AND (SELECT count(*) FROM video_samples WHERE media=f.media)=?))""",
                 (
                     str(path),
                     stat.st_size,

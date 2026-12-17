@@ -23,8 +23,8 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QGroupBox,
-    QHeaderView,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -52,6 +52,7 @@ from .labels import Colors, Groups, Labels
 from .models import DEFAULT_FACE_CONFIDENCE, OBJECT_MODEL
 from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog
 from .preview import PreviewDetails
+from .quality_panel import Quality
 from .search import DEFAULT_DISTANCE, SORTS, WEIGHTS, Query
 from .themes import ThemeDialog
 from .updates import UpdateDialog
@@ -256,7 +257,7 @@ class Window(QMainWindow):
         self.sort.setCurrentText(self.preference("sort", "Name"))
         self.invert_all = QCheckBox("Invert filters")
         self.invert_all.setToolTip(
-            "Swap included and excluded identities, labels, colors and groups"
+            "Swap included and excluded identities, labels, colors, groups and quality filters"
         )
         self.grid = MediaGrid(184, 180)
         self.select_mode = QCheckBox("Select")
@@ -303,7 +304,6 @@ class Window(QMainWindow):
         self.colors.setAccessibleName("Dominant colors")
         row(middle, self.details, self.colors).setStretch(0, 1)
         self.tabs = QTabWidget()
-        self.tabs.setMinimumWidth(285)
         self.split.addWidget(self.tabs)
         right = QWidget()
         self.tabs.addTab(right, "Casting")
@@ -325,6 +325,10 @@ class Window(QMainWindow):
         self.setup_group_controls()
         self.tabs.addTab(self.groups, "Groups")
         self.groups.changed.connect(self.refresh)
+        self.quality = Quality()
+        self.tabs.addTab(self.quality, "Quality")
+        self.tabs.setMinimumWidth(self.tabs.tabBar().sizeHint().width() + 32)
+        self.quality.changed.connect(self.refresh)
         self.tabs.setCurrentIndex(self.preference("panel", 0))
         cast = QVBoxLayout(right)
         self.casting = QLabel("Casting")
@@ -550,6 +554,11 @@ class Window(QMainWindow):
         self.groups.search.setText(s.value("session/groupSearch", type=str))
         self.groups.included = set(s.value("session/includedGroups", type=list))
         self.groups.excluded = set(s.value("session/excludedGroups", type=list))
+        self.quality.included = set(s.value("session/includedQuality", type=list))
+        self.quality.excluded = set(s.value("session/excludedQuality", type=list))
+        self.quality.minimum.setValue(s.value("session/minMbps", type=float))
+        self.quality.maximum.setValue(s.value("session/maxMbps", type=float))
+        self.quality.outside.setChecked(s.value("session/outsideMbps", type=bool))
 
     def restore_anchors(self, media_ids):
         s = self.settings
@@ -579,6 +588,7 @@ class Window(QMainWindow):
             "labels": self.labels.list,
             "colors": self.color_filters.list,
             "groups": self.groups.list,
+            "quality": self.quality.scroll,
             "sources": self.roots,
             "sidebar": self.split.widget(0),
         }
@@ -604,6 +614,11 @@ class Window(QMainWindow):
         s.setValue("session/groupSearch", self.groups.search.text())
         s.setValue("session/includedGroups", sorted(self.groups.included))
         s.setValue("session/excludedGroups", sorted(self.groups.excluded))
+        s.setValue("session/includedQuality", sorted(self.quality.included))
+        s.setValue("session/excludedQuality", sorted(self.quality.excluded))
+        s.setValue("session/minMbps", self.quality.minimum.value())
+        s.setValue("session/maxMbps", self.quality.maximum.value())
+        s.setValue("session/outsideMbps", self.quality.outside.isChecked())
         s.setValue(
             "session/excludedFaces", [str(i) for i in sorted(self.excluded_faces)]
         )
@@ -624,7 +639,7 @@ class Window(QMainWindow):
 
     def restore_positions(self):
         for name, view in self.scroll_views().items():
-            if view is not self.split.widget(0):
+            if view not in (self.split.widget(0), self.quality.scroll):
                 view.doItemsLayout()
             view.verticalScrollBar().setValue(
                 self.settings.value("session/scroll/" + name, type=int)
@@ -636,6 +651,7 @@ class Window(QMainWindow):
         self.labels.populate()
         self.color_filters.populate()
         self.groups.populate()
+        self.quality.populate()
         dialog.deleteLater()
 
     def insert_folder(self, path, recursive):
@@ -782,12 +798,14 @@ class Window(QMainWindow):
             f"{state} · {done} / {total} files · {updated} updated · {done - updated} reused"
         )
 
-    def loaded(self, stop, identities, faces, objects, colors, media_ids):
+    def loaded(self, stop, identities, faces, objects, colors, quality_counts, media_ids):
         if stop is not self.stop:
             return
         self.active = stop
         self.labels.set_index(objects)
         self.color_filters.set_index(colors)
+        self.quality.counts = quality_counts
+        self.quality.populate()
         self.identities, self.faces = identities, faces
         self.face_by_id = {f["id"]: f for f in faces}
         if self.restoring:
@@ -809,8 +827,11 @@ class Window(QMainWindow):
             ("Labels", self.labels),
             ("Colors", self.color_filters),
             ("Groups", self.groups),
+            ("Quality", self.quality),
         ):
             active = len(panel.included) + len(panel.excluded)
+            if panel is self.quality:
+                active += panel.has_range()
             self.tabs.setTabText(
                 self.tabs.indexOf(panel), f"{name} ({active})" if active else name
             )
@@ -837,6 +858,7 @@ class Window(QMainWindow):
                 included_groups=frozenset(self.groups.included),
                 excluded_groups=frozenset(self.groups.excluded),
                 group_names=tuple(self.groups.names.items()),
+                quality=self.quality.query(),
                 excluded_faces=tuple(self.excluded_faces),
                 has_faces=self.all_identities,
                 isolated=self.isolated,
@@ -1225,10 +1247,12 @@ class Window(QMainWindow):
             QSignalBlocker(self.labels),
             QSignalBlocker(self.color_filters),
             QSignalBlocker(self.groups),
+            QSignalBlocker(self.quality),
         ):
             self.labels.swap()
             self.color_filters.swap()
             self.groups.swap()
+            self.quality.swap()
         self.invert_faces()
 
     def invert_faces(self):

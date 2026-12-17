@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-17
+
+### Added
+
+- Added a **Quality** tab with **Quality Presets**, **Resolution** and **Video Bitrate** filters. Combine presets with common frame sizes or a custom bitrate range to find heavily compressed clips, including HD and 4K footage.
+- Added estimated quality, resolution group, codec, frame rate and average video bitrate to the preview details.
+- Saved quality filters with the session and included them in **Invert filters**.
+
+### Changed
+
+- Measured video bitrate separately from audio on the first scan of each unique clip, including previously indexed videos. Subsequent scans reuse the measurements.
+
 ## [0.9.0] - 2026-12-17
 
 ### Added

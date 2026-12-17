@@ -218,6 +218,12 @@ class PreviewDetails(QDockWidget):
         self.add("Size", f"{item['size']:,} bytes")
         if video:
             self.add("Duration", f"{item['duration']:.3f} s")
+            if item["quality"]:
+                self.add("Estimated quality", item["quality"][0])
+                self.add("Resolution", item["quality"][1])
+                self.add("Video codec", item["codec"].upper())
+                self.add("Frame rate", f"{item['fps']:.3f} fps")
+                self.add("Video bitrate", f"{item['bitrate'] / 1e6:.3f} Mbps")
             self.add("Frames", str(item["frame_count"]))
             self.add(
                 "Sample times", ", ".join(f"{s:.3f} s" for s in item["sample_times"])

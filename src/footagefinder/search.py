@@ -8,6 +8,8 @@ import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
 from sklearn.cluster import DBSCAN
 
+from .quality import QualityFilter, video_keys
+
 WEIGHTS = {
     "RGB": 2.0,
     "HSV": 1.5,
@@ -44,6 +46,7 @@ class Query:
     included_groups: frozenset[str] = frozenset()
     excluded_groups: frozenset[str] = frozenset()
     group_names: tuple = ()
+    quality: QualityFilter = field(default_factory=QualityFilter)
 
 
 def walk(matrix):
@@ -150,6 +153,7 @@ class Batch:
         ]
         self.items = []
         self.palettes = Counter()
+        self.quality_counts = Counter()
         self.features = {}
         face_media = {face["media"] for face in self.raw_faces}
         sample_times = defaultdict(list)
@@ -157,11 +161,14 @@ class Batch:
                 JOIN video_samples USING(media) ORDER BY media,segment"""):
             sample_times[media].append(seconds)
         rows = db.execute("""SELECT files.*,m.kind,m.width,m.height,m.duration,m.thumb,
-                m.features,m.palette
-                FROM scope JOIN files USING(path) JOIN media m ON files.media=m.id""")
+                m.features,m.palette,e.codec,e.fps,e.bitrate
+                FROM scope JOIN files USING(path) JOIN media m ON files.media=m.id
+                LEFT JOIN video_encoding e ON e.media=m.id""")
         for row in rows:
             item = dict(row)
             media = item["media"]
+            item["quality"] = video_keys(item) if item["codec"] is not None else ()
+            self.quality_counts.update(item["quality"])
             item["has_faces"] = media in face_media
             item["sample_times"] = sample_times[media]
             item["frame_count"] = len(item["sample_times"])
@@ -239,6 +246,7 @@ class Library(Batch):
         self.items.sort(key=lambda i: i["title"].casefold())
         self.features.update(batch.features)
         self.palettes.update(batch.palettes)
+        self.quality_counts.update(batch.quality_counts)
         for label, entry in batch.label_index.items():
             if label in self.label_index:
                 previous = self.label_index[label]
@@ -333,6 +341,7 @@ class Library(Batch):
             dict(i, caption="")
             for i in self.items
             if (q.kind == "All media" or q.kind == i["kind"])
+            and q.quality.matches(i)
             and (not grouped or self.groups.by_media[str(i["media"])] in allowed)
             and (
                 q.orientation == "All"
