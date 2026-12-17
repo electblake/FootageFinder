@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moved **Stop** to **Activity** and kept **Detect Faces** and **Detect Labels** at the bottom of their respective **Casting** and **Labels** tabs.
 - Expanded **Activity** logs with operation IDs, millisecond timestamps, elapsed times and per-file results. **Copy output** includes scan settings, cache counts, **Pack to Folder** searches and conflict decisions, Recycle Bin actions and File Explorer registration details.
 
+### Fixed
+
+- Kept the current row and scroll position in **Path filters** when **Refresh Media** found the same folders.
+
 ## [0.10.0] - 2026-12-17
 
 ### Added

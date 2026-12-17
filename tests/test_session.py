@@ -208,6 +208,11 @@ class SessionTest(unittest.TestCase):
         )
         item.setCheckState(1, Qt.Checked)
         self.wait_for(lambda: w.grid.cards.rowCount() == 6)
+        dock.tree.setCurrentItem(item, 1)
+        w.sources.refresh_media.click()
+        self.wait_for(lambda: not w.scanning and not dock.poll.isActive())
+        self.assertIs(dock.tree.currentItem(), item)
+        self.assertEqual(dock.tree.currentColumn(), 1)
         dock.tree.topLevelItem(2).setCheckState(0, Qt.Checked)
         self.wait_for(lambda: w.grid.cards.rowCount() == 7)
         w.close()
@@ -429,6 +434,37 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(recorded, [paths[0], paths[2]])
         self.assertEqual((root / "Packed" / "clip.mp4").read_text(), "c")
         self.assertEqual([p.exists() for p in paths], [False, True, False, True, True])
+
+    def test_partial_pack_history(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        roots = [self.config / name for name in ("A", "B", "C")]
+        for root in roots:
+            root.mkdir()
+            Image.new("RGB", (96, 96), "blue").save(root / f"{root.name}.png")
+        w = self.open_window(list(map(str, roots)))
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        w.grid.selectAll()
+        w.pack_action.trigger()
+        dialog = self.app.activeModalWidget()
+        dialog.mode.setCurrentIndex(2)
+        dialog.folder_name.setText("Picks")
+        first, skipped, cancelled = dialog.groups
+        for root in (skipped, cancelled):
+            (root / "Picks").mkdir()
+            shutil.copyfile(root / f"{root.name}.png", root / "Picks" / f"{root.name}.png")
+        with patch.object(w.folder_merge, "ask_pack", side_effect=["merge", "skip", "cancel"]):
+            dialog.accept()
+            self.wait_for(lambda: not w.packing)
+        self.assertEqual(w.path_filters.history, {first / "Picks"})
+        w.path_filters.tree.topLevelItem(0).setCheckState(0, Qt.Checked)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 1)
+        w.close()
+        reopened = self.open_window([])
+        self.addCleanup(reopened.close)
+        self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 1)
+        self.assertEqual(reopened.path_filters.tree.topLevelItem(0).checkState(0), Qt.Checked)
+        self.assertEqual(Path(reopened.grid.cards.items[0]["path"]).parent, first / "Picks")
 
     def test_pack_media(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))

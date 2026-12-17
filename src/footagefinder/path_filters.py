@@ -38,6 +38,7 @@ class PathFilters(QDockWidget):
         self.history = set(map(Path, parent.preference("paths/history", [])))
         self.recursive = set(parent.preference("paths/recursive", []))
         self.selected = set()
+        self.groups = {}
         self.roots = set()
         self.children_paths = set()
         self.poll = QTimer(self, interval=25)
@@ -64,7 +65,6 @@ class PathFilters(QDockWidget):
         self.subfolders.toggled.connect(self.scan_children)
         self.subfolders.toggled.connect(self.changed)
         layout.addWidget(self.subfolders)
-        self.populate()
 
     def save(self, settings):
         settings.setValue("paths/sources", self.sources.isChecked())
@@ -107,11 +107,14 @@ class PathFilters(QDockWidget):
         paths = self.history | self.children_paths
         if self.sources.isChecked():
             paths.update(self.roots)
-        self.groups = defaultdict(list)
+        groups = defaultdict(list)
         for path in sorted(paths):
-            self.groups[folder_name(path).casefold()].append(path)
+            groups[folder_name(path).casefold()].append(path)
         if not self.poll.isActive():
-            self.selected.intersection_update(self.groups)
+            self.selected.intersection_update(groups)
+        if groups == self.groups:
+            return
+        self.groups = groups
         with QSignalBlocker(self.tree):
             self.tree.clear()
             for key, folders in sorted(self.groups.items()):

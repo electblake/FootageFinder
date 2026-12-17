@@ -400,6 +400,8 @@ class Window(QMainWindow):
         self.show_cast()
         if self.sources.roots.topLevelItemCount():
             self.load_media()
+        else:
+            self.path_filters.populate()
 
     def setup_group_controls(self):
         layout = self.groups.layout()
