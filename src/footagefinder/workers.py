@@ -44,35 +44,54 @@ class Indexer(QObject):
         pool = ThreadPoolExecutor(max_workers=1)
         discovery = pool.submit(discover_sources, roots, stop)
         pool.shutdown(wait=False)
+        self.updated = set()
+        self.completed = []
+        self.pending = deque()
+        self.paths = []
+        if not processors and not stop.is_set():
+            self.paths = self.known_paths()
+            if self.paths:
+                self.snapshot()
         # Keep catalog edits queued until this scan has its own scope. Stop
         # wakes the indexer immediately even if directory enumeration is blocked.
         while not discovery.done():
             if stop.wait(0.04):
                 break
-        self.updated = set()
-        self.completed = []
         if not stop.is_set():
-            cached, pending = self.catalog.plan(discovery.result(), stop, self.frame_count)
+            discovered = discovery.result()
+            cached, pending = self.catalog.plan(discovered, stop, self.frame_count)
         if stop.is_set():
-            self.paths = []
-            self.pending = deque()
-            self.total = 0
+            self.total = len(self.paths)
             self.finished.emit(stop)
-            QTimer.singleShot(0, self, lambda: self.show_known(stop))
+            if not self.paths:
+                QTimer.singleShot(0, self, lambda: self.show_known(stop))
             return
+        # Only a complete directory walk can confirm that a cached path is gone.
+        # Retain the media and analysis by digest for files that return or move.
+        missing = [path for path in self.paths if path not in discovered]
+        if missing:
+            with self.catalog.db:
+                self.catalog.db.executemany(
+                    "DELETE FROM files WHERE path=?", ((str(path),) for path in missing)
+                )
+        reuse_snapshot = bool(self.paths) and set(self.paths) == set(cached)
         self.paths = cached
         self.total = len(cached) + len(pending)
         self.pending = deque(pending)
         self.progress.emit(stop, len(cached), self.total, 0)
-        self.snapshot()
+        if not reuse_snapshot:
+            self.snapshot()
         self.published = monotonic()
         self.advance(stop)
+
+    def known_paths(self):
+        known = (Path(name) for (name,) in self.catalog.db.execute("SELECT path FROM files"))
+        return [path for path in known if in_sources(path, self.roots)]
 
     def show_known(self, stop):
         if stop is not self.stop:
             return
-        known = (Path(name) for (name,) in self.catalog.db.execute("SELECT path FROM files"))
-        self.paths = [path for path in known if in_sources(path, self.roots)]
+        self.paths = self.known_paths()
         self.total = len(self.paths)
         self.snapshot()
 

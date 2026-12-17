@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from test_library import write_clip
 
 from footagefinder import APP_ICON
-from footagefinder.catalog import DATA, Catalog, jpeg
+from footagefinder.catalog import DATA, Catalog, discover_sources, jpeg
 from footagefinder.grid import MediaGrid
 from footagefinder.labels import Colors
 from footagefinder.models import OBJECT_MODEL
@@ -502,6 +502,54 @@ class SessionTest(unittest.TestCase):
         w.search.clear()
         self.wait_for(lambda: len(grid.cards.items) == 1)
 
+    def test_cached_grid_before_discovery_on_startup_and_add(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        first, second = self.config / "first", self.config / "second"
+        nested = second / "nested"
+        for folder in (first, second, nested):
+            folder.mkdir()
+            for color in ("red", "blue"):
+                Image.new("RGB", (96, 96), color).save(folder / f"{color}.png")
+        catalog = Catalog(self.config)
+        catalog.processors = set()
+        catalog.scan([first, second], lambda *_: None, Event())
+        catalog.db.close()
+        for folder in (first, second):
+            (folder / "red.png").unlink()
+
+        started, release = Event(), Event()
+
+        def blocked_read(roots, stop):
+            started.set()
+            release.wait(15)
+            return discover_sources(roots, stop)
+
+        def visible():
+            return {Path(item["path"]) for item in w.grid.cards.items}
+
+        with patch("footagefinder.workers.discover_sources", blocked_read):
+            w = self.open_window([str(first)])
+            self.addCleanup(w.close)
+            self.addCleanup(release.set)
+            self.wait_for(started.is_set)
+            self.assertTrue(w.scanning)
+            self.assertEqual(visible(), {first / "red.png", first / "blue.png"})
+            release.set()
+            self.wait_for(lambda: not w.scanning and visible() == {first / "blue.png"})
+
+            started.clear()
+            release.clear()
+            with patch(
+                "footagefinder.window.QFileDialog.getExistingDirectory", return_value=str(second)
+            ):
+                w.add_folder()
+            self.wait_for(lambda: started.is_set() and len(visible()) == 3)
+            self.assertTrue(w.scanning)
+            remaining = {first / "blue.png", second / "blue.png"}
+            self.assertEqual(visible(), remaining | {second / "red.png"})
+            release.set()
+            self.wait_for(lambda: not w.scanning and visible() == remaining)
+
     def test_stop_during_blocked_discovery(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "images"
@@ -525,9 +573,12 @@ class SessionTest(unittest.TestCase):
             w = Window([str(source)], data=self.config, config=self.config)
             self.addCleanup(w.close)
             self.addCleanup(release.set)
-            self.wait_for(started.is_set)
+            self.wait_for(lambda: started.is_set() and w.grid.cards.rowCount() == 1)
+            self.assertTrue(w.scanning)
+            w.grid.setCurrentIndex(w.grid.cards.index(0))
             w.cancel.click()
             self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+            self.assertEqual(w.grid.current()["title"], "known.png")
             self.assertEqual(Path(w.grid.cards.items[0]["path"]), source / "known.png")
             self.assertIn("stopped during discovery", w.activity.status.text())
             self.assertTrue(w.refresh_media.isEnabled())

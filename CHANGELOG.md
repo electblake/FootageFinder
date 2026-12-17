@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-17
+
+### Added
+
+- Added immediate access to cached media when opening FootageFinder or adding a source folder. You can browse and search while discovery runs in the background.
+
+### Changed
+
+- Removed missing files from the grid and saved path list after discovery finishes. FootageFinder keeps the analysis for files that move or return.
+- Kept the cached grid and current selection when you press **Stop** during discovery.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added
