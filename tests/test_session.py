@@ -90,6 +90,23 @@ class SessionTest(unittest.TestCase):
             )
             self.assertFalse((root / "library.sqlite3").exists())
 
+    def test_install_explorer_from_help(self):
+        w = Window([], no_profile=True)
+        self.addCleanup(w.close)
+        menu = next(a.menu() for a in w.menuBar().actions() if a.text() == "&Help")
+        action = next(a for a in menu.actions() if a.text() == "Install in File Explorer")
+        with (
+            patch("footagefinder.window.explorer.install") as install,
+            patch.object(QMessageBox, "question", side_effect=[QMessageBox.No, QMessageBox.Yes]),
+            patch.object(QMessageBox, "information") as confirmation,
+        ):
+            action.trigger()
+            install.assert_not_called()
+            action.trigger()
+            install.assert_called_once_with()
+            confirmation.assert_called_once()
+            self.assertIn("Open in FootageFinder", w.activity.output.toPlainText())
+
     def test_open_source_folder(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         w = Window([], data=root, config=root, no_profile=True)

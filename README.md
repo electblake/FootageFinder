@@ -18,7 +18,7 @@ Find photos and videos in your local library by face, object, color or visual si
 
 ## Open folders from File Explorer
 
-Select **Install in File Explorer** during Windows setup. Right-click a folder, a drive or the background of an open folder and choose **Open in FootageFinder** to index that location. On Windows 11, look under **Show more options**. The option is off by default, stays enabled across upgrades and is removed on uninstall.
+Select **Install in File Explorer** during Windows setup or choose **Help → Install in File Explorer** later. Right-click a folder, a drive or the background of an open folder and choose **Open in FootageFinder** to index that location. On Windows 11, look under **Show more options**. The option is off by default, stays enabled across upgrades and is removed on uninstall.
 
 ## Group similar colors
 

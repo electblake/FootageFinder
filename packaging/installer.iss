@@ -51,6 +51,10 @@ Name: "startmenuicon"; Description: "Create a &Start Menu shortcut"; GroupDescri
 Name: "explorer"; Description: "Install in File Explorer"; GroupDescription: "Context menus:"; Flags: unchecked checkedonce
 
 [Registry]
+; Also remove menus added later from Help, when Setup's checkbox was unchecked.
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\{#MyAppName}"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\{#MyAppName}"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Drive\shell\{#MyAppName}"; Flags: dontcreatekey uninsdeletekey
 ; End the argument with a dot so a drive root's trailing backslash cannot escape the closing quote.
 Root: HKCU; Subkey: "Software\Classes\Directory\shell\{#MyAppName}"; ValueType: string; ValueData: "Open in {#MyAppName}"; Flags: uninsdeletekey; Check: InstallExplorer
 Root: HKCU; Subkey: "Software\Classes\Directory\shell\{#MyAppName}"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\FootageFinder.ico"""; Check: InstallExplorer

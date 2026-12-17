@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import explorer
 from .activity import Activity
 from .catalog import DATA
 from .grid import CastingGrid, MediaGrid
@@ -123,6 +124,8 @@ class Window(QMainWindow):
         self.addDockWidget(Qt.BottomDockWidgetArea, self.activity)
         self.resizeDocks([self.activity], [190], Qt.Vertical)
         view.addAction(self.activity.toggleViewAction())
+        help_menu = self.menuBar().addMenu("&Help")
+        help_menu.addAction("Install in File Explorer", self.install_explorer)
         self.stop = Event()
         self.face = self.reference = None
         self.ready = False
@@ -911,6 +914,23 @@ class Window(QMainWindow):
             and self.active is self.stop
             and self.grid.selectionModel().hasSelection()
         )
+
+    def install_explorer(self):
+        title = "Install in File Explorer"
+        answer = QMessageBox.question(
+            self,
+            title,
+            "Add “Open in FootageFinder” to the right-click menus for folders, "
+            "folder backgrounds and drives for your Windows account?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer == QMessageBox.Yes:
+            explorer.install()
+            self.activity.log("Installed Open in FootageFinder in File Explorer")
+            QMessageBox.information(
+                self, title, "Installed. On Windows 11, look under Show more options."
+            )
 
     def show_pack_settings(self):
         dialog = PackSettingsDialog(self.settings, self)

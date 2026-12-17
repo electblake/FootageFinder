@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added a **Color distance** slider to group similar shades. The default is 12. Set it to 0 to see exact colors.
 - Added a dockable **Activity** panel with timestamped logs for scanning, indexing and **Pack to Folder**. Use **Copy output** or **Clear logs** to manage the session log.
 - Added an **Open Folder** button to **Source folders** and **Reveal in File Explorer** to the right-click menus for source folders and media files.
-- Added an optional **Install in File Explorer** checkbox to Windows Setup. Right-click a folder, folder background or drive and choose **Open in FootageFinder** to index that location.
+- Added **Install in File Explorer** to Windows Setup and the **Help** menu. Right-click a folder, folder background or drive and choose **Open in FootageFinder** to index that location.
 
 ### Changed
 
