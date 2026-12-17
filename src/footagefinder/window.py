@@ -1,4 +1,5 @@
 from pathlib import Path
+from subprocess import Popen
 from threading import Event
 
 import qt_themes
@@ -174,6 +175,8 @@ class Window(QMainWindow):
         self.roots.setMaximumHeight(130)
         self.roots.setMinimumHeight(85)
         self.roots.setTextElideMode(Qt.ElideLeft)
+        self.roots.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.roots.customContextMenuRequested.connect(self.folder_menu)
         saved_folders = self.preference("folders", [])
         self.roots.addItems(roots or saved_folders)
         same_session = (
@@ -188,6 +191,12 @@ class Window(QMainWindow):
             button("Add folder...", self.add_folder),
             button("Remove", self.remove_folder),
         )
+        self.open_folder_button = button("Open Folder", self.open_folder)
+        self.open_folder_button.setEnabled(False)
+        self.roots.itemSelectionChanged.connect(
+            lambda: self.open_folder_button.setEnabled(bool(self.roots.selectedItems()))
+        )
+        left.addWidget(self.open_folder_button)
         self.frame_count = QSpinBox()
         self.frame_count.setRange(1, 2_147_483_647)
         self.frame_count.setValue(self.preference("framesPerVideo", 1))
@@ -585,6 +594,20 @@ class Window(QMainWindow):
     def remove_folder(self):
         self.roots.takeItem(self.roots.currentRow())
 
+    def open_folder(self):
+        folder = Path(self.roots.selectedItems()[0].text()).absolute()
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def folder_menu(self, position):
+        item = self.roots.itemAt(position)
+        if item is None:
+            return
+        self.roots.setCurrentItem(item, QItemSelectionModel.ClearAndSelect)
+        menu = QMenu(self.roots)
+        menu.addAction("Reveal in File Explorer", self.open_folder)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.roots.viewport().mapToGlobal(position))
+
     def scan(self):
         if self.scanning:
             self.activity.log("Restarting scan")
@@ -952,6 +975,10 @@ class Window(QMainWindow):
         menu = QMenu(self.grid)
         menu.addAction(title, lambda: self.delete_files(paths))
         menu.addAction(self.pack_action)
+        path = str(Path(index.data(Qt.UserRole)["path"]).absolute())
+        menu.addAction(
+            "Reveal in File Explorer", lambda: Popen(["explorer.exe", "/select,", path])
+        )
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.grid.viewport().mapToGlobal(position))
 

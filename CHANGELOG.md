@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added a **Select** checkbox for toggling files with a click, plus **Select all**, **Select none** and **Invert selection** beside the search field.
 - Added a **Color distance** slider to group similar shades. The default is 12. Set it to 0 to see exact colors.
 - Added a dockable **Activity** panel with timestamped logs for scanning, indexing and **Pack to Folder**. Use **Copy output** or **Clear logs** to manage the session log.
+- Added an **Open Folder** button to **Source folders** and **Reveal in File Explorer** to the right-click menus for source folders and media files.
 
 ### Changed
 

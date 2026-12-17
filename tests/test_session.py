@@ -90,6 +90,31 @@ class SessionTest(unittest.TestCase):
             )
             self.assertFalse((root / "library.sqlite3").exists())
 
+    def test_open_source_folder(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        w = Window([], data=root, config=root, no_profile=True)
+        self.addCleanup(w.close)
+        w.setAttribute(Qt.WA_DontShowOnScreen)
+        w.show()
+        self.assertFalse(w.open_folder_button.isEnabled())
+        w.roots.addItems([str(root), str(root / "other folder")])
+        w.roots.setCurrentRow(0)
+        with patch("footagefinder.window.QDesktopServices.openUrl") as open_url:
+            w.open_folder_button.click()
+            self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), root)
+            point = w.roots.visualItemRect(w.roots.item(1)).center()
+            w.roots.customContextMenuRequested.emit(point)
+            menu = self.app.activePopupWidget()
+            (action,) = menu.actions()
+            self.assertEqual(action.text(), "Reveal in File Explorer")
+            action.trigger()
+            menu.close()
+            self.assertEqual(
+                Path(open_url.call_args.args[0].toLocalFile()), root / "other folder"
+            )
+        w.roots.clearSelection()
+        self.assertFalse(w.open_folder_button.isEnabled())
+
     def test_light_icon(self):
         original = Path(__file__).resolve().parents[1] / "assets" / APP_ICON.name
         self.assertEqual(APP_ICON.read_bytes(), original.read_bytes())
@@ -368,6 +393,14 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(len(grid.selectedIndexes()), 2)
         menu = menu_at(0)
         self.assertEqual(menu.actions()[0].text(), "Delete Files (2)")
+        reveal = menu.actions()[-1]
+        self.assertEqual(reveal.text(), "Reveal in File Explorer")
+        with patch("footagefinder.window.Popen") as launch:
+            reveal.trigger()
+            launch.assert_called_once_with(
+                ["explorer.exe", "/select,", str(source / "one.png")]
+            )
+        self.assertEqual(len(grid.selectedIndexes()), 2)
 
         def trash(paths):
             for path in paths:
