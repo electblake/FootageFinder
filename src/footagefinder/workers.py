@@ -17,7 +17,8 @@ class Indexer(QObject):
     progress = Signal(object, int, int, int)
     batch = Signal(object, object)
     finished = Signal(object)
-    indexing = Signal(object, str)
+    scan_detail = Signal(object, str)
+    deleted = Signal(object, int, int)
     pack_progress = Signal(bool, str)
     packed = Signal(object, bool)
 
@@ -53,6 +54,7 @@ class Indexer(QObject):
         self.paths = []
         if not processors and not stop.is_set():
             self.paths = self.known_paths()
+            self.scan_detail.emit(stop, f"catalog known_paths={len(self.paths)}")
             if self.paths:
                 self.snapshot()
         # Keep catalog edits queued until this scan has its own scope. Stop
@@ -62,6 +64,7 @@ class Indexer(QObject):
                 break
         if not stop.is_set():
             discovered = discovery.result()
+            self.scan_detail.emit(stop, f"discovery files={len(discovered)} planning_cache=True")
             cached, pending = self.catalog.plan(discovered, stop, self.frame_count)
         if stop.is_set():
             self.total = len(self.paths)
@@ -77,6 +80,8 @@ class Indexer(QObject):
                 self.catalog.db.executemany(
                     "DELETE FROM files WHERE path=?", ((str(path),) for path in missing)
                 )
+            for path in missing:
+                self.scan_detail.emit(stop, f"catalog removed reason=missing path={path}")
         reuse_snapshot = bool(self.paths) and set(self.paths) == set(cached)
         self.paths = cached
         self.total = len(cached) + len(pending)
@@ -109,8 +114,15 @@ class Indexer(QObject):
         faces = FaceQueue(self.catalog, self.face_threads)
         while self.pending and not stop.is_set():
             path = self.pending[0]
-            self.indexing.emit(stop, str(path))
+            position = f"file={len(self.paths) + 1}/{self.total}"
+            self.scan_detail.emit(stop, f"index start {position} path={path}")
+            started = monotonic()
             changed = self.catalog.index(path, self.frame_count, stop, faces)
+            result = "updated" if changed else "interrupted" if stop.is_set() else "reused"
+            self.scan_detail.emit(
+                stop, f"index {position} result={result} "
+                f"index_ms={(monotonic() - started) * 1000:.2f} path={path}"
+            )
             if stop.is_set() and not changed:
                 break
             self.pending.popleft()
@@ -175,8 +187,8 @@ class Indexer(QObject):
         self.packed.emit(moved, complete)
         self.snapshot()
 
-    @Slot(object, object)
-    def delete_files(self, paths, preview_pool):
+    @Slot(object, object, object)
+    def delete_files(self, paths, preview_pool, trace):
         # Windows requires the preview decoder to release its file handle first.
         preview_pool.waitForDone()
         send2trash(paths)
@@ -190,6 +202,7 @@ class Indexer(QObject):
         self.pending = deque(pending)
         self.total = len(self.paths) + len(pending)
         self.updated.intersection_update(self.paths)
+        self.deleted.emit(trace, len(paths), self.total)
         self.snapshot()
         self.progress.emit(self.stop, len(self.paths), self.total, len(self.updated))
 

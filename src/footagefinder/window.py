@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import explorer
-from .activity import Activity
+from .activity import Activity, Trace
 from .catalog import DATA, in_sources
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
@@ -80,7 +80,7 @@ def row(layout, *widgets):
 
 class Window(QMainWindow):
     packRequested = Signal(object, str, bool, object, object)
-    deleteRequested = Signal(object, object)
+    deleteRequested = Signal(object, object, object)
     regroupRequested = Signal(int)
     nameRequested = Signal(object, str)
     scanRequested = Signal(object, object, int, int, str, float, int, object)
@@ -159,7 +159,8 @@ class Window(QMainWindow):
         self.worker.cluster.connect(self.grouper.group)
         self.grouper.grouped.connect(self.worker.grouped)
         self.indexer.progress.connect(self.progress)
-        self.indexer.indexing.connect(self.indexing)
+        self.indexer.scan_detail.connect(self.scan_detail)
+        self.indexer.deleted.connect(self.deleted)
         self.indexer.batch.connect(self.worker.receive)
         self.indexer.finished.connect(self.worker.finish)
         self.indexer.finished.connect(self.finished)
@@ -188,8 +189,6 @@ class Window(QMainWindow):
         center = QWidget()
         self.split.addWidget(center)
         middle = QVBoxLayout(center)
-        self.count = QLabel("0")
-        self.count.setToolTip("Matching files")
         self.kind = combo(["All media", "Image", "Video"])
         self.orientation = combo(["All", "Portrait", "Landscape"])
         self.orientation.setAccessibleName("Orientation")
@@ -211,7 +210,6 @@ class Window(QMainWindow):
         self.select_mode.setChecked(self.preference("interaction/select_mode", False))
         filters = row(
             middle,
-            self.count,
             self.kind,
             QLabel("Orientation"),
             self.orientation,
@@ -238,13 +236,15 @@ class Window(QMainWindow):
         self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self.media_menu)
         middle.addWidget(self.grid, 1)
+        self.count = QLabel("0")
+        self.count.setToolTip("Matching files")
         self.details = QLabel()
         self.details.setWordWrap(True)
         self.details.setTextFormat(Qt.PlainText)
         self.details.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.colors = QComboBox()
         self.colors.setAccessibleName("Dominant colors")
-        row(middle, self.details, self.colors).setStretch(0, 1)
+        row(middle, self.count, self.details, self.colors).setStretch(1, 1)
         self.tabs = QTabWidget()
         self.split.addWidget(self.tabs)
         right = QWidget()
@@ -622,13 +622,16 @@ class Window(QMainWindow):
             control.setEnabled(not active)
 
     def scan(self, task, action, processors):
+        if self.scanning:
+            self.scan_trace(f"superseded by={task!r}")
+        self.scan_trace = Trace(self.activity, task)
         self.task = task
         self.action = action
         self.stop.set()
         self.stop = Event()
         self.set_processing(True)
         self.activity.cancel.setText(f"Stop {task.lower()}")
-        self.activity.report("Discovering media…")
+        self.activity.status.setText(f"{task} (discovering files)")
         self.activity.bar.setRange(0, 0)
         self.scan_counts = None
         self.pack_action.setEnabled(False)
@@ -636,8 +639,14 @@ class Window(QMainWindow):
             Path(item.text(0)).resolve(): item.checkState(1) == Qt.Checked
             for item in self.sources.source_items()
         }
-        for root in self.scan_roots:
-            self.activity.log(f"Source folder: {root}")
+        self.scan_trace(
+            f"start sources={len(self.scan_roots)} frames={self.sources.frame_count.value()} "
+            f"processors={sorted(processors)} model={self.labels.detector.currentData()!r} "
+            f"face_confidence={self.applied_confidence} face_threads={self.face_threads.value()} "
+            f"distance={self.distance.value()} in_memory={self.indexer.in_memory}"
+        )
+        for root, recursive in self.scan_roots.items():
+            self.scan_trace(f"source recursive={recursive} path={root}")
         self.scanRequested.emit(
             self.scan_roots,
             self.stop,
@@ -651,20 +660,20 @@ class Window(QMainWindow):
 
     def stop_scan(self):
         self.stop.set()
-        self.activity.report(f"Stopping {self.task.lower()}…")
+        self.scan_trace(f"stop requested phase={'discovery' if self.scan_counts is None else 'indexing'}")
+        self.activity.status.setText(f"Stopping {self.task.lower()}")
 
-    def indexing(self, stop, path):
+    def scan_detail(self, stop, message):
         if stop is self.stop:
-            self.activity.log(str(path))
+            self.scan_trace(message)
 
     def progress(self, stop, i, total, new):
-        if stop is not self.stop:
-            return
-        if not self.scanning:
-            self.activity.report(f"{total} files")
+        if stop is not self.stop or not self.scanning:
             return
         if self.scan_counts is None:
-            self.activity.log(f"Found {total} files ({i} cached, {total - i} pending)")
+            self.scan_trace(f"plan total={total} cached={i} pending={total - i}")
+        elif self.scan_counts != (i, total, new):
+            self.scan_trace(f"progress processed={i}/{total} updated={new} pending={total - i}")
         self.scan_counts = i, total, new
         self.activity.progress(i, total)
         if not stop.is_set():
@@ -680,15 +689,18 @@ class Window(QMainWindow):
         self.activity.cancel.setText("Stop")
         if self.scan_counts is None:
             self.activity.progress(0, 0)
-            self.activity.report(
-                f"{self.task} stopped during discovery"
-            )
+            self.scan_trace(f"stopped phase=discovery sources={len(self.scan_roots)}")
+            self.activity.status.setText(f"{self.task} stopped during discovery")
             return
         done, total, updated = self.scan_counts
         state = f"{self.task} stopped" if stop.is_set() else f"{self.task} complete"
         if not total:
             self.activity.progress(1, 1)
-        self.activity.report(
+        self.scan_trace(
+            f"result={'stopped' if stop.is_set() else 'complete'} processed={done}/{total} "
+            f"updated={updated} reused={done - updated} unprocessed={total - done}"
+        )
+        self.activity.status.setText(
             f"{state} ({updated} updated, {done - updated} reused)"
         )
 
@@ -955,8 +967,12 @@ class Window(QMainWindow):
             QMessageBox.No,
         )
         if answer == QMessageBox.Yes:
-            explorer.install()
-            self.activity.log("Installed Open in FootageFinder in File Explorer")
+            trace = Trace(self.activity, "File Explorer install")
+            trace("start menu='Open in FootageFinder' hive=HKEY_CURRENT_USER")
+            commands = explorer.install()
+            for key, command in commands.items():
+                trace(f"registered key={key} command={command}")
+            trace(f"registered_commands={len(commands)} shell_notified=True")
             QMessageBox.information(
                 self, title, "Installed. On Windows 11, look under Show more options."
             )
@@ -972,6 +988,7 @@ class Window(QMainWindow):
         dialog.setAttribute(Qt.WA_DeleteOnClose)
 
         def start():
+            self.pack_trace = Trace(self.activity, "Pack to Folder")
             self.packing = True
             self.moved = None
             self.split.setEnabled(False)
@@ -983,9 +1000,13 @@ class Window(QMainWindow):
             self.pack_verb = "Copied" if dialog.copy_mode.isChecked() else "Moved"
             self.activity.progress(0, self.pack_total)
             action = "Copying" if dialog.copy_mode.isChecked() else "Moving"
-            self.activity.report(f"{action} {self.pack_total} files")
-            for parent in dialog.groups:
-                self.activity.log(f"Destination: {parent / dialog.folder_name.text()}")
+            self.activity.status.setText(f"{action} {self.pack_total} files")
+            self.pack_trace(
+                f"start find_id={dialog.trace.id} action={action} files={self.pack_total} "
+                f"destinations={len(dialog.groups)}"
+            )
+            for parent, files in dialog.groups.items():
+                self.pack_trace(f"destination files={len(files)} path={parent / dialog.folder_name.text()}")
             self.preview.display(None)
             self.packRequested.emit(
                 dialog.groups,
@@ -1004,12 +1025,17 @@ class Window(QMainWindow):
             self.pack_skipped += 1
         self.activity.progress(self.pack_done, self.pack_total)
         self.activity.status.setText(f"Packing {self.pack_done} / {self.pack_total} files")
-        self.activity.log(message)
+        self.pack_trace(f"file={self.pack_done}/{self.pack_total} {message}")
 
     def pack_finished(self, moved, complete):
         self.moved = moved
         state = "" if complete else "Cancelled. "
-        self.activity.report(
+        self.pack_trace(
+            f"result={'complete' if complete else 'cancelled'} action={self.pack_verb} "
+            f"transferred={self.pack_done - self.pack_skipped}/{self.pack_total} "
+            f"skipped={self.pack_skipped} unprocessed={self.pack_total - self.pack_done}"
+        )
+        self.activity.status.setText(
             f"{state}{self.pack_verb} {self.pack_done - self.pack_skipped}"
             f" of {self.pack_total} files ({self.pack_skipped} skipped)"
         )
@@ -1045,7 +1071,14 @@ class Window(QMainWindow):
         if answer == QMessageBox.Yes:
             if self.grid.current() and self.grid.current()["path"] in paths:
                 self.preview.display(None)
-            self.deleteRequested.emit(paths, self.preview.image.pool)
+            trace = Trace(self.activity, "Recycle Bin")
+            trace(f"start files={len(paths)} paths={paths!r}")
+            self.deleteRequested.emit(paths, self.preview.image.pool, trace)
+
+    def deleted(self, trace, count, total):
+        trace(f"recycled={count} remaining={total}")
+        if not self.scanning:
+            self.activity.status.setText(f"{count} moved to Recycle Bin ({total} remaining)")
 
     def isolate_color(self, key):
         panel = self.color_filters

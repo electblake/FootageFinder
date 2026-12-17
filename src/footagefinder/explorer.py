@@ -11,6 +11,7 @@ def install():
     from ctypes import windll
 
     launcher = Path(sys.executable).with_name("pythonw.exe")
+    commands = {}
     for context, target in (
         ("Directory", "%1"),
         (r"Directory\Background", "%V"),
@@ -24,4 +25,6 @@ def install():
                 # Keep a drive root's trailing backslash away from the closing quote.
                 value = rf'"{launcher}" -I -m footagefinder "{target}\."'
                 winreg.SetValueEx(command, "", 0, winreg.REG_SZ, value)
+                commands[path] = value
     windll.shell32.SHChangeNotify(0x08000000, 0, None, None)  # SHCNE_ASSOCCHANGED
+    return commands

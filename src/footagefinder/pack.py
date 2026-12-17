@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from threading import Event
+from time import perf_counter
 
 from PySide6.QtCore import (
     QEvent,
@@ -30,6 +31,8 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QVBoxLayout,
 )
+
+from .activity import Trace
 
 
 def pack_groups(paths, roots, mode):
@@ -63,7 +66,7 @@ def pack_files(groups, name, copy_mode, ask, record, report):
         for source in files:
             target = destination / source.name
             if source == target:
-                report(False, f"Already in destination: {source}")
+                report(False, f"skip reason=already_in_destination path={source}")
                 continue
             replace = target.exists()
             if replace:
@@ -71,7 +74,7 @@ def pack_files(groups, name, copy_mode, ask, record, report):
                 if answer == "cancel":
                     return False
                 if answer == "skip":
-                    report(False, f"Skipped {source}")
+                    report(False, f"skip reason=conflict source={source} target={target}")
                     continue
             if copy_mode:
                 with (
@@ -86,20 +89,32 @@ def pack_files(groups, name, copy_mode, ask, record, report):
                 source.rename(target)
             record(source, target)
             action = "Copied" if copy_mode else "Moved"
-            report(True, f"{action} {source} → {target}")
+            report(True, f"{action} replace={replace} source={source} target={target}")
     return True
 
 
 def pack_subfolders(parents, limit):
     names = {}
+    scans = []
     for parent in parents:
+        started = perf_counter()
+        entries_seen = directories = 0
+        before = len(names)
         with os.scandir(parent) as entries:
             for entry in entries:
+                entries_seen += 1
                 if entry.is_dir():
+                    directories += 1
                     names.setdefault(entry.name.casefold(), entry.name)
                     if len(names) == limit:
-                        return list(names.values())
-    return list(names.values())
+                        break
+        scans.append(
+            f"scandir parent={parent} entries={entries_seen} directories={directories} "
+            f"new_names={len(names) - before} elapsed_ms={(perf_counter() - started) * 1000:.2f}"
+        )
+        if len(names) == limit:
+            break
+    return list(names.values()), scans
 
 
 class PackSettingsDialog(QDialog):
@@ -209,7 +224,7 @@ class PackToFolderDialog(QDialog):
         )
         self.poll = QTimer(self)
         self.poll.timeout.connect(self.load_subfolders)
-        self.finished.connect(self.poll.stop)
+        self.finished.connect(self.finish_find)
         self.names = QStringListModel(self.recent, self)
         self.completer = QCompleter(self.names, self)
         self.completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
@@ -217,13 +232,38 @@ class PackToFolderDialog(QDialog):
         self.completer.setWidget(self.folder_name)
         self.completer.popup().installEventFilter(self)
         self.completer.activated[str].connect(self.folder_name.setText)
-        self.started = False
+        self.activity = parent.activity
+        self.finished.connect(self.log_choice)
         self.change_destination()
         self.folder_name.textEdited.connect(self.suggest)
 
-    def change_destination(self):
+    def log_choice(self, result):
+        self.trace(
+            f"accepted={result == QDialog.DialogCode.Accepted} "
+            f"name={self.folder_name.text()!r} copy={self.copy_mode.isChecked()} "
+            f"parents={len(self.groups)} suggestions_started={self.started}"
+        )
+
+    def finish_find(self):
+        if self.poll.isActive():
+            self.trace("discard pending subfolder results")
         self.poll.stop()
+
+    def change_destination(self):
+        self.finish_find()
+        self.trace = Trace(self.activity, "Pack to Folder find")
+        started = perf_counter()
+        self.trace(
+            f"start mode={self.mode.currentText()!r} selected={len(self.paths)} "
+            f"roots={[str(root) for root in self.roots]} recent_limit={self.recent_limit} "
+            f"recent={self.recent!r} subfolder_limit={self.limit}"
+        )
         self.groups = pack_groups(self.paths, self.roots, self.mode.currentIndex())
+        self.trace(
+            f"grouped parents={len(self.groups)} elapsed_ms={(perf_counter() - started) * 1000:.2f}"
+        )
+        for parent, files in self.groups.items():
+            self.trace(f"group files={len(files)} parent={parent}")
         self.update_preview()
         self.names.setStringList(self.recent)
         self.started = False
@@ -240,8 +280,12 @@ class PackToFolderDialog(QDialog):
     def start_suggestions(self):
         self.started = True
         if self.limit:
+            self.scan_started = perf_counter()
+            self.trace(f"scan scheduled parents={len(self.groups)} limit={self.limit}")
             self.scan = self.executor.submit(pack_subfolders, self.groups, self.limit)
             self.poll.start(15)
+        else:
+            self.trace("scan disabled subfolder_limit=0")
 
     def eventFilter(self, watched, event):
         if (
@@ -259,10 +303,17 @@ class PackToFolderDialog(QDialog):
         if not self.scan.done():
             return
         self.poll.stop()
-        folders = self.scan.result()
+        folders, scans = self.scan.result()
+        for message in scans:
+            self.trace(message)
         known = {name.casefold() for name in self.recent}
-        self.names.setStringList(
-            self.recent + [name for name in folders if name.casefold() not in known]
+        added = [name for name in folders if name.casefold() not in known]
+        self.names.setStringList(self.recent + added)
+        self.trace(
+            f"scan parents_scanned={len(scans)}/{len(self.groups)} "
+            f"limit_reached={len(folders) == self.limit} unique={len(folders)} "
+            f"recent_duplicates={len(folders) - len(added)} added={added!r} "
+            f"elapsed_ms={(perf_counter() - self.scan_started) * 1000:.2f}"
         )
         if (
             self.isVisible()
@@ -276,8 +327,15 @@ class PackToFolderDialog(QDialog):
             self.start_suggestions()
         if text:
             self.completer.setCompletionPrefix(text)
+            model = self.completer.completionModel()
+            matches = [model.index(i, 0).data() for i in range(model.rowCount())]
+            self.trace(
+                f"query={text!r} scan_pending={self.poll.isActive()} "
+                f"candidates={self.names.rowCount()} matches={len(matches)} names={matches!r}"
+            )
             self.completer.complete()
         else:
+            self.trace("query='' popup=hidden")
             self.completer.popup().hide()
 
     def save_name(self):
@@ -340,10 +398,16 @@ class FolderMerge(QObject):
         return question.answer
 
     def show_question(self, question):
+        trace = self.parent().pack_trace
+        trace(
+            f"conflict folder={question.folder} source={question.source} "
+            f"target={question.destination}"
+        )
         if question.folder:
             settings = self.parent().settings
             if settings is not None and settings.contains(PACK_MERGE):
                 question.answer = settings.value(PACK_MERGE)
+                trace(f"decision={question.answer} origin=settings target={question.destination}")
                 question.answered.set()
                 return
             dialog = PackMergeDialog(self.parent())
@@ -378,6 +442,7 @@ class FolderMerge(QObject):
                     and dialog.checkBox().isChecked()
                 ):
                     settings.setValue(PACK_MERGE, question.answer)
+                trace(f"decision={question.answer} origin=prompt target={question.destination}")
                 question.answered.set()
         else:
             dialog.setWindowTitle("Replace or Skip File")
@@ -403,6 +468,7 @@ class FolderMerge(QObject):
                     if clicked is skip
                     else "cancel"
                 )
+                trace(f"decision={question.answer} target={question.destination}")
                 question.answered.set()
 
         dialog.finished.connect(answered)

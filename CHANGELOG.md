@@ -13,9 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Moved the matching file count to the left edge of the status row below the media grid.
 - Updated Windows Setup to remember each user's install folder, CPU or CUDA build, shortcuts, File Explorer integration and launch preference across upgrades and reinstalls. First-time installs keep the same defaults.
 - Moved **Source folders** into its own dock with **Refresh Media** at the bottom. Right-click the list to manage folders or use **File > Add folder**.
 - Moved **Stop** to **Activity** and kept **Detect Faces** and **Detect Labels** at the bottom of their respective **Casting** and **Labels** tabs.
+- Expanded **Activity** logs with operation IDs, millisecond timestamps, elapsed times and per-file results. **Copy output** includes scan settings, cache counts, **Pack to Folder** searches and conflict decisions, Recycle Bin actions and File Explorer registration details.
 
 ## [0.10.0] - 2026-12-17
 

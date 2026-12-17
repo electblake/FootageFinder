@@ -1,6 +1,8 @@
 """Dockable operation status and session log."""
 
 from datetime import datetime
+from itertools import count
+from time import monotonic
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -14,6 +16,20 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+
+class Trace:
+    ids = count(1)
+
+    def __init__(self, activity, task):
+        self.activity = activity
+        self.task = task
+        self.id = next(self.ids)
+        self.started = monotonic()
+
+    def __call__(self, message):
+        elapsed = (monotonic() - self.started) * 1000
+        self.activity.log(f"{self.task} id={self.id} {message} run_ms={elapsed:.2f}")
 
 
 class Activity(QDockWidget):
@@ -30,7 +46,7 @@ class Activity(QDockWidget):
 
         controls = QHBoxLayout()
         layout.addLayout(controls)
-        self.status = QLabel("Add folders to begin")
+        self.status = QLabel()
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
         controls.addWidget(self.status, 1)
@@ -54,11 +70,7 @@ class Activity(QDockWidget):
         QApplication.clipboard().setText(self.output.toPlainText())
 
     def log(self, message):
-        self.output.appendPlainText(f"{datetime.now():%H:%M:%S}  {message}")
-
-    def report(self, message):
-        self.status.setText(message)
-        self.log(message)
+        self.output.appendPlainText(f"{datetime.now().isoformat(timespec='milliseconds')}  {message}")
 
     def progress(self, done, total):
         self.bar.setRange(0, max(1, total))
