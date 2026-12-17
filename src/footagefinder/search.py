@@ -47,6 +47,16 @@ class Query:
     excluded_groups: frozenset[str] = frozenset()
     group_names: tuple = ()
     quality: QualityFilter = field(default_factory=QualityFilter)
+    folders: frozenset[Path] = frozenset()
+    recursive_folders: frozenset[Path] = frozenset()
+
+    def matches_path(self, path):
+        if not self.folders and not self.recursive_folders:
+            return True
+        file = Path(path)
+        return file.parent in self.folders or (
+            bool(self.recursive_folders) and not self.recursive_folders.isdisjoint(file.parents)
+        )
 
 
 def walk(matrix):
@@ -341,6 +351,7 @@ class Library(Batch):
             dict(i, caption="")
             for i in self.items
             if (q.kind == "All media" or q.kind == i["kind"])
+            and q.matches_path(i["path"])
             and q.quality.matches(i)
             and (not grouped or self.groups.by_media[str(i["media"])] in allowed)
             and (

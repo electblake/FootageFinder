@@ -177,6 +177,49 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(reopened.sources.roots.topLevelItem(0).checkState(1), Qt.Unchecked)
         self.assertEqual([i["title"] for i in reopened.grid.cards.items], ["red.png"])
 
+    def test_path_filters(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        roots = [self.config / name for name in ("First", "Second", "Third")]
+        for root in roots:
+            nested = root / "B-Roll" / "Extras"
+            nested.mkdir(parents=True)
+            for directory in (root, nested.parent, nested):
+                Image.new("RGB", (96, 96), "red").save(directory / f"{root.name}.png")
+        (roots[0] / "B-Roll-old").mkdir()
+        w = self.open_window(list(map(str, roots)))
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 9)
+        dock = w.path_filters
+        self.assertEqual(w.dockWidgetArea(dock), Qt.LeftDockWidgetArea)
+        self.assertGreater(dock.y(), w.sources.y())
+        self.assertEqual(dock.tree.topLevelItemCount(), 0)
+        dock.sources.click()
+        self.assertEqual(set(dock.groups), {"first", "second", "third"})
+        dock.subfolders.click()
+        self.wait_for(lambda: not dock.poll.isActive())
+        self.assertEqual(set(dock.groups), {"first", "second", "third", "b-roll", "b-roll-old"})
+        item = dock.tree.topLevelItem(0)
+        self.assertEqual(item.text(0), "B-Roll")
+        item.setCheckState(0, Qt.Checked)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 3)
+        self.assertEqual(
+            {Path(i["path"]).parent for i in w.grid.cards.items},
+            {root / "B-Roll" for root in roots},
+        )
+        item.setCheckState(1, Qt.Checked)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 6)
+        dock.tree.topLevelItem(2).setCheckState(0, Qt.Checked)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 7)
+        w.close()
+
+        reopened = self.open_window([])
+        self.addCleanup(reopened.close)
+        self.wait_for(lambda: reopened.grid.cards.rowCount() == 7)
+        reopened.path_filters.subfolders.click()
+        self.wait_for(lambda: reopened.grid.cards.rowCount() == 1)
+        reopened.path_filters.sources.click()
+        self.wait_for(lambda: reopened.grid.cards.rowCount() == 9)
+
     def test_drop_source_folders(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         first, second, third = (self.config / name for name in ("first", "second folder", "third"))
@@ -481,6 +524,17 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(w.activity.bar.value(), 3)
         self.wait_for(lambda: not w.preview.image.source.isNull())
         self.assertTrue(all(Path(i["path"]).is_file() for i in w.grid.cards.items))
+        self.assertEqual(w.path_filters.tree.topLevelItemCount(), 2)
+        w.close()
+        reopened = self.open_window([])
+        self.addCleanup(reopened.close)
+        self.assertEqual(
+            reopened.path_filters.history,
+            {base / name for base in (root, interviews) for name in ("B-Roll", "Copies")},
+        )
+        reopened.path_filters.tree.topLevelItem(1).setCheckState(0, Qt.Checked)
+        self.wait_for(lambda: reopened.grid.cards.rowCount() == 3)
+        self.assertEqual({Path(i["path"]).parent.name for i in reopened.grid.cards.items}, {"Copies"})
 
     def test_original_preview_video_and_grid_actions(self):
         folder = self.enterContext(TemporaryDirectory())

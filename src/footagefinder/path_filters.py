@@ -1,0 +1,141 @@
+import os
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDockWidget,
+    QHeaderView,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+
+def folder_name(path):
+    return path.anchor if path == path.parent else path.name
+
+
+def child_directories(roots):
+    children = set()
+    for root in roots:
+        with os.scandir(root) as entries:
+            children.update(
+                Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False)
+            )
+    return children
+
+
+class PathFilters(QDockWidget):
+    changed = Signal()
+
+    def __init__(self, parent):
+        super().__init__("Path filters", parent)
+        self.setObjectName("PathFilters")
+        self.history = set(map(Path, parent.preference("paths/history", [])))
+        self.recursive = set(parent.preference("paths/recursive", []))
+        self.selected = set()
+        self.roots = set()
+        self.children_paths = set()
+        self.poll = QTimer(self, interval=25)
+        self.poll.timeout.connect(self.finish_scan)
+
+        body = QWidget()
+        self.setWidget(body)
+        layout = QVBoxLayout(body)
+        self.tree = QTreeWidget()
+        self.tree.setRootIsDecorated(False)
+        self.tree.setHeaderLabels(["Folder", "Recursive"])
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.tree.itemChanged.connect(self.toggle)
+        layout.addWidget(self.tree)
+        self.sources = QCheckBox("Include source folders")
+        self.sources.setChecked(parent.preference("paths/sources", False))
+        self.sources.toggled.connect(self.refresh)
+        layout.addWidget(self.sources)
+        self.subfolders = QCheckBox("Include subfolder dirs")
+        self.subfolders.setChecked(parent.preference("paths/subfolders", False))
+        self.subfolders.toggled.connect(self.scan_children)
+        self.subfolders.toggled.connect(self.changed)
+        layout.addWidget(self.subfolders)
+        self.populate()
+
+    def save(self, settings):
+        settings.setValue("paths/sources", self.sources.isChecked())
+        settings.setValue("paths/subfolders", self.subfolders.isChecked())
+        settings.setValue("paths/recursive", sorted(self.recursive))
+
+    def record(self, destinations, settings):
+        self.history.update(destinations)
+        if settings is not None:
+            settings.setValue("paths/history", sorted(map(str, self.history)))
+        self.populate()
+
+    def set_roots(self, roots):
+        self.roots = set(roots)
+        self.children_paths = {p for p in self.children_paths if p.parent in self.roots}
+        self.scan_children()
+
+    def scan_children(self):
+        self.poll.stop()
+        if self.subfolders.isChecked() and self.roots:
+            pool = ThreadPoolExecutor(max_workers=1)
+            self.scan = pool.submit(child_directories, self.roots)
+            pool.shutdown(wait=False)
+            self.poll.start()
+        else:
+            self.children_paths.clear()
+        self.populate()
+
+    def finish_scan(self):
+        if self.scan.done():
+            self.poll.stop()
+            self.children_paths = self.scan.result()
+            self.refresh()
+
+    def refresh(self):
+        self.populate()
+        self.changed.emit()
+
+    def populate(self):
+        paths = self.history | self.children_paths
+        if self.sources.isChecked():
+            paths.update(self.roots)
+        self.groups = defaultdict(list)
+        for path in sorted(paths):
+            self.groups[folder_name(path).casefold()].append(path)
+        if not self.poll.isActive():
+            self.selected.intersection_update(self.groups)
+        with QSignalBlocker(self.tree):
+            self.tree.clear()
+            for key, folders in sorted(self.groups.items()):
+                item = QTreeWidgetItem([folder_name(folders[0]), ""])
+                item.setToolTip(0, "\n".join(map(str, folders)))
+                item.setCheckState(0, Qt.Checked if key in self.selected else Qt.Unchecked)
+                item.setCheckState(1, Qt.Checked if key in self.recursive else Qt.Unchecked)
+                self.tree.addTopLevelItem(item)
+
+    def pending_selection(self):
+        return self.poll.isActive() and bool(self.selected)
+
+    def toggle(self, item, column):
+        names = self.selected if column == 0 else self.recursive
+        key = item.text(0).casefold()
+        if item.checkState(column) == Qt.Checked:
+            names.add(key)
+        else:
+            names.discard(key)
+        self.changed.emit()
+
+    def filters(self):
+        direct, recursive = set(), set()
+        for key in self.selected & self.groups.keys():
+            paths = recursive if key in self.recursive else direct
+            paths.update(self.groups[key])
+        return frozenset(direct), frozenset(recursive)

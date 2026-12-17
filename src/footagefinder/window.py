@@ -47,6 +47,7 @@ from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
 from .models import DEFAULT_FACE_CONFIDENCE, OBJECT_MODEL
 from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog
+from .path_filters import PathFilters
 from .preview import PreviewDetails
 from .quality_panel import Quality
 from .search import DEFAULT_DISTANCE, SORTS, WEIGHTS, Query
@@ -176,6 +177,9 @@ class Window(QMainWindow):
         self.addDockWidget(Qt.LeftDockWidgetArea, self.sources)
         self.resizeDocks([self.sources], [252], Qt.Horizontal)
         view.addAction(self.sources.toggleViewAction())
+        self.path_filters = PathFilters(self)
+        self.splitDockWidget(self.sources, self.path_filters, Qt.Vertical)
+        view.addAction(self.path_filters.toggleViewAction())
         self.add_source = file_menu.addAction("Add folder...", self.sources.add_folder)
         self.sources.changed.connect(self.sources_changed)
         self.sources.refresh_media.clicked.connect(self.load_media)
@@ -370,6 +374,7 @@ class Window(QMainWindow):
         self.groups.mode.setCurrentIndex(self.preference("groups/mode", 0))
         if same_session:
             self.restore_filters()
+        self.path_filters.changed.connect(self.refresh)
         self.timer = QTimer(self, interval=200, singleShot=True)
         self.timer.timeout.connect(self.refresh)
         self.tabs.currentChanged.connect(self.tab_changed)
@@ -478,6 +483,7 @@ class Window(QMainWindow):
             self.sources.roots.topLevelItem(s.value("session/folderRow", type=int))
         )
         self.search.setText(s.value("session/search", type=str))
+        self.path_filters.selected = set(self.preference("session/pathFilters", []))
         self.kind.setCurrentText(s.value("session/kind", type=str))
         self.orientation.setCurrentText(s.value("session/orientation", "All", type=str))
         self.invert_all.setChecked(s.value("session/invertFilters", False, type=bool))
@@ -535,6 +541,7 @@ class Window(QMainWindow):
             s.setValue("session/allIdentities", self.all_identities)
         s.setValue("session/folderRow", self.sources.roots.indexOfTopLevelItem(self.sources.roots.currentItem()))
         s.setValue("session/search", self.search.text())
+        s.setValue("session/pathFilters", sorted(self.path_filters.selected))
         s.setValue("session/kind", self.kind.currentText())
         s.setValue("session/orientation", self.orientation.currentText())
         s.setValue("session/invertFilters", self.invert_all.isChecked())
@@ -639,6 +646,7 @@ class Window(QMainWindow):
             Path(item.text(0)).resolve(): item.checkState(1) == Qt.Checked
             for item in self.sources.source_items()
         }
+        self.path_filters.set_roots(self.scan_roots)
         self.scan_trace(
             f"start sources={len(self.scan_roots)} frames={self.sources.frame_count.value()} "
             f"processors={sorted(processors)} model={self.labels.detector.currentData()!r} "
@@ -743,8 +751,9 @@ class Window(QMainWindow):
             )
 
     def refresh(self):
-        if self.ready:
+        if self.ready and not (self.restoring and self.path_filters.pending_selection()):
             self.update_filter_tabs()
+            folders, recursive_folders = self.path_filters.filters()
             query = Query(
                 self.search.text(),
                 self.kind.currentText(),
@@ -770,6 +779,8 @@ class Window(QMainWindow):
                 isolated=self.isolated,
                 reverse_match=self.reverse_match,
                 orientation=self.orientation.currentText(),
+                folders=folders,
+                recursive_folders=recursive_folders,
             )
             self.queryRequested.emit(self.active, query)
             return query
@@ -786,6 +797,7 @@ class Window(QMainWindow):
             self.packing = False
             self.split.setEnabled(True)
             self.sources.setEnabled(True)
+            self.path_filters.setEnabled(True)
             self.add_source.setEnabled(True)
             self.menuBar().setEnabled(True)
         if group_index is not None:
@@ -993,6 +1005,7 @@ class Window(QMainWindow):
             self.moved = None
             self.split.setEnabled(False)
             self.sources.setEnabled(False)
+            self.path_filters.setEnabled(False)
             self.add_source.setEnabled(False)
             self.menuBar().setEnabled(False)
             self.pack_total = len(paths)
@@ -1027,8 +1040,9 @@ class Window(QMainWindow):
         self.activity.status.setText(f"Packing {self.pack_done} / {self.pack_total} files")
         self.pack_trace(f"file={self.pack_done}/{self.pack_total} {message}")
 
-    def pack_finished(self, moved, complete):
+    def pack_finished(self, moved, complete, destinations):
         self.moved = moved
+        self.path_filters.record(destinations, self.settings)
         state = "" if complete else "Cancelled. "
         self.pack_trace(
             f"result={'complete' if complete else 'cancelled'} action={self.pack_verb} "
@@ -1262,6 +1276,7 @@ class Window(QMainWindow):
         self.settings.setValue("preview/split", self.preview.split.saveState())
         self.settings.setValue("media/split", self.split.saveState())
         self.settings.setValue("folders", self.sources.folders())
+        self.path_filters.save(self.settings)
         self.settings.setValue(
             "nonRecursiveFolders",
             [item.text(0) for item in self.sources.source_items() if item.checkState(1) == Qt.Unchecked],
