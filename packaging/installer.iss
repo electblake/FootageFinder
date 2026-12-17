@@ -33,6 +33,7 @@ WizardStyle=modern
 CloseApplications=yes
 SetupLogging=yes
 ArchiveExtraction=full
+ChangesAssociations=yes
 
 [Files]
 Source: "{#AppIcon}"; DestDir: "{app}"; DestName: "FootageFinder.ico"; Flags: ignoreversion
@@ -47,6 +48,19 @@ Source: "{#MyStageDir}\{#MyWheelName}"; DestDir: "{app}"; Flags: ignoreversion; 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Shortcuts:"
 Name: "startmenuicon"; Description: "Create a &Start Menu shortcut"; GroupDescription: "Shortcuts:"
+Name: "explorer"; Description: "Install in File Explorer"; GroupDescription: "Context menus:"; Flags: unchecked checkedonce
+
+[Registry]
+; End the argument with a dot so a drive root's trailing backslash cannot escape the closing quote.
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\{#MyAppName}"; ValueType: string; ValueData: "Open in {#MyAppName}"; Flags: uninsdeletekey; Check: InstallExplorer
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\{#MyAppName}"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\FootageFinder.ico"""; Check: InstallExplorer
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\{#MyAppName}\command"; ValueType: string; ValueData: """{#Launcher}"" -I -m footagefinder ""%1\."""; Check: InstallExplorer
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\{#MyAppName}"; ValueType: string; ValueData: "Open in {#MyAppName}"; Flags: uninsdeletekey; Check: InstallExplorer
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\{#MyAppName}"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\FootageFinder.ico"""; Check: InstallExplorer
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\{#MyAppName}\command"; ValueType: string; ValueData: """{#Launcher}"" -I -m footagefinder ""%V\."""; Check: InstallExplorer
+Root: HKCU; Subkey: "Software\Classes\Drive\shell\{#MyAppName}"; ValueType: string; ValueData: "Open in {#MyAppName}"; Flags: uninsdeletekey; Check: InstallExplorer
+Root: HKCU; Subkey: "Software\Classes\Drive\shell\{#MyAppName}"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\FootageFinder.ico"""; Check: InstallExplorer
+Root: HKCU; Subkey: "Software\Classes\Drive\shell\{#MyAppName}\command"; ValueType: string; ValueData: """{#Launcher}"" -I -m footagefinder ""%1\."""; Check: InstallExplorer
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{#Launcher}"; Parameters: "-I -m footagefinder"; WorkingDir: "{app}"; IconFilename: "{app}\FootageFinder.ico"; AppUserModelID: "electblake.{#MyAppName}"; Tasks: startmenuicon; Check: Installed
@@ -225,6 +239,12 @@ end;
 function Installed: Boolean;
 begin
   Result := BootstrapExitCode = 0;
+end;
+
+function InstallExplorer: Boolean;
+begin
+  Result := Installed and (WizardIsTaskSelected('explorer') or
+    RegKeyExists(HKCU, 'Software\Classes\Directory\shell\{#MyAppName}\command'));
 end;
 
 function GetCustomSetupExitCode: Integer;

@@ -33,6 +33,6 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("FootageFinder")
     app.setWindowIcon(QIcon(str(APP_ICON)))
-    window = Window(args.folders, no_profile=args.no_profile)
+    window = Window([str(Path(folder)) for folder in args.folders], no_profile=args.no_profile)
     window.show()
     sys.exit(app.exec())

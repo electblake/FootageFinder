@@ -16,6 +16,10 @@ Find photos and videos in your local library by face, object, color or visual si
   <a href="assets/screenshots/colors.png"><img src="assets/screenshots/colors.png" alt="Colors filters" width="12.6%"></a>
 </p>
 
+## Open folders from File Explorer
+
+Select **Install in File Explorer** during Windows setup. Right-click a folder, a drive or the background of an open folder and choose **Open in FootageFinder** to index that location. On Windows 11, look under **Show more options**. The option is off by default, stays enabled across upgrades and is removed on uninstall.
+
 ## Group similar colors
 
 Use **Color distance** in the Colors tab to merge nearby shades. Start at **12**, increase it for fewer swatches, or set it to **0** for exact colors. FootageFinder remembers the setting. Each swatch represents a common shade and counts each matching file once. Hex search finds any shade in the group.
