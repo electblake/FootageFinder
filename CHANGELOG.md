@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Updated Windows Setup to remember each user's install folder, CPU or CUDA build, shortcuts, File Explorer integration and launch preference across upgrades and reinstalls. First-time installs keep the same defaults.
+
 ## [0.10.0] - 2026-12-17
 
 ### Added

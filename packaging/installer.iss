@@ -8,6 +8,7 @@
 #define MyStageDir "..\build\installer"
 #define AppIcon "..\assets\FootageFinder-icon-light.ico"
 #define Launcher "{localappdata}\" + MyAppName + "\venv\Scripts\pythonw.exe"
+#define SetupKey "Software\electblake\" + MyAppName + "\Setup"
 
 [Setup]
 AppId={#MyAppName}.Desktop
@@ -16,10 +17,10 @@ AppVersion={#MyAppVersion}
 VersionInfoVersion={#MyAppVersion}.0
 AppPublisher=electblake
 AppPublisherURL=https://github.com/electblake/FootageFinder
-DefaultDirName={localappdata}\Programs\{#MyAppName}
+DefaultDirName={reg:HKCU\{#SetupKey},Directory|{localappdata}\Programs\{#MyAppName}}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
-UsePreviousTasks=no
+UsePreviousTasks=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
@@ -46,9 +47,13 @@ Source: "*.lock"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyStageDir}\{#MyWheelName}"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: InstallPackages
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Shortcuts:"
-Name: "startmenuicon"; Description: "Create a &Start Menu shortcut"; GroupDescription: "Shortcuts:"
-Name: "explorer"; Description: "Install in File Explorer"; GroupDescription: "Context menus:"; Flags: unchecked checkedonce
+; Set the initial check state before Inno applies command-line task selections.
+Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Shortcuts:"; Check: Preference('desktopicon', True)
+Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked; Check: not Preference('desktopicon', True)
+Name: "startmenuicon"; Description: "Create a &Start Menu shortcut"; GroupDescription: "Shortcuts:"; Check: Preference('startmenuicon', True)
+Name: "startmenuicon"; Description: "Create a &Start Menu shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked; Check: not Preference('startmenuicon', True)
+Name: "explorer"; Description: "Install in File Explorer"; GroupDescription: "Context menus:"; Check: Preference('explorer', False)
+Name: "explorer"; Description: "Install in File Explorer"; GroupDescription: "Context menus:"; Flags: unchecked; Check: not Preference('explorer', False)
 
 [Registry]
 ; Also remove menus added later from Help, when Setup's checkbox was unchecked.
@@ -108,7 +113,19 @@ begin
   Builds[Backend.Add(Caption)] := Build;
 end;
 
+function Preference(Name: String; Initial: Boolean): Boolean;
+var
+  Value: Cardinal;
+begin
+  Result := Initial;
+  if RegQueryDWordValue(HKCU, '{#SetupKey}', Name, Value) then
+    Result := Value = 1;
+end;
+
 procedure InitializeWizard;
+var
+  Build: String;
+  I: Integer;
 begin
   Backend := CreateInputOptionPage(wpSelectDir, 'PyTorch for YOLO export',
     'Choose one Windows x64 build. Media analysis uses ONNX Runtime on CPU.',
@@ -120,6 +137,10 @@ begin
   AddCuda('12.8', 'cu128');
   AddCuda('13.0', 'cu130');
   Backend.SelectedValueIndex := 0;
+  if RegQueryStringValue(HKCU, '{#SetupKey}', 'Backend', Build) then
+    for I := 0 to High(Builds) do
+      if Builds[I] = Build then
+        Backend.SelectedValueIndex := I;
 end;
 
 function NeedFaces: Boolean;
@@ -256,8 +277,25 @@ begin
   Result := BootstrapExitCode;
 end;
 
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssDone) and Installed then
+  begin
+    RegWriteStringValue(HKCU, '{#SetupKey}', 'Directory', ExpandConstant('{app}'));
+    RegWriteStringValue(HKCU, '{#SetupKey}', 'Backend', Builds[Backend.SelectedValueIndex]);
+    RegWriteDWordValue(HKCU, '{#SetupKey}', 'desktopicon', Ord(WizardIsTaskSelected('desktopicon')));
+    RegWriteDWordValue(HKCU, '{#SetupKey}', 'startmenuicon', Ord(WizardIsTaskSelected('startmenuicon')));
+    RegWriteDWordValue(HKCU, '{#SetupKey}', 'explorer', Ord(WizardIsTaskSelected('explorer')));
+    if not WizardSilent and (WizardForm.RunList.Items.Count = 1) then
+      RegWriteDWordValue(HKCU, '{#SetupKey}', 'Launch', Ord(WizardForm.RunList.Checked[0]));
+  end;
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 begin
+  if (CurPageID = wpFinished) and Installed and not WizardSilent and
+     (WizardForm.RunList.Items.Count = 1) then
+    WizardForm.RunList.Checked[0] := Preference('Launch', True);
   if (CurPageID = wpFinished) and not Installed then
   begin
     WizardForm.FinishedHeadingLabel.Caption := 'Installation failed';
