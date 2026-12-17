@@ -47,7 +47,7 @@ from .activity import Activity
 from .catalog import DATA
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
-from .models import OBJECT_MODEL
+from .models import DEFAULT_FACE_CONFIDENCE, OBJECT_MODEL
 from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog
 from .preview import PreviewDetails
 from .search import DEFAULT_DISTANCE, SORTS, WEIGHTS, Query
@@ -82,7 +82,7 @@ class Window(QMainWindow):
     deleteRequested = Signal(object, object)
     regroupRequested = Signal(int)
     nameRequested = Signal(object, str)
-    scanRequested = Signal(object, object, int, int, str)
+    scanRequested = Signal(object, object, int, int, str, float, object)
     queryRequested = Signal(object, object)
     closing = Signal()
 
@@ -204,13 +204,29 @@ class Window(QMainWindow):
         self.frame_count.setRange(1, 2_147_483_647)
         self.frame_count.setValue(self.preference("framesPerVideo", 1))
         self.frame_count.setToolTip(
-            "Click Index folders to analyze the middle of each equal segment. Two frames sample 25% and 75%."
+            "Refresh media to sample the middle of each equal segment. Two frames sample 25% and 75%."
         )
         row(left, QLabel("Frames per video"), self.frame_count)
-        self.scan_button = button("Index folders", self.scan)
-        self.cancel = button("Stop scan", self.stop_scan)
+        self.refresh_media = button("Refresh media", self.load_media)
+        self.refresh_media.setToolTip(
+            "Load photos and videos, previews, colors and visual similarity data. "
+            "Reuse saved faces and labels without running either detector."
+        )
+        self.cancel = button("Stop", self.stop_scan)
         self.cancel.setEnabled(False)
-        row(left, self.scan_button, self.cancel)
+        left.addWidget(self.refresh_media)
+        self.detect_faces = button("Detect faces", self.run_faces)
+        self.detect_faces.setToolTip(
+            "Find faces in all source folders using the confidence set in Casting."
+        )
+        self.detect_objects = button("Detect objects", self.run_objects)
+        self.detect_objects.setToolTip(
+            "Label objects in all source folders using the model selected in Labels."
+        )
+        left.addWidget(self.detect_faces)
+        left.addWidget(self.detect_objects)
+        left.addWidget(self.cancel)
+        self.cancel.hide()
         sidebar_layout.addStretch()
         center = QWidget()
         self.split.addWidget(center)
@@ -283,6 +299,8 @@ class Window(QMainWindow):
             detector.findData(self.preference("labels/detector", OBJECT_MODEL))
         )
         self.tabs.addTab(self.labels, "Labels")
+        self.labels.run_all.clicked.connect(self.run_objects)
+        self.labels.run_all.setToolTip(self.detect_objects.toolTip())
         self.labels.requested.connect(self.indexer.relabel)
         self.labels.changed.connect(self.refresh)
         self.color_filters = Colors(self.preference("colors/distance", 12))
@@ -299,6 +317,28 @@ class Window(QMainWindow):
         cast.addWidget(self.casting)
         self.mode = combo(["Identities", "All faces", "Selected media"])
         cast.addWidget(self.mode)
+        self.face_confidence = QDoubleSpinBox()
+        self.face_confidence.setRange(0.0, 1.0)
+        self.face_confidence.setSingleStep(0.05)
+        self.face_confidence.setValue(
+            self.preference("casting/faceConfidence", DEFAULT_FACE_CONFIDENCE)
+        )
+        self.face_confidence.setAccessibleName("Face confidence")
+        self.face_confidence.setToolTip(
+            "Lower to detect more faces, including possible false positives. "
+            "Raise to keep only stronger detections. Click Detect faces to apply."
+        )
+        row(cast, QLabel("Face confidence"), self.face_confidence)
+        self.run_casting = button("Detect faces in all folders", self.run_faces)
+        self.run_casting.setToolTip(self.detect_faces.toolTip())
+        cast.addWidget(self.run_casting)
+        self.applied_confidence = self.face_confidence.value()
+        self.confidence_hint = QLabel("Run face detection to apply changes")
+        self.confidence_hint.hide()
+        cast.addWidget(self.confidence_hint)
+        self.face_confidence.valueChanged.connect(
+            lambda value: self.confidence_hint.setVisible(value != self.applied_confidence)
+        )
         self.distance = QSlider(Qt.Horizontal)
         self.distance.setRange(0, 100)
         self.distance.setValue(distance)
@@ -391,7 +431,7 @@ class Window(QMainWindow):
         self.selected()
         self.show_cast()
         if self.roots.count():
-            self.scan()
+            self.load_media()
 
     def setup_group_controls(self):
         layout = self.groups.layout()
@@ -611,15 +651,35 @@ class Window(QMainWindow):
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.roots.viewport().mapToGlobal(position))
 
-    def scan(self):
-        if self.scanning:
-            self.activity.log("Restarting scan")
+    def load_media(self):
+        self.scan("Media refresh", "Loading media", set())
+
+    def run_faces(self):
+        self.applied_confidence = self.face_confidence.value()
+        self.confidence_hint.hide()
+        self.scan("Face detection", "Detecting faces", {"faces"})
+
+    def run_objects(self):
+        self.scan("Object detection", "Detecting objects", {"objects"})
+
+    def set_processing(self, active):
+        self.scanning = active
+        self.cancel.setEnabled(active)
+        self.cancel.setVisible(active)
+        for control in (
+            self.refresh_media, self.detect_faces, self.detect_objects,
+            self.run_casting, self.labels.run_all,
+        ):
+            control.setEnabled(not active)
+
+    def scan(self, task, action, processors):
+        self.task = task
+        self.action = action
         self.stop.set()
         self.stop = Event()
-        self.scanning = True
-        self.cancel.setEnabled(True)
-        self.scan_button.setText("Restart scan")
-        self.activity.report("Discovering media…")
+        self.set_processing(True)
+        self.cancel.setText(f"Stop {task.lower()}")
+        self.activity.report(f"{task} · Discovering media…")
         self.activity.bar.setRange(0, 0)
         self.scan_counts = None
         self.pack_action.setEnabled(False)
@@ -632,15 +692,17 @@ class Window(QMainWindow):
             self.distance.value(),
             self.frame_count.value(),
             self.labels.detector.currentData(),
+            self.applied_confidence,
+            processors,
         )
 
     def stop_scan(self):
         self.stop.set()
-        self.activity.report("Stopping scan…")
+        self.activity.report(f"Stopping {self.task.lower()}…")
 
     def indexing(self, stop, path):
         if stop is self.stop:
-            self.activity.log(f"Indexing {path}")
+            self.activity.log(f"{self.action} · {path}")
 
     def progress(self, stop, i, total, new):
         if stop is not self.stop:
@@ -649,27 +711,26 @@ class Window(QMainWindow):
             self.activity.report(f"Library updated · {total} files")
             return
         if self.scan_counts is None:
-            self.activity.log(f"Found {total} files · {i} cached · {total - i} to index")
+            self.activity.log(f"Found {total} files · {i} cached · {total - i} to process")
         self.scan_counts = i, total, new
         self.activity.progress(i, total)
         if not stop.is_set():
             self.activity.status.setText(
-                f"Indexing {i} / {total} files · {new} updated · {i - new} reused"
+                f"{self.action} · {i} / {total} files · {new} updated · {i - new} reused"
             )
 
     def finished(self, stop):
         if stop is not self.stop:
             return
-        self.scanning = False
+        self.set_processing(False)
         self.update_pack_action()
-        self.scan_button.setText("Index folders")
-        self.cancel.setEnabled(False)
+        self.cancel.setText("Stop")
         if self.scan_counts is None:
             self.activity.progress(0, 0)
-            self.activity.report("Scan stopped during discovery")
+            self.activity.report(f"{self.task} stopped during discovery")
             return
         done, total, updated = self.scan_counts
-        state = "Scan stopped" if stop.is_set() else "Scan complete"
+        state = f"{self.task} stopped" if stop.is_set() else f"{self.task} complete"
         if not total:
             self.activity.progress(1, 1)
         self.activity.report(
@@ -1195,6 +1256,7 @@ class Window(QMainWindow):
         self.settings.setValue("sort", self.sort.currentText())
         self.settings.setValue("interaction/select_mode", self.select_mode.isChecked())
         self.settings.setValue("cosine", self.threshold.value())
+        self.settings.setValue("casting/faceConfidence", self.face_confidence.value())
         self.settings.setValue("faceDistance", self.distance.value())
         self.settings.setValue("framesPerVideo", self.frame_count.value())
         self.settings.setValue("panel", self.tabs.currentIndex())

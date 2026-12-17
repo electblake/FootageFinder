@@ -30,6 +30,58 @@ def write_clip(path):
 
 
 class LibraryTest(unittest.TestCase):
+    def test_video_processors_use_only_missing_samples(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        write_clip(root / "clip.mp4")
+        catalog = Catalog(root / "data")
+        self.addCleanup(catalog.db.close)
+        catalog.models = Mock()
+        catalog.models.faces.return_value = ()
+        catalog.models.objects.return_value = ()
+
+        def process(processors, frames):
+            catalog.processors = processors
+            catalog.scan([root], lambda *_: None, Event(), frames)
+            return catalog.models.faces.call_count, catalog.models.objects.call_count
+
+        self.assertEqual(process({"faces"}, 1), (1, 0))
+        self.assertEqual(process(set(), 3), (1, 0))
+        self.assertEqual(process({"objects"}, 3), (1, 3))
+        self.assertEqual(process({"faces"}, 3), (3, 3))
+        self.assertEqual(process({"objects"}, 1), (3, 3))
+
+    def test_face_confidence_across_scans(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        write_clip(root / "clip.mp4")
+        Image.new("RGB", (96, 96), "red").save(root / "still.png")
+        catalog = Catalog(root / "data")
+        self.addCleanup(catalog.db.close)
+        catalog.models = Mock()
+        catalog.models.objects.return_value = ()
+
+        def faces(rgb, threshold, previous):
+            for score, vector in zip((0.8, float(np.float32(0.45))), np.eye(2, dtype="f")):
+                if threshold < score and (previous is None or score <= previous):
+                    yield rgb, vector, score, [1, 2, 3, 4]
+
+        catalog.models.faces.side_effect = faces
+
+        def scan(confidence):
+            catalog.face_confidence = confidence
+            catalog.scan([root], lambda *_: None, Event(), 3)
+            return Library(catalog.db)
+
+        self.assertEqual(len(scan(0.55).faces), 4)
+        catalog.name_group([1], "Alex")
+        self.assertEqual(len(scan(0.9).search(Query(has_faces=False))), 2)
+        self.assertEqual(catalog.models.faces.call_count, 4)
+        self.assertEqual(len(scan(0.4).faces), 8)
+        self.assertEqual(scan(0.55).faces[1]["title"], "Alex")
+        self.assertEqual(len(scan(0.45).faces), 4)
+        self.assertEqual(len(scan(0.4).faces), 8)
+        self.assertEqual(catalog.models.faces.call_count, 8)
+        self.assertEqual(catalog.models.objects.call_count, 4)
+
     def test_model_runs_per_frame_and_label_union(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         write_clip(root / "clip.mp4")
@@ -208,7 +260,7 @@ class LibraryTest(unittest.TestCase):
                 db.execute("INSERT INTO scope VALUES(?)", (str(i),))
                 db.execute(
                     "INSERT INTO faces(media,score,seconds,embedding) VALUES(?,?,0,?)",
-                    (i, i / 4, np.float32(vector).tobytes()),
+                    (i, 0.6 + i / 10, np.float32(vector).tobytes()),
                 )
             catalog.name_group([1], "Alex")
             catalog.name_group([2], "Sam")

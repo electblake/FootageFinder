@@ -25,11 +25,13 @@ class Indexer(QObject):
         self.catalog = None
         self.paths = []
 
-    @Slot(object, object, int, int, str)
-    def scan(self, roots, stop, distance, frame_count, model):
+    @Slot(object, object, int, int, str, float, object)
+    def scan(self, roots, stop, distance, frame_count, model, face_confidence, processors):
         if self.catalog is None:
             self.catalog = Catalog(self.data, in_memory=self.in_memory)
+        self.catalog.processors = processors
         self.catalog.object_model = model
+        self.catalog.face_confidence = face_confidence
         self.stop = stop
         self.distance = distance
         self.frame_count = frame_count

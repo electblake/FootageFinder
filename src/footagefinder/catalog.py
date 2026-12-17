@@ -16,7 +16,7 @@ from .features.geometry import extract_geometry_aspect_ratio_features
 from .features.histograms import extract_histogram_features
 from .features.spatial_color import extract_spatial_color_features
 from .features.texture import extract_texture_features
-from .models import OBJECT_MODEL, Models
+from .models import DEFAULT_FACE_CONFIDENCE, OBJECT_MODEL, Models
 
 DATA = user_data_path("FootageFinder", appauthor=False)
 IMAGES = {
@@ -148,7 +148,9 @@ class Catalog:
         if not in_memory:
             data.mkdir(parents=True, exist_ok=True)
         self.data = data
+        self.processors = {"faces", "objects"}
         self.object_model = OBJECT_MODEL
+        self.face_confidence = DEFAULT_FACE_CONFIDENCE
         self.db = sqlite3.connect(":memory:" if in_memory else data / "library.sqlite3")
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA + OBJECT_SCHEMA)
@@ -187,6 +189,23 @@ class Catalog:
                 COMMIT;
             """
             )
+        if not self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='face_runs'"
+        ).fetchone():
+            # Existing libraries analyzed every stored frame at 0.55.
+            self.db.executescript("""
+                BEGIN;
+                CREATE TABLE face_runs(
+                    media INTEGER REFERENCES media, seconds REAL NOT NULL,
+                    threshold REAL NOT NULL, PRIMARY KEY(media,seconds)) WITHOUT ROWID;
+                INSERT INTO face_runs SELECT id,0,0.55 FROM media WHERE kind='Image'
+                    UNION ALL SELECT media,seconds,0.55 FROM video_frames;
+                COMMIT;
+            """)
+        self.db.create_function(
+            "face_confidence", 0, lambda: float(np.float32(self.face_confidence)),
+            deterministic=True,
+        )
         self.db.execute("CREATE TEMP TABLE scope(path TEXT PRIMARY KEY)")
         self.db.execute("""CREATE TEMP VIEW visible AS
             SELECT DISTINCT media FROM files JOIN scope USING(path)""")
@@ -212,7 +231,16 @@ class Catalog:
     def analyze_frame(self, media, image, seconds, width, height):
         rgb = np.asarray(image)
         sx, sy = width / image.width, height / image.height
-        for crop, embedding, score, box in self.models.faces(rgb):
+        if "faces" in self.processors:
+            self.detect_faces(media, seconds, rgb, (sx, sy), None)
+        if "objects" in self.processors:
+            self.detect_objects(media, seconds, rgb, self.object_model, (sx, sy))
+
+    def detect_faces(self, media, seconds, rgb, scale, previous):
+        sx, sy = scale
+        for crop, embedding, score, box in self.models.faces(
+            rgb, self.face_confidence, previous
+        ):
             x, y, w, h = box
             self.db.execute(
                 """INSERT INTO faces(media,seconds,score,box,crop,embedding)
@@ -226,7 +254,21 @@ class Catalog:
                     embedding.tobytes(),
                 ),
             )
-        self.detect_objects(media, seconds, rgb, self.object_model, (sx, sy))
+        self.db.execute(
+            "INSERT OR REPLACE INTO face_runs VALUES(?,?,?)",
+            (media, seconds, self.face_confidence),
+        )
+
+    def pending_faces(self, media):
+        return self.db.execute(
+            """WITH frames(media,seconds) AS (
+                SELECT id,0 FROM media WHERE id=? AND kind='Image'
+                UNION SELECT media,seconds FROM video_samples WHERE media=?
+            )
+            SELECT seconds,threshold FROM frames LEFT JOIN face_runs USING(media,seconds)
+            WHERE threshold IS NULL OR threshold>?""",
+            (media, media, self.face_confidence),
+        ).fetchall()
 
     def analyze_image(self, media, path):
         image = still_image(path)
@@ -383,10 +425,22 @@ class Catalog:
                 self.db.execute(
                     "INSERT OR REPLACE INTO files VALUES(?,?,?,?)", (*key, media)
                 )
-            if known:
-                return (
-                    self.label_missing(media, path, kind, self.object_model) or changed
-                )
+            if known and "faces" in self.processors:
+                for seconds, previous in self.pending_faces(media):
+                    if video:
+                        blob, width, height = self.db.execute(
+                            """SELECT v.image,m.width,m.height FROM video_frames v
+                            JOIN media m ON m.id=v.media WHERE v.media=? AND v.seconds=?""",
+                            (media, seconds),
+                        ).fetchone()
+                        with Image.open(BytesIO(blob)) as image:
+                            scale = width / image.width, height / image.height
+                            self.detect_faces(media, seconds, np.asarray(image), scale, previous)
+                    else:
+                        self.detect_faces(media, 0, np.asarray(still_image(path)), (1, 1), previous)
+                    changed = True
+            if known and "objects" in self.processors:
+                changed = self.label_missing(media, path, kind, self.object_model) or changed
             return changed
 
     def labeled(self, media, video, model):
@@ -432,8 +486,13 @@ class Catalog:
                     frame_count,
                 ),
             ).fetchone()
-            if hit and self.labeled(
-                hit["media"], path.suffix.lower() in VIDEOS, self.object_model
+            if (
+                hit
+                and ("faces" not in self.processors or not self.pending_faces(hit["media"]))
+                and (
+                    "objects" not in self.processors
+                    or self.labeled(hit["media"], path.suffix.lower() in VIDEOS, self.object_model)
+                )
             ):
                 cached.append(path)
             else:

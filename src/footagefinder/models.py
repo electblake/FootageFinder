@@ -4,12 +4,14 @@ import os
 import subprocess
 import sys
 from ast import literal_eval
+from functools import cached_property
 from pathlib import Path
 
 import cv2
 import numpy as np
 import onnxruntime as ort
 
+DEFAULT_FACE_CONFIDENCE = 0.55
 FACE_MODELS = Path.home() / ".insightface/models/buffalo_l"
 OBJECT_MODEL = "yolov8n-oiv7.onnx"
 DETECTORS = {
@@ -63,10 +65,19 @@ def anchors(stride):
 class Models:
     def __init__(self, data):
         self.data = data
-        self.detector = session(FACE_MODELS / "det_10g.onnx")
-        self.encoder = session(FACE_MODELS / "w600k_r50.onnx")
         self.active_model = None
-        self.centers = [anchors(s) for s in (8, 16, 32)]
+
+    @cached_property
+    def detector(self):
+        return session(FACE_MODELS / "det_10g.onnx")
+
+    @cached_property
+    def encoder(self):
+        return session(FACE_MODELS / "w600k_r50.onnx")
+
+    @cached_property
+    def centers(self):
+        return [anchors(s) for s in (8, 16, 32)]
 
     def load_detector(self, model):
         path = self.data / model
@@ -110,13 +121,13 @@ class Models:
         )
         self.active_model = model
 
-    def faces(self, rgb):
+    def faces(self, rgb, threshold, previous):
         image, scale, _ = letterbox(rgb, False)
         heads = infer(self.detector, (image - 127.5) / 128)
         boxes, scores, landmarks = [], [], []
         for i, stride in enumerate((8, 16, 32)):
             confidence = heads[i].ravel()
-            keep = confidence > 0.55
+            keep = confidence > threshold
             center = self.centers[i][keep]
             distances = heads[i + 3][keep] * stride
             xy = center - distances[:, :2]
@@ -126,7 +137,10 @@ class Models:
             points = heads[i + 6][keep].reshape(-1, 5, 2) * stride + center[:, None]
             landmarks.extend(points / scale)
 
-        for j in cv2.dnn.NMSBoxes(boxes, scores, 0.55, 0.4):
+        for j in cv2.dnn.NMSBoxes(boxes, scores, threshold, 0.4):
+            # Higher scores still suppress overlapping boxes, but are already encoded.
+            if previous is not None and scores[j] > np.float32(previous):
+                continue
             transform, _ = cv2.estimateAffinePartial2D(
                 np.float32(landmarks[j]), TEMPLATE, method=cv2.LMEDS
             )

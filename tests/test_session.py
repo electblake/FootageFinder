@@ -470,10 +470,11 @@ class SessionTest(unittest.TestCase):
                     w.labels,
                     w.cast,
                     w.frame_count,
-                    w.scan_button,
+
                     w.cancel,
                 ):
                     self.assertTrue(control.isEnabled())
+                self.assertFalse(w.refresh_media.isEnabled())
                 self.assertEqual(len(w.grid.cards.items), 2)
                 w.search.setText("red.png")
                 self.wait_for(lambda: len(w.grid.cards.items) == 1)
@@ -485,13 +486,13 @@ class SessionTest(unittest.TestCase):
                 release.set()
                 self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 3)
                 self.assertEqual(w.grid.current()["title"], "red.png")
-                self.assertIn("Scan stopped", w.activity.status.text())
+                self.assertIn("Media refresh stopped", w.activity.status.text())
                 w.close()
 
             w = self.open_window([])
             self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 4)
             self.assertIn("3 reused", w.activity.status.text())
-            w.scan_button.click()
+            w.refresh_media.click()
             self.wait_for(lambda: not w.scanning)
             self.assertIn("0 updated", w.activity.status.text())
             self.assertIn("4 reused", w.activity.status.text())
@@ -508,13 +509,13 @@ class SessionTest(unittest.TestCase):
         output = dock.output.toPlainText()
         self.assertIn("Discovering media", output)
         self.assertIn("Found 3 files", output)
-        self.assertIn("Scan complete", output)
+        self.assertIn("Media refresh complete", output)
         with patch("footagefinder.activity.QApplication") as app:
             dock.copy.click()
             app.clipboard().setText.assert_called_once_with(output)
         dock.clear.click()
         self.assertEqual(dock.output.toPlainText(), "")
-        self.assertIn("Scan complete", dock.status.text())
+        self.assertIn("Media refresh complete", dock.status.text())
         dock.toggleViewAction().trigger()
         self.assertFalse(dock.isVisible())
         dock.toggleViewAction().trigger()
@@ -620,6 +621,34 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(w.groups.caption("1"), "Sunsets · 2")
         self.assertEqual(len(w.grid.cards.items), 2)
 
+    def test_source_folder_processors(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "photos"
+        source.mkdir()
+        Image.new("RGB", (96, 96), "red").save(source / "red.png")
+        with patch("footagefinder.catalog.Models") as models:
+            w = self.open_window([str(source)])
+            self.addCleanup(w.close)
+            self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 1)
+            models.assert_not_called()
+            models.return_value.objects.return_value = [("Person", 0.9, [0, 0, 1, 1])]
+            models.return_value.faces.return_value = [
+                (np.zeros((32, 32, 3), dtype="uint8"), np.float32([1, 0]), 0.8, [0, 0, 1, 1])
+            ]
+            w.detect_objects.click()
+            self.wait_for(lambda: not w.scanning and "Person" in w.labels.index)
+            self.assertIn("Object detection complete", w.activity.status.text())
+            models.return_value.faces.assert_not_called()
+            w.detect_faces.click()
+            self.wait_for(lambda: not w.scanning and len(w.faces) == 1)
+            self.assertIn("Face detection complete", w.activity.status.text())
+            self.assertIn("Person", w.labels.index)
+            w.refresh_media.click()
+            self.wait_for(lambda: not w.scanning and len(w.faces) == 1)
+            self.assertIn("Person", w.labels.index)
+            models.return_value.objects.assert_called_once()
+            models.return_value.faces.assert_called_once()
+
     def test_detector_selection(self):
         source = self.sample_library()
         w = self.open_window([str(source)])
@@ -647,7 +676,38 @@ class SessionTest(unittest.TestCase):
             self.addCleanup(w.close)
             self.assertEqual(w.labels.detector.currentData(), second)
             self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 3)
+            self.assertEqual(models.return_value.objects.call_count, 1)
+            w.labels.run_all.click()
+            self.wait_for(lambda: not w.scanning)
             self.assertEqual(models.return_value.objects.call_count, 3)
+            models.return_value.faces.assert_not_called()
+
+    def test_casting_face_confidence(self):
+        source = self.sample_library()
+        db = Catalog(self.config).db
+        db.execute("DROP TABLE face_runs")
+        db.commit()
+        db.close()
+        with patch("footagefinder.catalog.Models") as models:
+            models.return_value.faces.return_value = [
+                (np.zeros((32, 32, 3), dtype="uint8"), np.float32([1, 0]), 0.5, [0, 0, 1, 1])
+            ]
+            w = self.open_window([str(source)])
+            self.addCleanup(w.close)
+            self.assertEqual(w.face_confidence.value(), 0.55)
+            models.return_value.faces.assert_not_called()
+            w.face_confidence.setValue(0.4)
+            self.assertFalse(w.confidence_hint.isHidden())
+            w.run_casting.click()
+            self.wait_for(lambda: not w.scanning and len(w.faces) == 3)
+            self.assertTrue(w.confidence_hint.isHidden())
+            self.assertEqual(models.return_value.faces.call_args.args[1:], (0.4, 0.55))
+            w.close()
+            reopened = self.open_window([str(source)])
+            self.addCleanup(reopened.close)
+            self.assertEqual(reopened.face_confidence.value(), 0.4)
+            self.assertEqual(len(reopened.faces), 3)
+            self.assertEqual(models.return_value.faces.call_count, 3)
 
     def test_preview_isolate_identity(self):
         source = self.sample_library()

@@ -12,15 +12,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added **Pack to Folder** to move or copy selected files into a named folder under each source’s deepest common parent, each file’s parent or each source root. The dialog previews destinations and remembers recent names and the last destination option.
 - Added a **Select** checkbox for toggling files with a click, plus **Select all**, **Select none** and **Invert selection** beside the search field.
 - Added a **Color distance** slider to group similar shades. The default is 12. Set it to 0 to see exact colors.
-- Added a dockable **Activity** panel with timestamped logs for scanning, indexing and **Pack to Folder**. Use **Copy output** or **Clear logs** to manage the session log.
+- Added a dockable **Activity** panel with timestamped logs for media refreshes, face and object detection, and **Pack to Folder**. Use **Copy output** or **Clear logs** to manage the session log.
 - Added an **Open Folder** button to **Source folders** and **Reveal in File Explorer** to the right-click menus for source folders and media files.
-- Added **Install in File Explorer** to Windows Setup and the **Help** menu. Right-click a folder, folder background or drive and choose **Open in FootageFinder** to index that location.
+- Added **Install in File Explorer** to Windows Setup and the **Help** menu. Right-click a folder, folder background or drive and choose **Open in FootageFinder** to load media from that location.
+- Added **Face confidence** to **Casting**. Lower the default of 0.55 to detect more faces or raise it to hide weaker detections.
+- Added buttons in **Casting** and **Labels** to run face or object detection across all source folders.
 
 ### Changed
 
 - Updated color filters and **Isolate to Color** to match every shade in a group. Each swatch counts a matching file once.
 - Simplified the file count, aligned the Orientation label with its dropdown and moved the sort menu into the top row.
 - Moved the progress bar and status messages from **Source folders** to **Activity**, which also tracks files moved, copied or skipped during packing.
+- Replaced **Index folders** with **Refresh media**, **Detect faces** and **Detect objects**. Opening or refreshing folders now reuses saved results without running either detector.
 
 ## [0.5.1] - 2026-12-15
 

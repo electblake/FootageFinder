@@ -145,7 +145,8 @@ class Batch:
             dict(row)
             for row in db.execute("""
             SELECT faces.*, people.name FROM faces JOIN active_frames USING(media,seconds)
-            LEFT JOIN people ON people.id=faces.person ORDER BY faces.id""")
+            LEFT JOIN people ON people.id=faces.person
+            WHERE faces.score > face_confidence() ORDER BY faces.id""")
         ]
         self.items = []
         self.palettes = Counter()

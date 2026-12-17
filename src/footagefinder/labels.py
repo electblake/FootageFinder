@@ -390,11 +390,13 @@ class Labels(FilterPanel):
         self.detector = QComboBox()
         self.detector.setAccessibleName("YOLO detection model")
         self.detector.setToolTip(
-            "Used for Label selected media and the next scan. New models download on first use. Labels from earlier models are kept."
+            "Used for object detection in all folders or on the selected file. New models download on first use. Labels from earlier models are kept."
         )
         for model, title in DETECTORS.items():
             self.detector.addItem(title, model)
         self.layout().insertWidget(0, self.detector)
+        self.run_all = QPushButton("Detect objects in all folders")
+        self.layout().insertWidget(1, self.run_all)
         self.run = QPushButton("Label selected media")
         self.run.setToolTip(
             "Run YOLO on the selected image or all sampled video frames"
