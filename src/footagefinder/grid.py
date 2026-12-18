@@ -7,13 +7,14 @@ from PySide6.QtCore import (
     QItemSelectionModel,
     QMimeData,
     QModelIndex,
+    QPoint,
     QSize,
     Qt,
     QUrl,
     Signal,
 )
 from PySide6.QtGui import QBrush, QIcon, QPainter, QPalette, QPen, QPixmap, qGray
-from PySide6.QtWidgets import QListView
+from PySide6.QtWidgets import QListView, QStyle, QStyledItemDelegate
 
 from .search import NO_IDENTITY
 
@@ -103,19 +104,11 @@ class Cards(QAbstractListModel):
             return thumbnail(item["crop" if face else "thumb"])
         if excluded and role in (Qt.BackgroundRole, Qt.ForegroundRole):
             return exclusion_brush(role)
-        if role == Qt.DisplayRole:
-            title = item["title"]
-            if face:
-                caption = str(item["count"])
-                if excluded:
-                    caption = "Excluded"
-            else:
-                caption = item["caption"] or (
-                    f"{item['duration']:.1f}s"
-                    if item["kind"] == "Video"
-                    else f"{item['width']} × {item['height']}"
-                )
-            return f"{title}\n{caption}"
+        if role == Qt.AccessibleTextRole and not face:
+            return item["title"]
+        if role == Qt.DisplayRole and face:
+            caption = "Excluded" if excluded else str(item["count"])
+            return f"{item['title']}\n{caption}"
         if role == Qt.ToolTipRole:
             if not face:
                 return item["path"] + "\n" + item["tags"]
@@ -146,32 +139,81 @@ class MediaCards(Cards):
 class Grid(QListView):
     model_type = Cards
 
-    def __init__(self, width, height):
+    def __init__(self):
         super().__init__()
         self.cards = self.model_type()
         self.setModel(self.cards)
         self.setViewMode(QListView.IconMode)
-        self.setMovement(QListView.Static)
         self.setResizeMode(QListView.Adjust)
-        self.setIconSize(QSize(width - 16, height - 52))
-        self.setGridSize(QSize(width, height))
-        self.setUniformItemSizes(True)
-        self.setWordWrap(False)
-        self.setTextElideMode(Qt.ElideMiddle)
-        self.setVerticalScrollMode(QListView.ScrollPerPixel)
 
     def current(self):
         return self.currentIndex().data(Qt.UserRole)
 
 
+class MediaDelegate(QStyledItemDelegate):
+    width = 208
+    masonry = False
+
+    def sizeHint(self, option, index):
+        if self.masonry:
+            item = index.model().items[index.row()]
+            return QSize(self.width, round(self.width * item["height"] / item["width"]))
+        return QSize(self.width, self.width * 3 // 4)
+
+    def paint(self, painter, option, index):
+        rect = option.rect
+        selected = option.state & QStyle.State_Selected
+        painter.fillRect(
+            rect,
+            option.palette.highlight() if selected else option.palette.alternateBase(),
+        )
+        area = rect.adjusted(3, 3, -3, -3) if selected else rect
+        icon = index.data(Qt.DecorationRole)
+        pixmap = icon.pixmap(icon.availableSizes()[0])
+        size = pixmap.size().scaled(area.size(), Qt.KeepAspectRatio)
+        target = QStyle.alignedRect(option.direction, Qt.AlignCenter, size, area)
+        painter.save()
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.drawPixmap(target, pixmap)
+        painter.restore()
+
+
 class MediaGrid(Grid):
     model_type = MediaCards
 
-    def __init__(self, width, height):
-        super().__init__(width, height)
+    def __init__(self):
+        super().__init__()
+        self.setMovement(QListView.Free)
+        self.covers = MediaDelegate(self)
+        self.setItemDelegate(self.covers)
+        self.setVerticalScrollMode(QListView.ScrollPerPixel)
         self.setSelectionMode(QListView.ExtendedSelection)
         self.setDragDropMode(QListView.DragOnly)
         self.setDefaultDropAction(Qt.CopyAction)
+
+    def set_layout(self, mode):
+        current = self.currentIndex()
+        visible = self.viewport().rect().intersects(self.visualRect(current))
+        self.covers.masonry = mode == "Masonry"
+        self.doItemsLayout()
+        if visible:
+            self.scrollTo(current)
+
+    def doItemsLayout(self):
+        gap = 6
+        width = self.viewport().width()
+        columns = max(1, round((width + gap) / (208 + gap)))
+        self.covers.width = (width + gap) // columns - gap
+        super().doItemsLayout()
+        heights = [0] * columns
+        for row in range(self.cards.rowCount()):
+            index = self.cards.index(row)
+            column = heights.index(min(heights))
+            x = column * (self.covers.width + gap)
+            self.setPositionForIndex(QPoint(x, heights[column]), index)
+            heights[column] += self.rectForIndex(index).height() + gap
+        self.resizeContents(width, max(0, max(heights) - gap))
+        self.updateGeometries()
 
     def set_select_mode(self, enabled):
         self.setSelectionMode(
@@ -189,6 +231,16 @@ class MediaGrid(Grid):
 class CastingGrid(Grid):
     excludeClicked = Signal(object)
     excluding = False
+
+    def __init__(self, width, height):
+        super().__init__()
+        self.setMovement(QListView.Static)
+        self.setIconSize(QSize(width - 16, height - 52))
+        self.setGridSize(QSize(width, height))
+        self.setUniformItemSizes(True)
+        self.setWordWrap(False)
+        self.setTextElideMode(Qt.ElideMiddle)
+        self.setVerticalScrollMode(QListView.ScrollPerPixel)
 
     def initViewItemOption(self, option):
         super().initViewItemOption(option)

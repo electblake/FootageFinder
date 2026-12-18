@@ -30,10 +30,10 @@ class LoadRate:
         self.samples.append((now, done))
         start, initial = self.samples[0]
         if done == initial or now == start:
-            return "0 it/s · ETA —"
+            return ""
         rate = (done - initial) / (now - start)
         eta = timedelta(seconds=ceil((total - done) / rate))
-        return f"{rate:.3g} it/s · ETA {eta}"
+        return f"{rate:.3g} files/s, {eta} remaining"
 
 
 class Trace:

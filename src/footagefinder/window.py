@@ -218,8 +218,13 @@ class Window(QMainWindow):
         center = QWidget()
         self.split.addWidget(center)
         middle = QVBoxLayout(center)
+        self.display = combo(["Grid", "Masonry"])
+        self.display.setAccessibleName("Display")
         self.kind = combo(["All media", "Image", "Video"])
-        self.orientation = combo(["All", "Portrait", "Landscape"])
+        self.orientation = QComboBox()
+        self.orientation.addItem("Any Orientation", "All")
+        self.orientation.addItem("Portrait", "Portrait")
+        self.orientation.addItem("Landscape", "Landscape")
         self.orientation.setAccessibleName("Orientation")
         self.orientation.setToolTip("Landscape includes square images and videos.")
         self.sort = combo(SORTS)
@@ -229,7 +234,9 @@ class Window(QMainWindow):
         self.invert_all.setToolTip(
             "Swap included and excluded subdirs, identities, labels, audio, poses, colors, groups and quality filters"
         )
-        self.grid = MediaGrid(184, 180)
+        self.grid = MediaGrid()
+        self.display.currentTextChanged.connect(self.grid.set_layout)
+        self.display.setCurrentText(self.preference("media/display", "Grid"))
         self.select_mode = QCheckBox("Select")
         self.select_mode.setToolTip(
             "Click to select or deselect individual files without holding Ctrl or Shift. "
@@ -239,14 +246,14 @@ class Window(QMainWindow):
         self.select_mode.setChecked(self.preference("interaction/select_mode", False))
         filters = row(
             middle,
+            self.display,
             self.kind,
-            QLabel("Orientation"),
             self.orientation,
             self.sort,
             self.invert_all,
             self.select_mode,
         )
-        for control in (self.kind, self.orientation, self.sort):
+        for control in (self.display, self.kind, self.orientation, self.sort):
             filters.setStretchFactor(control, 1)
         self.search = QLineEdit()
         self.search.setClearButtonEnabled(True)
@@ -566,7 +573,8 @@ class Window(QMainWindow):
         self.subdirs.included = set(self.preference("session/includedSubdirs", []))
         self.subdirs.excluded = set(self.preference("session/excludedSubdirs", []))
         self.kind.setCurrentText(s.value("session/kind", type=str))
-        self.orientation.setCurrentText(s.value("session/orientation", "All", type=str))
+        orientation = s.value("session/orientation", "All", type=str)
+        self.orientation.setCurrentIndex(self.orientation.findData(orientation))
         self.invert_all.setChecked(s.value("session/invertFilters", False, type=bool))
         self.labels.search.setText(s.value("session/labelSearch", type=str))
         self.audio.search.setText(s.value("session/audioSearch", type=str))
@@ -630,7 +638,7 @@ class Window(QMainWindow):
         s.setValue("session/includedSubdirs", sorted(self.subdirs.included))
         s.setValue("session/excludedSubdirs", sorted(self.subdirs.excluded))
         s.setValue("session/kind", self.kind.currentText())
-        s.setValue("session/orientation", self.orientation.currentText())
+        s.setValue("session/orientation", self.orientation.currentData())
         s.setValue("session/invertFilters", self.invert_all.isChecked())
         s.setValue("session/isolated", self.isolated)
         s.setValue("session/reverseMatch", self.reverse_match)
@@ -806,7 +814,9 @@ class Window(QMainWindow):
         if not stop.is_set():
             status = f"{self.action} {i}/{total}"
             if self.load_rate is not None:
-                status += f" · {self.load_rate.status(i, total)}"
+                rate = self.load_rate.status(i, total)
+                if rate:
+                    status += f" ({rate})"
             self.activity.status.setText(status)
 
     def scan_released(self, stop):
@@ -923,7 +933,7 @@ class Window(QMainWindow):
                 has_faces=self.all_identities,
                 isolated=self.isolated,
                 reverse_match=self.reverse_match,
-                orientation=self.orientation.currentText(),
+                orientation=self.orientation.currentData(),
             )
             if self.sort_trace and self.sort_query is None and self.active is self.stop:
                 self.sort_query = query
@@ -1523,6 +1533,7 @@ class Window(QMainWindow):
             "disabledFolders", self.sources.folders_with_state(SourceFolders.ENABLED, Qt.Unchecked),
         )
         self.settings.setValue("sort", self.sort.currentText())
+        self.settings.setValue("media/display", self.display.currentText())
         self.settings.setValue("interaction/select_mode", self.select_mode.isChecked())
         self.settings.setValue("cosine", self.threshold.value())
         self.settings.setValue("casting/faceThreads", self.face_threads.value())

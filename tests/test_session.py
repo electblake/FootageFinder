@@ -680,7 +680,7 @@ class SessionTest(unittest.TestCase):
                 self.actions = actions
                 self.payload = self.cards.mimeData(self.selectedIndexes())
 
-        grid = DragProbe(184, 180)
+        grid = DragProbe()
         self.addCleanup(grid.close)
         grid.setAttribute(Qt.WA_DontShowOnScreen)
         grid.resize(590, 570)
@@ -721,6 +721,43 @@ class SessionTest(unittest.TestCase):
         drag(3, paths[1:7])
         drag(0, paths[:1])
 
+    def test_media_layouts(self):
+        grid = MediaGrid()
+        self.addCleanup(grid.close)
+        grid.setAttribute(Qt.WA_DontShowOnScreen)
+        grid.resize(430, 600)
+        grid.cards.replace([
+            dict(title="image.png", width=w, height=h, thumb=jpeg(Image.new("RGB", (w, h))))
+            for w, h in [(60, 90), (90, 45), (60, 60)]
+        ])
+        grid.show()
+        self.app.processEvents()
+        first, second, third = [grid.cards.index(i) for i in range(3)]
+        self.assertIsNone(first.data(Qt.DisplayRole))
+        self.assertEqual(first.data(Qt.AccessibleTextRole), "image.png")
+        tile = grid.visualRect(first)
+        self.assertEqual(tile.height(), tile.width() * 3 // 4)
+        self.assertEqual(grid.visualRect(third).left(), tile.left())
+        grid.setCurrentIndex(second)
+        grid.set_layout("Masonry")
+        portrait = grid.visualRect(first)
+        landscape = grid.visualRect(second)
+        self.assertEqual(portrait.height(), round(portrait.width() * 1.5))
+        self.assertEqual(landscape.height(), round(landscape.width() / 2))
+        self.assertEqual(grid.visualRect(third).topLeft(), landscape.bottomLeft() + QPoint(0, 7))
+        self.assertEqual(grid.indexAt(grid.visualRect(third).center()), third)
+        grid.set_layout("Grid")
+        self.assertEqual(grid.visualRect(first), tile)
+        self.assertEqual(grid.selectedIndexes(), [second])
+
+        grid.cards.replace(grid.cards.items * 12)
+        grid.doItemsLayout()
+        current = grid.cards.index(28)
+        grid.setCurrentIndex(current)
+        grid.scrollTo(current)
+        grid.set_layout("Masonry")
+        self.assertTrue(grid.viewport().rect().contains(grid.visualRect(current).center()))
+
     def test_media_selection_bar(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         shutil.copyfile(DATA / OBJECT_MODEL, self.config / OBJECT_MODEL)
@@ -733,6 +770,9 @@ class SessionTest(unittest.TestCase):
         grid = w.grid
         self.wait_for(lambda: not w.scanning and grid.cards.rowCount() == 3)
         self.assertEqual(w.count.text(), "3")
+        w.display.setCurrentText("Masonry")
+        tile = grid.visualRect(grid.cards.index(0))
+        self.assertEqual(tile.height(), tile.width())
         buttons = {b.text(): b for b in w.findChildren(QPushButton)}
 
         def click(index):
@@ -1292,7 +1332,7 @@ os._exit(9)
                 self.assertTrue(w.scanning)
                 self.assertEqual(w.activity.bar.maximum(), 4)
                 self.assertEqual(w.activity.bar.value(), 2)
-                self.assertEqual(w.activity.status.text(), "Loading media 2/4 · 0 it/s · ETA —")
+                self.assertEqual(w.activity.status.text(), "Loading media 2/4")
                 for control in (
                     w.grid,
                     w.search,
@@ -1346,11 +1386,11 @@ os._exit(9)
     def test_recent_media_load_rate(self):
         rate = LoadRate()
         with patch("footagefinder.activity.monotonic", side_effect=[0, *range(10, 17)]):
-            self.assertEqual(rate.status(100, 240), "0 it/s · ETA —")
-            self.assertEqual(rate.status(102, 240), "0.2 it/s · ETA 0:11:30")
+            self.assertEqual(rate.status(100, 240), "")
+            self.assertEqual(rate.status(102, 240), "0.2 files/s, 0:11:30 remaining")
             for done in range(104, 114, 2):
                 rate.status(done, 240)
-            self.assertEqual(rate.status(114, 240), "2 it/s · ETA 0:01:03")
+            self.assertEqual(rate.status(114, 240), "2 files/s, 0:01:03 remaining")
 
     def test_sort_activity_tracks_latest_request(self):
         w = self.open_window([str(self.sample_library())])
@@ -2487,7 +2527,9 @@ os._exit(9)
             self.assertEqual(w.excluded_faces, {1, 2})
             w.invert_cast.click()
             w.kind.setCurrentText("Image")
-            self.assertEqual(w.orientation.currentText(), "All")
+            self.assertEqual(w.display.currentText(), "Grid")
+            w.display.setCurrentText("Masonry")
+            self.assertEqual(w.orientation.currentText(), "Any Orientation")
             w.orientation.setCurrentText("Landscape")
             w.search.setText("red")
             w.labels.toggle("red", False)
@@ -2524,6 +2566,8 @@ os._exit(9)
             self.assertEqual(w.search.text(), "red")
             self.assertEqual(w.kind.currentText(), "Image")
             self.assertEqual(w.orientation.currentText(), "Landscape")
+            self.assertEqual(w.display.currentText(), "Masonry")
+            self.assertTrue(w.grid.covers.masonry)
             self.assertEqual(w.tabs.currentIndex(), 1)
             w.clear_cast.click()
             self.assertEqual(w.labels.included, {"red"})
