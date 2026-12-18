@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from scipy.spatial import cKDTree
 
 from .grid import exclusion_brush, thumbnail
-from .models import DETECTORS
+from .yolo import ManageYolo, detectors
 
 
 class FilterModel(QAbstractListModel):
@@ -121,22 +121,29 @@ class FilterControls(QWidget):
 
 
 class FilterPanel(FilterControls):
-    def __init__(self, noun):
+    def __init__(self, noun, *, show_mode=True):
         super().__init__()
         self.index = {}
         self.media = None
         layout = QVBoxLayout(self)
-        self.mode = QComboBox()
-        self.mode.addItems([f"All {noun}s", "Selected media", "Active filters"])
+        self.mode = None
         self.summary = QLabel()
         header = QHBoxLayout()
         header.addWidget(self.summary)
-        header.addWidget(self.mode, 1)
         layout.addLayout(header)
         self.search = QLineEdit()
         self.search.setPlaceholderText(f"Find a {noun}…")
         self.search.setClearButtonEnabled(True)
-        layout.addWidget(self.search)
+        if show_mode:
+            self.mode = QComboBox()
+            self.mode.addItem(f"All {noun}s", "all")
+            self.mode.addItem("Selected media", "selected")
+            self.mode.addItem("Active filters", "active")
+            self.mode.currentIndexChanged.connect(self.populate)
+            header.addWidget(self.mode, 1)
+            layout.addWidget(self.search)
+        else:
+            header.addWidget(self.search, 1)
         self.list = FilterList()
         self.model = FilterModel(self)
         self.list.setModel(self.model)
@@ -150,7 +157,6 @@ class FilterPanel(FilterControls):
         self.clear = QPushButton("Clear filters")
         actions.addWidget(self.invert)
         actions.addWidget(self.clear)
-        self.mode.currentIndexChanged.connect(self.populate)
         self.search.textChanged.connect(self.populate)
         self.list.toggled.connect(self.toggle)
         self.clear.clicked.connect(self.clear_filters)
@@ -164,7 +170,7 @@ class FilterPanel(FilterControls):
 
     def selected(self, item):
         self.media = item
-        if self.mode.currentIndex() == 1:
+        if self.mode is not None and self.mode.currentData() == "selected":
             self.populate()
 
     def selected_keys(self):
@@ -179,11 +185,11 @@ class FilterPanel(FilterControls):
     def populate(self):
         scroll = self.list.verticalScrollBar()
         offset = scroll.value()
-        mode = self.mode.currentIndex()
+        mode = self.mode.currentData() if self.mode is not None else "all"
         keys = self.index.keys()
-        if mode == 1:
+        if mode == "selected":
             keys = self.selected_keys() if self.media else ()
-        elif mode == 2:
+        elif mode == "active":
             keys = self.active_keys()
         term = self.search.text().casefold()
         self.model.beginResetModel()
@@ -377,19 +383,21 @@ class Colors(FilterPanel):
 
 
 class Labels(FilterPanel):
-    media_key = "detections"
     requested = Signal(int, str, str, str)
+    models_changed = Signal()
 
-    def __init__(self):
-        super().__init__("label")
+    def __init__(self, data, enabled, current):
+        super().__init__("label", show_mode=False)
+        self.data = data
         self.detector = QComboBox()
         self.detector.setAccessibleName("YOLO detection model")
         self.detector.setToolTip(
             "Used for label detection in all folders or on the selected file. New models download on first use. Labels from earlier models are kept."
         )
-        for model, title in DETECTORS.items():
-            self.detector.addItem(title, model)
         self.layout().insertWidget(0, self.detector)
+        self.manage = QPushButton("Manage YOLO")
+        self.manage.clicked.connect(self.manage_models)
+        self.layout().insertWidget(1, self.manage)
         self.run_all = QPushButton("Detect Labels")
         self.run_all.setToolTip("Detect labels in all source folders using the selected model.")
         self.run = QPushButton("Label selected media")
@@ -401,6 +409,27 @@ class Labels(FilterPanel):
         self.layout().addWidget(self.run_all)
         self.run.clicked.connect(self.label_selected)
         self.detector.currentIndexChanged.connect(self.update_run)
+        self.set_models(enabled, current)
+
+    def set_models(self, enabled, current):
+        self.enabled = enabled
+        self.detector.clear()
+        for name, title in detectors(self.data).items():
+            if name in enabled:
+                self.detector.addItem(title, name)
+        if enabled:
+            self.detector.setCurrentIndex(self.detector.findData(current) if current in enabled else 0)
+        self.detector.setEnabled(bool(enabled))
+        self.detector.setPlaceholderText("No models enabled")
+        self.run_all.setEnabled(bool(enabled))
+        self.update_run()
+
+    def manage_models(self):
+        dialog = ManageYolo(self.data, self.enabled, self)
+        if dialog.exec():
+            self.set_models(dialog.enabled_models(), self.detector.currentData())
+            self.models_changed.emit()
+        dialog.deleteLater()
 
     def label_selected(self):
         self.run.setEnabled(False)
@@ -428,13 +457,10 @@ class Labels(FilterPanel):
         self.run.setText(
             "Already labeled with this model" if done else "Label selected media"
         )
-        self.run.setEnabled(self.media is not None and not done)
+        self.run.setEnabled(bool(self.enabled) and self.media is not None and not done)
 
     def caption(self, key):
-        if self.mode.currentIndex() == 1:
-            return f"{key} ({self.media['detections'][key]:.0%})"
         return f"{key} ({self.index[key]['count']})"
 
     def decoration(self, key):
-        source = self.media if self.mode.currentIndex() == 1 else self.index[key]
-        return thumbnail(source["thumb"])
+        return thumbnail(self.index[key]["thumb"])

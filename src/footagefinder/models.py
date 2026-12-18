@@ -62,6 +62,46 @@ def anchors(stride):
     return np.repeat(grid.reshape(-1, 2) * stride, 2, axis=0)
 
 
+def export_detector(data, checkpoint):
+    python = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    runtime = data / "model-runtime"
+    if not runtime.exists():
+        subprocess.run(
+            ["uv", "venv", "--python", sys.executable, runtime], check=True
+        )
+        subprocess.run(
+            [
+                "uv",
+                "pip",
+                "install",
+                "--python",
+                runtime / python,
+                "--torch-backend",
+                "cpu",
+                "torch==2.11.0",
+                "torchvision==0.26.0",
+                "ultralytics==8.4.38",
+                "onnx==1.21.0",
+            ],
+            check=True,
+        )
+    subprocess.run(
+        [
+            runtime / python,
+            "-I",
+            Path(__file__).with_name("export_yolo.py"),
+            checkpoint.resolve(),
+        ],
+        cwd=checkpoint.parent,
+        check=True,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    )
+
+
+def detector_names(model):
+    return literal_eval(model.get_modelmeta().custom_metadata_map["names"])
+
+
 class Models:
     def __init__(self, data):
         self.data = data
@@ -75,43 +115,9 @@ class Models:
     def load_detector(self, model):
         path = self.data / model
         if not path.exists():
-            python = "Scripts/python.exe" if os.name == "nt" else "bin/python"
-            runtime = self.data / "model-runtime"
-            if not runtime.exists():
-                subprocess.run(
-                    ["uv", "venv", "--python", sys.executable, runtime], check=True
-                )
-                subprocess.run(
-                    [
-                        "uv",
-                        "pip",
-                        "install",
-                        "--python",
-                        runtime / python,
-                        "--torch-backend",
-                        "cpu",
-                        "torch==2.11.0",
-                        "torchvision==0.26.0",
-                        "ultralytics==8.4.38",
-                        "onnx==1.21.0",
-                    ],
-                    check=True,
-                )
-            subprocess.run(
-                [
-                    runtime / python,
-                    "-I",
-                    Path(__file__).with_name("export_yolo.py"),
-                    path.with_suffix(".pt").resolve(),
-                ],
-                cwd=self.data,
-                check=True,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-            )
+            export_detector(self.data, path.with_suffix(".pt"))
         self.yolo = session(path)
-        self.labels = literal_eval(
-            self.yolo.get_modelmeta().custom_metadata_map["names"]
-        )
+        self.labels = detector_names(self.yolo)
         self.active_model = model
 
     def objects(self, rgb, model):

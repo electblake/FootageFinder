@@ -10,10 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Added **Stop** below **Refresh Media** and a saved **Scan threads** setting in **Source folders**. Scans default to one thread.
+- Added **Manage YOLO** to **Labels** to choose which models appear in the dropdown and view installed file sizes and label counts.
+- Added one-click model downloads, downloads by Ultralytics name or Hugging Face file path, and local `.pt` and `.onnx` imports.
 
 ### Changed
 
 - Made **Path filters** start with all folders checked. Unchecking a name hides files in matching folders and, with **Recursive** enabled, their subfolders.
+
+### Removed
+
+- Removed the **All labels**, **Selected media** and **Active filters** dropdown from **Labels**. The search field now sits beside the label count.
 
 ### Fixed
 

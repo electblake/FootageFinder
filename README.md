@@ -39,6 +39,14 @@ Opening folders or clicking **Refresh Media** loads photos, video samples, previ
 
 Both actions include new files in all source folders and reuse completed work. **Label selected media** in Labels processes only the current file.
 
+## Manage YOLO models
+
+Open **Labels > Manage YOLO**, check the models you want in the dropdown, then click **Save**. Disabling every model turns off both label detection buttons. Existing labels stay in the library.
+
+Click a download icon to install a model. Once installed, **Download** shows the ONNX file size and **Labels** shows the number of trained classes. You can also enter an Ultralytics name such as `yolo11n.pt`, paste a public Hugging Face file URL or `owner/repo/path/model.pt`, or browse for a local file.
+
+Use trusted Ultralytics detection checkpoints (`.pt`) or compatible 640 × 640 ONNX detection exports with embedded class names and raw predictions. FootageFinder exports checkpoints to ONNX and keeps the files in its user data folder. **Cancel** discards checkbox changes and keeps downloaded or imported files.
+
 ## Filter by folder
 
 Open **View > Path filters** below **Source folders**. Folder names start checked. Uncheck a name to hide files directly inside every matching folder. Enable **Recursive** on that row to hide files in its subfolders too. Check the name again to remove that exclusion. Files outside the excluded paths stay visible.

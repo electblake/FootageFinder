@@ -45,7 +45,7 @@ from .activity import Activity, Trace
 from .catalog import DATA, in_sources
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
-from .models import DEFAULT_FACE_CONFIDENCE, OBJECT_MODEL
+from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL
 from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog
 from .path_filters import PathFilters
 from .preview import PreviewDetails
@@ -255,11 +255,13 @@ class Window(QMainWindow):
         self.split.addWidget(self.tabs)
         right = QWidget()
         self.tabs.addTab(right, "Casting")
-        self.labels = Labels()
-        detector = self.labels.detector
-        detector.setCurrentIndex(
-            detector.findData(self.preference("labels/detector", OBJECT_MODEL))
+        self.labels = Labels(
+            data,
+            self.preference("labels/enabled", list(DETECTORS)),
+            self.preference("labels/detector", OBJECT_MODEL),
         )
+        if self.settings is not None:
+            self.labels.models_changed.connect(self.save_models)
         self.tabs.addTab(self.labels, "Labels")
         self.labels.run_all.clicked.connect(self.run_labels)
         self.labels.requested.connect(self.indexer.relabel)
@@ -371,7 +373,6 @@ class Window(QMainWindow):
             self.restoreState(self.settings.value("dockState"))
             self.preview.split.restoreState(self.settings.value("preview/split"))
         self.mode.setCurrentIndex(self.preference("casting/mode", 0))
-        self.labels.mode.setCurrentIndex(self.preference("labels/mode", 0))
         self.color_filters.mode.setCurrentIndex(self.preference("colors/mode", 0))
         self.groups.mode.setCurrentIndex(self.preference("groups/mode", 0))
         if same_session:
@@ -630,8 +631,9 @@ class Window(QMainWindow):
         self.sources.stop.setEnabled(active)
         self.activity.cancel.setEnabled(active)
         self.activity.cancel.setVisible(active)
-        for control in (self.sources.refresh_media, self.run_casting, self.labels.run_all):
+        for control in (self.sources.refresh_media, self.run_casting, self.labels.manage):
             control.setEnabled(not active)
+        self.labels.run_all.setEnabled(not active and bool(self.labels.enabled))
 
     def scan(self, task, action, processors):
         if self.scanning:
@@ -1281,6 +1283,10 @@ class Window(QMainWindow):
             self.save_profile()
         super().closeEvent(event)
 
+    def save_models(self):
+        self.settings.setValue("labels/enabled", self.labels.enabled)
+        self.settings.setValue("labels/detector", self.labels.detector.currentData())
+
     def save_profile(self):
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("dockState", self.saveState())
@@ -1302,8 +1308,7 @@ class Window(QMainWindow):
         self.settings.setValue("scanThreads", self.sources.scan_threads.value())
         self.settings.setValue("panel", self.tabs.currentIndex())
         self.settings.setValue("casting/mode", self.mode.currentIndex())
-        self.settings.setValue("labels/mode", self.labels.mode.currentIndex())
-        self.settings.setValue("labels/detector", self.labels.detector.currentData())
+        self.save_models()
         self.settings.setValue("colors/mode", self.color_filters.mode.currentIndex())
         self.settings.setValue("colors/distance", self.color_filters.distance.value())
         self.settings.setValue("groups/mode", self.groups.mode.currentIndex())

@@ -26,7 +26,8 @@ from footagefinder import APP_ICON
 from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview, jpeg
 from footagefinder.grid import MediaGrid
 from footagefinder.labels import Colors
-from footagefinder.models import OBJECT_MODEL
+from footagefinder.models import DETECTORS, OBJECT_MODEL
+from footagefinder.yolo import ManageYolo, hugging_face_url
 from footagefinder.pack import PACK_MERGE, PackToFolderDialog, pack_files, pack_groups
 from footagefinder.preview import PreviewDetails
 from footagefinder.themes import ThemeDialog
@@ -1102,6 +1103,73 @@ class SessionTest(unittest.TestCase):
             models.return_value.objects.assert_called_once()
             models.return_value.faces.assert_called_once()
 
+    def test_manage_yolo(self):
+        source = self.sample_library()
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning)
+        panel = w.labels
+        dialog = ManageYolo(self.config, panel.enabled, panel)
+        table = dialog.table
+        self.assertEqual(table.rowCount(), len(DETECTORS))
+        table.setColumnWidth(1, 270)
+        self.assertEqual(table.columnWidth(1), 270)
+        table.sortItems(1, Qt.DescendingOrder)
+        dialog.check_all(Qt.Unchecked)
+        model = "yolo11n.onnx"
+        item = dialog.checks[model]
+        item.setCheckState(Qt.Checked)
+        self.assertEqual(dialog.enabled_models(), [model])
+
+        def export(data, checkpoint):
+            self.assertEqual(checkpoint.name, "yolo11n.pt")
+            checkpoint.with_suffix(".onnx").write_bytes(b"model")
+
+        with (
+            patch("footagefinder.yolo.export_detector", export),
+            patch("footagefinder.yolo.session") as session,
+        ):
+            session.return_value.get_modelmeta.return_value.custom_metadata_map = {
+                "names": "{0: 'cat', 1: 'dog'}"
+            }
+            table.cellWidget(item.row(), 3).click()
+            self.wait_for(lambda: dialog.job is None)
+            self.assertIsNone(table.cellWidget(item.row(), 3))
+            self.assertEqual(table.item(item.row(), 3).data(Qt.UserRole), 5)
+            self.assertEqual(table.item(item.row(), 2).text(), "2")
+            local = source / "custom.onnx"
+            local.write_bytes(b"custom")
+            dialog.start("Local file", str(local))
+            self.wait_for(lambda: dialog.job is None)
+            self.assertEqual((self.config / local.name).read_bytes(), b"custom")
+            self.assertTrue(local.exists())
+            self.assertEqual(dialog.enabled_models(), [model, local.name])
+            table.sortItems(3, Qt.DescendingOrder)
+            self.assertEqual(dialog.checks[local.name].row(), 0)
+            dialog.check_all(Qt.Checked)
+            self.assertEqual(len(dialog.enabled_models()), len(DETECTORS) + 1)
+            dialog.check_all(Qt.Unchecked)
+            with patch("footagefinder.labels.ManageYolo", return_value=dialog):
+                QTimer.singleShot(0, dialog.accept)
+                panel.manage.click()
+            self.assertEqual(panel.detector.count(), 0)
+            self.assertFalse(panel.run_all.isEnabled())
+            self.assertFalse(panel.run.isEnabled())
+        w.close()
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning)
+        self.assertEqual(w.labels.detector.count(), 0)
+        self.assertFalse(w.labels.run_all.isEnabled())
+        w.labels.set_models([local.name], None)
+        self.assertEqual(w.labels.detector.currentData(), local.name)
+        self.assertTrue(w.labels.run_all.isEnabled())
+
+    def test_hugging_face_path(self):
+        expected = "https://huggingface.co/org/repo/resolve/main/files/best.pt"
+        self.assertEqual(hugging_face_url("org/repo/files/best.pt"), expected)
+        self.assertEqual(hugging_face_url(expected.replace("/resolve/", "/blob/")), expected)
+
     def test_detector_selection(self):
         source = self.sample_library()
         w = self.open_window([str(source)])
@@ -1585,7 +1653,7 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(w.kind.currentText(), "Image")
             self.assertEqual(w.search.text(), "red")
             w.invert_all.click()
-            w.labels.mode.setCurrentIndex(2)
+            self.assertEqual(w.labels.findChildren(type(w.labels.detector)), [w.labels.detector])
             w.labels.search.setText("re")
             w.tabs.setCurrentIndex(1)
             w.close()
@@ -1609,10 +1677,9 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(
                 (
                     w.mode.currentIndex(),
-                    w.labels.mode.currentIndex(),
                     w.tabs.currentIndex(),
                 ),
-                (1, 2, 1),
+                (1, 1),
             )
             w.clear_cast.click()
             self.assertEqual(w.labels.included, {"red"})
