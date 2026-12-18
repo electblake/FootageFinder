@@ -51,16 +51,17 @@ class Indexer(QObject):
             self.catalog.tasks = self.catalog.models = None
             self.manager = None
 
-    @Slot(object, object, int, int, object, float, int, int, object, bool)
+    @Slot(object, object, int, int, object, float, int, int, object, bool, object)
     def scan(
         self, roots, stop, distance, frame_count, yolo, face_confidence, face_threads,
-        scan_threads, processors, missing_only,
+        scan_threads, processors, missing_only, audio_prompts,
     ):
         self.face_threads = face_threads
         self.scan_threads = scan_threads
         if self.catalog is None:
             self.catalog = Catalog(self.data, in_memory=self.in_memory)
         self.catalog.processors = processors
+        self.catalog.audio_prompts = audio_prompts
         self.catalog.missing_only = missing_only
         self.catalog.object_model = yolo.model
         self.catalog.pose_model = yolo.pose_model
@@ -298,7 +299,7 @@ class Grouper(QObject):
 
 
 class Worker(QObject):
-    loaded = Signal(object, object, object, object, object, object, object)
+    loaded = Signal(object, object, object, object, object, object, object, object)
     results = Signal(object, object, object, object, object, object)
     cluster = Signal(object, object)
 
@@ -378,6 +379,7 @@ class Worker(QObject):
             dict(self.library.palettes),
             self.library.quality_counts.copy(),
             set(self.library.features),
+            [(i["media"], i["audio"]) for i in self.library.items if i["audio"]],
         )
 
     @Slot(object, object)

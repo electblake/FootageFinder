@@ -59,6 +59,8 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS media(
  id INTEGER PRIMARY KEY, digest BLOB UNIQUE, kind TEXT, width INTEGER, height INTEGER,
  duration REAL, thumb BLOB, features BLOB, palette TEXT);
+CREATE TABLE IF NOT EXISTS audio_runs(
+ media INTEGER PRIMARY KEY REFERENCES media, prompts TEXT NOT NULL, scores TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS video_encoding(
  media INTEGER PRIMARY KEY REFERENCES media, codec TEXT, fps REAL, bitrate REAL);
 CREATE TABLE IF NOT EXISTS video_frames(
@@ -634,6 +636,17 @@ class Catalog:
                 self.db.execute(
                     "INSERT OR REPLACE INTO files VALUES(?,?,?,?)", (*file.key, media)
                 )
+            if video and "audio" in self.processors and not self.audio_cached(media):
+                job = pool.submit(self.tasks.audio, path, self.audio_prompts)
+                scores = scan_result(job, stop)
+                if stop.is_set():
+                    self.db.rollback()
+                    return False
+                self.db.execute(
+                    "INSERT OR REPLACE INTO audio_runs VALUES(?,?,?)",
+                    (media, json.dumps(self.audio_prompts), json.dumps(scores)),
+                )
+                changed = True
             if known and "objects" in self.processors and not stop.is_set():
                 changed |= self.label_missing(
                     media, path, kind, self.object_model, stop, missing_only=self.missing_only, pool=pool
@@ -665,6 +678,12 @@ class Catalog:
                         rgb = np.asarray(image)
                 changed |= faces.submit(media, seconds, rgb, scale, previous)
         return changed
+
+    def audio_cached(self, media):
+        return self.db.execute(
+            "SELECT 1 FROM audio_runs WHERE media=? AND prompts=?",
+            (media, json.dumps(self.audio_prompts)),
+        ).fetchone() is not None
 
     def labeled(self, media, video, model, missing_only, poses=False):
         runs = "pose_frames" if poses else "object_runs"
@@ -711,6 +730,8 @@ class Catalog:
             ).fetchone()
             if (
                 hit
+                and ("audio" not in self.processors or path.suffix.lower() in IMAGES
+                     or self.audio_cached(hit["media"]))
                 and ("faces" not in self.processors or not self.pending_faces(hit["media"]))
                 and ("poses" not in self.processors or self.labeled(
                     hit["media"], path.suffix.lower() in VIDEOS, self.pose_model, self.missing_only, poses=True

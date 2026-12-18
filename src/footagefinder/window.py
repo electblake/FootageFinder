@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 
 from . import explorer
 from .activity import Activity, LoadRate, Trace
+from .audio_panel import Audio
 from .catalog import DATA, in_sources
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
@@ -86,7 +87,7 @@ class Window(QMainWindow):
     deleteRequested = Signal(object, object, object)
     regroupRequested = Signal(int)
     nameRequested = Signal(object, str)
-    scanRequested = Signal(object, object, int, int, object, float, int, int, object, bool)
+    scanRequested = Signal(object, object, int, int, object, float, int, int, object, bool, object)
     queryRequested = Signal(object, object)
     closing = Signal()
 
@@ -209,7 +210,7 @@ class Window(QMainWindow):
         self.sort.setCurrentText(self.preference("sort", "Name"))
         self.invert_all = QCheckBox("Invert filters")
         self.invert_all.setToolTip(
-            "Swap included and excluded subdirs, identities, labels, poses, colors, groups and quality filters"
+            "Swap included and excluded subdirs, identities, labels, audio, poses, colors, groups and quality filters"
         )
         self.grid = MediaGrid(184, 180)
         self.select_mode = QCheckBox("Select")
@@ -299,6 +300,11 @@ class Window(QMainWindow):
         device = self.labels.yolo.device
         device.setCurrentIndex(device.findData(self.preference("yolo/device", "Auto")))
         self.labels.yolo.threads.setValue(self.preference("yolo/threads", 4))
+        self.audio = Audio(self.settings)
+        self.audio.changed.connect(self.refresh)
+        self.audio.run_all.clicked.connect(
+            lambda: self.scan("Audio detection", "Detecting audio", {"audio"})
+        )
         panels = {
             "Casting": self.casting_panel,
             "Labels": self.labels,
@@ -306,8 +312,9 @@ class Window(QMainWindow):
             "Groups": self.groups,
             "Quality": self.quality,
             "Poses": self.poses,
+            "Audio": self.audio,
         }
-        for name in self.preference("panelOrder", list(panels)):
+        for name in dict.fromkeys([*self.preference("panelOrder", []), *panels]):
             index = self.tabs.addTab(panels[name], name)
             self.tabs.tabBar().setTabData(index, name)
         self.poses.run_all.clicked.connect(self.run_poses)
@@ -525,6 +532,9 @@ class Window(QMainWindow):
         self.orientation.setCurrentText(s.value("session/orientation", "All", type=str))
         self.invert_all.setChecked(s.value("session/invertFilters", False, type=bool))
         self.labels.search.setText(s.value("session/labelSearch", type=str))
+        self.audio.search.setText(s.value("session/audioSearch", type=str))
+        self.audio.included = set(self.preference("session/includedAudio", []))
+        self.audio.excluded = set(self.preference("session/excludedAudio", []))
         self.poses.included = set(self.preference("session/includedPoses", []))
         self.poses.excluded = set(self.preference("session/excludedPoses", []))
         self.color_filters.search.setText(s.value("session/colorSearch", type=str))
@@ -566,6 +576,7 @@ class Window(QMainWindow):
             "casting": self.cast,
             "labels": self.labels.list,
             "poses": self.poses.list,
+            "audio": self.audio.list,
             "colors": self.color_filters.list,
             "groups": self.groups.list,
             "quality": self.quality.scroll,
@@ -587,6 +598,9 @@ class Window(QMainWindow):
         s.setValue("session/isolated", self.isolated)
         s.setValue("session/reverseMatch", self.reverse_match)
         s.setValue("session/labelSearch", self.labels.search.text())
+        s.setValue("session/audioSearch", self.audio.search.text())
+        s.setValue("session/includedAudio", sorted(self.audio.included))
+        s.setValue("session/excludedAudio", sorted(self.audio.excluded))
         s.setValue("session/includedPoses", sorted(self.poses.included))
         s.setValue("session/excludedPoses", sorted(self.poses.excluded))
         s.setValue("session/colorSearch", self.color_filters.search.text())
@@ -680,6 +694,9 @@ class Window(QMainWindow):
         self.activity.cancel.setVisible(active)
         for control in (self.sources.refresh_media, self.run_casting):
             control.setEnabled(not active)
+        self.audio.processing = active
+        self.audio.manage.setEnabled(not active)
+        self.audio.run_all.setEnabled(bool(self.audio.labels) and not active)
         self.labels.processing = active
         self.labels.update_run()
         self.poses.update_run()
@@ -726,6 +743,7 @@ class Window(QMainWindow):
             self.sources.scan_threads.value(),
             processors,
             missing_only,
+            tuple(sorted(self.audio.labels.values())),
         )
 
     def stop_scan(self):
@@ -777,11 +795,12 @@ class Window(QMainWindow):
             f"{state} ({updated} updated, {done - updated} reused)"
         )
 
-    def loaded(self, stop, identities, faces, objects, colors, quality_counts, media_ids):
+    def loaded(self, stop, identities, faces, objects, colors, quality_counts, media_ids, audio_scores):
         if stop is not self.stop:
             return
         self.active = stop
         self.labels.set_index(objects)
+        self.audio.set_scores(audio_scores)
         self.color_filters.set_index(colors)
         self.quality.counts = quality_counts
         self.quality.populate()
@@ -804,6 +823,7 @@ class Window(QMainWindow):
     def update_filter_tabs(self):
         for name, panel in (
             ("Labels", self.labels),
+            ("Audio", self.audio),
             ("Poses", self.poses),
             ("Colors", self.color_filters),
             ("Groups", self.groups),
@@ -834,6 +854,8 @@ class Window(QMainWindow):
                 self.threshold.value(),
                 included_labels=frozenset(self.labels.included),
                 excluded_labels=frozenset(self.labels.excluded),
+                included_audio=self.audio.media(self.audio.included) if self.audio.included else None,
+                excluded_audio=self.audio.media(self.audio.excluded),
                 included_poses=frozenset(self.poses.included),
                 excluded_poses=frozenset(self.poses.excluded),
                 pose_distance=self.poses.distance.value() / 100,
@@ -1257,6 +1279,7 @@ class Window(QMainWindow):
         with (
             QSignalBlocker(self.subdirs),
             QSignalBlocker(self.labels),
+            QSignalBlocker(self.audio),
             QSignalBlocker(self.poses),
             QSignalBlocker(self.color_filters),
             QSignalBlocker(self.groups),
@@ -1264,6 +1287,7 @@ class Window(QMainWindow):
         ):
             self.subdirs.swap()
             self.labels.swap()
+            self.audio.swap()
             self.poses.swap()
             self.color_filters.swap()
             self.groups.swap()
@@ -1380,6 +1404,7 @@ class Window(QMainWindow):
         self.settings.setValue("yolo/device", self.labels.yolo.device.currentData())
         self.settings.setValue("yolo/threads", self.labels.yolo.threads.value())
         self.settings.setValue("poses/customModels", sorted(self.labels.pose_models - POSE_MODELS))
+        self.settings.setValue("audio/threshold", self.audio.threshold.value())
         self.settings.setValue("poses/model", self.poses.detector.currentData())
         self.settings.setValue("poses/distance", self.poses.distance.value())
         self.settings.setValue("labels/enabled", self.labels.enabled)

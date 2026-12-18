@@ -1,6 +1,7 @@
 """One killable process per scan. SQLite stays in the indexer."""
 
 from functools import cached_property
+from itertools import chain
 from multiprocessing.managers import BaseManager
 from threading import Event, Lock
 
@@ -52,6 +53,16 @@ class ScanTasks:
             self.samples.close()
         return sample
 
+    def audio(self, path, prompts):
+        from .audio import Clap, audio_windows
+
+        windows = audio_windows(path)
+        for first in windows:
+            if not hasattr(self, "classifier") or self.classifier.prompts != prompts:
+                self.classifier = Clap(prompts)
+            return self.classifier.classify(chain([first], windows))
+        return {}
+
     def configure_yolo(self, run):
         self._models.configure_yolo(run)
 
@@ -86,5 +97,5 @@ class ScanManager(BaseManager):
 ScanManager.register(
     "tasks", ScanTasks,
     exposed=("discover", "stat", "digest", "encoding", "preview", "image", "sample",
-             "configure_yolo", "objects", "poses", "faces"),
+             "audio", "configure_yolo", "objects", "poses", "faces"),
 )

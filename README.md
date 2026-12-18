@@ -44,11 +44,16 @@ FootageFinder loads models as needed in a separate process for each run. When th
 
 **Scan threads** sets how many files can be hashed, prepared for image previews or read for video bitrate in parallel. It defaults to one and takes effect on the next scan. Higher values can increase memory and disk usage.
 
-Opening folders or clicking **Refresh Media** loads photos, video samples, previews, colors and visual similarity data. Saved faces, labels and poses appear automatically. In **Source folders**, enable any combination of **Auto Detect Faces**, **Auto Detect Labels** and **Auto Detect Poses**. All three start off and are saved between sessions. Each detector skips photos and sampled frames it has already processed, even when it found nothing. To try a lower face confidence or a different label or pose model on previously processed media, use the corresponding tab.
+Opening folders or clicking **Refresh Media** loads photos, video samples, previews, colors and visual similarity data. Saved faces, labels, poses and audio results appear automatically. In **Source folders**, enable any combination of **Auto Detect Faces**, **Auto Detect Labels** and **Auto Detect Poses**. All three start off and are saved between sessions. Each detector skips photos and sampled frames it has already processed, even when it found nothing. To try a lower face confidence or a different label or pose model on previously processed media, use the corresponding tab.
 
 - **Detect Faces** uses the confidence set in **Casting**.
 - **Detect Labels** uses the model selected in **Labels**.
 - **Detect Poses** uses the model selected in **Poses**.
+- **Detect Audio** in **Audio** classifies the first audio track of videos in enabled folders. It skips images and videos without audio.
+
+In **Audio → Manage Audio Model**, add or delete rows and double-click a label or prompt to edit it. The defaults are Talking, Music, Laughter and Applause. Use a short description like “people cheering”. CLAP compares all prompts with environmental sounds and silence in 10-second windows and saves each prompt’s highest score. After changing the prompt set, run **Detect Audio** again. Renaming labels or changing **Minimum score** (default 0.50) reuses saved scores. Click a label to include matches or Ctrl-click to exclude them.
+
+Audio detection uses the same Xenova CLAP HTSAT unfused FP16 model as FastVideoAssembly’s CPU mode. The first run downloads the model and tokenizer into the Hugging Face cache if needed. Audio stays on your computer.
 
 All three actions include new files in enabled source folders and reuse completed work.
 

@@ -49,6 +49,8 @@ class Query:
     quality: QualityFilter = field(default_factory=QualityFilter)
     included_subdirs: frozenset[Path] = frozenset()
     excluded_subdirs: frozenset[Path] = frozenset()
+    included_audio: frozenset[int] | None = None
+    excluded_audio: frozenset[int] = frozenset()
     included_poses: frozenset[str] = frozenset()
     excluded_poses: frozenset[str] = frozenset()
     pose_distance: float = 0.12
@@ -173,12 +175,15 @@ class Batch:
                 JOIN video_samples USING(media) ORDER BY media,segment"""):
             sample_times[media].append(seconds)
         rows = db.execute("""SELECT files.*,m.kind,m.width,m.height,m.duration,m.thumb,
-                m.features,m.palette,e.codec,e.fps,e.bitrate
+                m.features,m.palette,e.codec,e.fps,e.bitrate,a.scores
                 FROM scope JOIN files USING(path) JOIN media m ON files.media=m.id
-                LEFT JOIN video_encoding e ON e.media=m.id""")
+                LEFT JOIN video_encoding e ON e.media=m.id
+                LEFT JOIN audio_runs a ON a.media=m.id""")
         for row in rows:
             item = dict(row)
             media = item["media"]
+            scores = item.pop("scores")
+            item["audio"] = json.loads(scores) if scores is not None else None
             item["quality"] = video_keys(item) if item["codec"] is not None else ()
             item["has_faces"] = media in face_media
             item["sample_times"] = sample_times[media]
@@ -487,6 +492,8 @@ class Library(Batch):
             if (q.kind == "All media" or q.kind == i["kind"])
             and q.matches_subdirs(i["path"])
             and q.quality.matches(i)
+            and (q.included_audio is None or i["media"] in q.included_audio)
+            and i["media"] not in q.excluded_audio
             and (not grouped or self.groups.by_media[str(i["media"])] in allowed)
             and (
                 q.orientation == "All"

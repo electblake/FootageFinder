@@ -168,6 +168,58 @@ class SessionTest(unittest.TestCase):
             self.assertIn("Open in FootageFinder", w.activity.output.toPlainText())
             self.assertIn("registered key=Drive command=test-command", w.activity.output.toPlainText())
 
+    def test_audio_labels_and_filters(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "media"
+        source.mkdir()
+        write_clip(source / "clip.mp4")
+        Image.new("RGB", (96, 96), "blue").save(source / "still.png")
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
+        panel = w.audio
+        w.tabs.setCurrentWidget(panel)
+        self.assertEqual(w.tabs.tabText(w.tabs.currentIndex()), "Audio")
+
+        def change_labels():
+            dialog = self.app.activeModalWidget()
+            dialog.table.item(0, 0).setText("Speech")
+            dialog.table.removeRow(3)
+            dialog.add_label()
+            dialog.table.setFocus()
+            dialog.table.item(3, 0).setText("Traffic")
+            dialog.table.item(3, 1).setText("cars driving past")
+            dialog.save.click()
+
+        QTimer.singleShot(0, change_labels)
+        panel.manage.click()
+        self.assertEqual(panel.labels["Traffic"], "cars driving past")
+        self.assertNotIn("Applause", panel.labels)
+        scores = dict.fromkeys(panel.labels.values(), 0.01)
+        scores[panel.labels["Speech"]] = 0.85
+        with patch.object(ScanTasks, "audio", return_value=scores) as classify:
+            panel.run_all.click()
+            self.wait_for(lambda: not w.scanning and panel.index["Speech"] == 1)
+            classify.assert_called_once_with(source / "clip.mp4", tuple(sorted(scores)))
+            panel.run_all.click()
+            self.wait_for(lambda: not w.scanning)
+            classify.assert_called_once()
+        panel.toggle("Speech", False)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 1)
+        self.assertEqual(w.grid.cards.items[0]["title"], "clip.mp4")
+        panel.threshold.setValue(0.9)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 0)
+        panel.threshold.setValue(0.5)
+        panel.toggle("Speech", True)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 1 and
+                      w.grid.cards.items[0]["title"] == "still.png")
+        w.close()
+        restored = self.open_window([])
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.audio.labels, panel.labels)
+        self.assertEqual(restored.audio.excluded, {"Speech"})
+
     def test_grid_tracks_source_folders(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "media"
@@ -941,7 +993,7 @@ class SessionTest(unittest.TestCase):
 
         with patch.object(indexer, "index_batch", fail_batch):
             with self.assertRaisesRegex(RuntimeError, "inference failed"):
-                indexer.scan({}, Event(), 50, 1, YoloRun(None, "CPU", 1), 0.5, 1, 1, set(), False)
+                indexer.scan({}, Event(), 50, 1, YoloRun(None, "CPU", 1), 0.5, 1, 1, set(), False, ())
         self.addCleanup(indexer.catalog.db.close)
         self.assertFalse(workers[0].is_alive())
         self.assertIsNone(indexer.manager)
