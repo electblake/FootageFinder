@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-17
+
+### Added
+
+- Added **Auto Detect Poses** to **Source folders**. It starts off, remembers your choice and skips previously processed photos and sampled video frames, even when no poses were found.
+- Added support for running pose, label and face detection together during a media scan. Labels and Poses each use their selected model.
+
 ## [0.17.0] - 2026-12-17
 
 ### Removed
