@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-18
+
+### Added
+
+- Added **No Identity** to the **Casting** grid. Isolate it to show photos and videos with no detected faces, or exclude it to hide them.
+
 ## [0.22.0] - 2026-12-18
 
 ### Added
