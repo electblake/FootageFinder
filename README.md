@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.19.1.exe](https://github.com/electblake/FootageFinder/releases/download/v0.19.1/FootageFinder-Windows-x64-Setup-0.19.1.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.20.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.20.0/FootageFinder-Windows-x64-Setup-0.20.0.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -17,6 +17,10 @@ From version 0.7.0 onward, choose **Help → Check for updates… → Check for 
   <a href="assets/screenshots/labels.png"><img src="assets/screenshots/labels.png" alt="Labels filters" width="12.6%"></a>
   <a href="assets/screenshots/colors.png"><img src="assets/screenshots/colors.png" alt="Colors filters" width="12.6%"></a>
 </p>
+
+## Minimize to the system tray
+
+On desktops with a system tray, minimizing FootageFinder moves it to the tray by default. Scans keep running. Click the tray icon or choose **Show FootageFinder** from its menu to restore the window. To exit, choose **Quit** from the tray menu or close the main window.
 
 ## Open folders from File Explorer
 

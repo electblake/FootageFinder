@@ -5,6 +5,7 @@ from threading import Event
 import qt_themes
 from platformdirs import user_config_path
 from PySide6.QtCore import (
+    QEvent,
     QItemSelection,
     QItemSelectionModel,
     QSettings,
@@ -17,6 +18,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -34,6 +36,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QSplitter,
+    QSystemTrayIcon,
     QTabWidget,
     QToolButton,
     QVBoxLayout,
@@ -100,6 +103,13 @@ class Window(QMainWindow):
     def __init__(self, roots, data=DATA, config=CONFIG, *, no_profile=False):
         super().__init__()
         self.setWindowTitle("FootageFinder")
+        self.tray = QSystemTrayIcon(self.windowIcon(), self)
+        self.tray.setToolTip(self.windowTitle())
+        tray_menu = QMenu(self)
+        tray_menu.addAction("Show FootageFinder", self.restore_from_tray)
+        tray_menu.addAction("Quit", self.quit_from_tray)
+        self.tray.setContextMenu(tray_menu)
+        self.tray.activated.connect(self.tray_activated)
         self.resize(1400, 880)
         self.settings = None
         if not no_profile:
@@ -1405,6 +1415,31 @@ class Window(QMainWindow):
         self.sort.setCurrentText("Name")
         self.change_order()
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and self.isMinimized():
+            QTimer.singleShot(0, self, self.minimize_to_tray)
+
+    def minimize_to_tray(self):
+        if self.isVisible() and self.isMinimized() and QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray.show()
+            self.hide()
+
+    def tray_activated(self, reason):
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self.restore_from_tray()
+
+    def restore_from_tray(self):
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.tray.hide()
+
+    def quit_from_tray(self):
+        if self.close():
+            QApplication.quit()
+
     def closeEvent(self, event):
         if self.labels.manager is not None and self.labels.manager.busy():
             self.labels.manage_models()
@@ -1415,6 +1450,7 @@ class Window(QMainWindow):
         ):
             event.ignore()
             return
+        self.tray.hide()
         if self.update_dialog is not None:
             self.update_dialog.close()
         self.stop.set()

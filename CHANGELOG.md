@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-18
+
+### Added
+
+- Added automatic minimize to the system tray on supported desktops. Scans continue in the background. Click the tray icon or choose **Show FootageFinder** to restore the window.
+
 ## [0.19.1] - 2026-12-18
 
 ### Changed

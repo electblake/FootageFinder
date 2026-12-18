@@ -12,6 +12,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 from PySide6.QtCore import (
+    QEvent,
     QEventLoop,
     QMimeData,
     QPoint,
@@ -36,6 +37,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QStyleOptionViewItem,
+    QSystemTrayIcon,
 )
 from test_library import raised_arm, standing_pose, write_clip
 
@@ -95,6 +97,65 @@ class SessionTest(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(window.ready)
         return window
+
+    def tray_window(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        w = Window([], data=root, config=root)
+        self.addCleanup(w.close)
+        w.setAttribute(Qt.WA_DontShowOnScreen)
+        w.show()
+        return w
+
+    @patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True)
+    @patch.object(QApplication, "quit")
+    def test_tray_restore_and_quit(self, quit_app, available):
+        w = self.tray_window()
+        show = self.enterContext(patch.object(w.tray, "show"))
+        hide = self.enterContext(patch.object(w.tray, "hide"))
+        restore, quit_action = w.tray.contextMenu().actions()
+
+        def minimize():
+            w.showMinimized()
+            self.app.sendPostedEvents(w, QEvent.Type.MetaCall)
+            self.assertTrue(w.isHidden())
+
+        w.showMaximized()
+        minimize()
+        show.assert_called_once()
+        self.assertFalse(w.stop.is_set())
+        w.tray.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
+        self.assertTrue(w.isVisible() and w.isMaximized())
+        self.assertFalse(w.isMinimized())
+        hide.assert_called_once()
+        w.showNormal()
+        minimize()
+        restore.trigger()
+        self.assertTrue(w.isVisible())
+        self.assertFalse(w.isMinimized() or w.isMaximized())
+        minimize()
+        with patch.object(w, "packing", True):
+            quit_action.trigger()
+        quit_app.assert_not_called()
+        self.assertEqual(hide.call_count, 2)
+        quit_action.trigger()
+        quit_app.assert_called_once()
+        self.assertEqual(hide.call_count, 3)
+        self.assertTrue(w.settings.contains("geometry"))
+        self.assertFalse(any(thread.isRunning() for thread in w.threads))
+
+    @patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False)
+    def test_minimize_without_tray_and_close_before_hide(self, available):
+        w = self.tray_window()
+        show = self.enterContext(patch.object(w.tray, "show"))
+        w.showMinimized()
+        self.app.sendPostedEvents(w, QEvent.Type.MetaCall)
+        self.assertTrue(w.isVisible() and w.isMinimized())
+        available.return_value = True
+        w.showNormal()
+        w.showMinimized()
+        w.close()
+        self.app.sendPostedEvents(w, QEvent.Type.MetaCall)
+        show.assert_not_called()
 
     def wait_for(self, condition):
         deadline = monotonic() + 15
