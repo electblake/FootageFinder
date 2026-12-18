@@ -386,7 +386,6 @@ class Colors(FilterPanel):
 
 
 class Labels(FilterPanel):
-    requested = Signal(int, str, str, object)
     models_changed = Signal()
 
     def __init__(self, data, enabled, current, settings):
@@ -409,7 +408,7 @@ class Labels(FilterPanel):
         self.detector = QComboBox()
         self.detector.setAccessibleName("YOLO label model")
         self.detector.setToolTip(
-            "Used for label detection in all folders or on the selected file. New models download on first use. Labels from earlier models are kept."
+            "Used for label detection in enabled source folders. New models download on first use. Labels from earlier models are kept."
         )
         self.layout().insertWidget(0, self.detector)
         self.manage = QPushButton("Manage YOLO")
@@ -417,14 +416,7 @@ class Labels(FilterPanel):
         self.layout().insertWidget(1, self.manage)
         self.run_all = QPushButton("Detect Labels")
         self.run_all.setToolTip("Detect labels in enabled source folders using the selected model.")
-        self.run = QPushButton("Label selected media")
-        self.run.setToolTip(
-            "Run YOLO on the selected image or all sampled video frames"
-        )
-        self.run.setEnabled(False)
-        self.layout().addWidget(self.run)
         self.layout().addWidget(self.run_all)
-        self.run.clicked.connect(self.label_selected)
         self.detector.currentIndexChanged.connect(self.select_model)
         self.set_models(enabled, current)
 
@@ -472,15 +464,6 @@ class Labels(FilterPanel):
             self.manager.deleteLater()
             self.manager = None
 
-    def label_selected(self):
-        self.run.setEnabled(False)
-        self.requested.emit(
-            self.media["media"],
-            self.media["path"],
-            self.media["kind"],
-            self.yolo.run(self.detector.currentData()),
-        )
-
     def set_index(self, index):
         self.index = dict(sorted(index.items(), key=lambda pair: (-pair[1]["count"], pair[0])))
         self.populate()
@@ -489,20 +472,8 @@ class Labels(FilterPanel):
         yield from self.index
         yield from sorted((self.included | self.excluded) - self.index.keys())
 
-    def selected(self, item):
-        super().selected(item)
-        self.update_run()
-
     def update_run(self):
         self.run_all.setEnabled(bool(self.label_models) and not self.processing and not self.packing)
-        done = (
-            self.media is not None
-            and self.detector.currentData() in self.media["complete_models"]
-        )
-        self.run.setText(
-            "Already labeled with this model" if done else "Label selected media"
-        )
-        self.run.setEnabled(bool(self.label_models) and self.media is not None and not done and not self.packing)
 
     def caption(self, key):
         count = self.index[key]["count"] if key in self.index else 0

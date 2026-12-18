@@ -1,4 +1,4 @@
-from PySide6.QtCore import QPointF, QSignalBlocker, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QSignalBlocker, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout
 
@@ -35,12 +35,10 @@ def skeleton(points):
 
 
 class Poses(FilterControls):
-    requested = Signal(int, str, str, object)
 
     def __init__(self, labels, current, distance):
         super().__init__()
         self.labels = labels
-        self.media = None
         self.groups = None
         self.index = {}
         layout = QVBoxLayout(self)
@@ -88,11 +86,8 @@ class Poses(FilterControls):
         actions.addWidget(self.clear)
         layout.addLayout(actions)
         self.populate()
-        self.run = QPushButton("Detect poses in selected media")
         self.run_all = QPushButton("Detect Poses")
-        self.layout().addWidget(self.run)
         self.layout().addWidget(self.run_all)
-        self.run.clicked.connect(self.detect_selected)
         self.detector.currentIndexChanged.connect(self.update_run)
         self.set_models(current)
         labels.models_changed.connect(self.reload_models)
@@ -117,16 +112,6 @@ class Poses(FilterControls):
         name = self.detector.currentData()
         available = name is not None and not self.labels.processing and not self.labels.packing
         self.run_all.setEnabled(available)
-        self.run.setEnabled(available and self.media is not None and name not in self.media["complete_poses"])
-
-    def detect_selected(self):
-        self.run.setEnabled(False)
-        self.requested.emit(self.media["media"], self.media["path"], self.media["kind"],
-                            self.yolo.run(self.detector.currentData()))
-
-    def selected(self, item):
-        self.media = item
-        self.update_run()
 
     def distance_changed(self, value):
         self.distance_value.setText(f"{value / 100:.2f}")

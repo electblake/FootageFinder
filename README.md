@@ -45,7 +45,7 @@ Opening folders or clicking **Refresh Media** loads photos, video samples, previ
 - **Detect Faces** uses the confidence set in **Casting**.
 - **Detect Labels** uses the model selected in **Labels**.
 
-Both actions include new files in enabled source folders and reuse completed work. **Label selected media** in Labels processes only the current file.
+Both actions include new files in enabled source folders and reuse completed work.
 
 ## Manage YOLO models
 
@@ -65,11 +65,11 @@ Use trusted Ultralytics checkpoints (`.pt`) or ONNX exports with embedded task a
 
 ## Classify images and video frames
 
-In **Labels**, select a classification model such as **YOLO11n (ImageNet)**. Use **Label selected media** for one file or **Detect Labels** for all enabled sources. The classifier scores a center crop of each photo or sampled frame. The highest-scoring class becomes a searchable label. A video can have several labels from different frames. Classification applies to the image as a whole and does not locate individual objects.
+In **Labels**, select a classification model such as **YOLO11n (ImageNet)**. Use **Detect Labels** for all enabled sources. The classifier scores a center crop of each photo or sampled frame. The highest-scoring class becomes a searchable label. A video can have several labels from different frames. Classification applies to the image as a whole and does not locate individual objects.
 
 ## Filter by pose
 
-In **Poses**, choose a COCO model with 17 human joints. Use **Detect poses in selected media** or **Detect Poses** for all enabled sources. Each group shows a representative skeleton and the number of matching files. Multiple people or sampled frames in the same group count once per file. One file can appear in several groups.
+In **Poses**, choose a COCO model with 17 human joints. Use **Detect Poses** for all enabled sources. Each group shows a representative skeleton and the number of matching files. Multiple people or sampled frames in the same group count once per file. One file can appear in several groups.
 
 Drag **Pose distance** left to split groups or right to merge them. The slider cuts a cached hierarchy without running detection again. FootageFinder compares the directions of 12 arm, leg and torso segments, so moving or resizing the person in the image preserves the pose. It keeps left and right distinct. A segment needs both joints at 50% confidence or higher. Poses with fewer than three usable segments remain in preview details only.
 

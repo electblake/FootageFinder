@@ -274,7 +274,6 @@ class Window(QMainWindow):
             lambda: self.sources.auto_labels.setEnabled(bool(self.labels.label_models))
         )
         self.labels.run_all.clicked.connect(self.run_labels)
-        self.labels.requested.connect(self.indexer.relabel)
         self.labels.changed.connect(self.refresh)
         self.color_filters = Colors(self.preference("colors/distance", 12))
         self.color_filters.changed.connect(self.refresh)
@@ -306,7 +305,6 @@ class Window(QMainWindow):
         for name in self.preference("panelOrder", list(panels)):
             index = self.tabs.addTab(panels[name], name)
             self.tabs.tabBar().setTabData(index, name)
-        self.poses.requested.connect(self.indexer.pose_selected)
         self.poses.run_all.clicked.connect(self.run_poses)
         self.poses.changed.connect(self.refresh)
         if self.settings is not None:
@@ -925,8 +923,6 @@ class Window(QMainWindow):
     def selected(self):
         item = self.grid.current()
         self.preview.display(item)
-        self.labels.selected(item)
-        self.poses.selected(item)
         self.color_filters.selected(item)
         self.groups.selected(item)
         self.similar.setEnabled(bool(item))

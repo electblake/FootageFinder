@@ -1251,10 +1251,12 @@ class SessionTest(unittest.TestCase):
                 (w.sources.widget(), w.sources.stop),
                 (w.tabs.widget(0), w.run_casting),
                 (w.labels, w.labels.run_all),
+                (w.poses, w.poses.run_all),
             ):
                 layout = panel.layout()
                 self.assertIs(layout.itemAt(layout.count() - 1).widget(), action)
-            self.assertIs(w.labels.layout().itemAt(w.labels.layout().count() - 2).widget(), w.labels.run)
+            for button in w.tabs.findChildren(QPushButton):
+                self.assertNotIn("selected media", button.text().lower())
             self.assertEqual(w.run_casting.text(), "Detect Faces")
             self.assertEqual(w.labels.run_all.text(), "Detect Labels")
             w.labels.run_all.click()
@@ -1305,16 +1307,14 @@ class SessionTest(unittest.TestCase):
         joints = standing_pose()
         with patch("footagefinder.catalog.Models") as models:
             poses = models.return_value.poses
-            poses.return_value = [(0.9, [0, 0, 80, 80], joints)]
-            panel.run.click()
-            self.wait_for(lambda: len(panel.index) == 1 and not panel.run.isEnabled())
-            self.assertEqual(poses.call_args.args[1], "yolo11n-pose.onnx")
             similar = joints.copy()
             similar[9, 0] -= 5
-            poses.side_effect = [[(0.9, [0, 0, 80, 80], similar)],
+            poses.side_effect = [[(0.9, [0, 0, 80, 80], joints)],
+                                 [(0.9, [0, 0, 80, 80], similar)],
                                  [(0.9, [0, 0, 80, 80], raised_arm())]]
             panel.run_all.click()
             self.wait_for(lambda: not w.scanning and len(panel.index) == 2)
+            self.assertEqual(poses.call_args.args[1], "yolo11n-pose.onnx")
             self.assertEqual(poses.call_count, 3)
         self.assertFalse(w.labels.index)
         self.assertEqual(len(panel.model.keys), 2)
@@ -1435,7 +1435,6 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(panel.detector.count(), 0)
             self.assertFalse(w.sources.auto_labels.isEnabled())
             self.assertFalse(panel.run_all.isEnabled())
-            self.assertFalse(panel.run.isEnabled())
         w.close()
         w = self.open_window([str(source)])
         self.addCleanup(w.close)
@@ -1467,7 +1466,6 @@ class SessionTest(unittest.TestCase):
         self.assertTrue(panel.manager.isVisible())
         panel.manager.accept()
         self.assertFalse(panel.run_all.isEnabled())
-        self.assertFalse(panel.run.isEnabled())
         w.set_packing(False)
         self.assertTrue(panel.run_all.isEnabled())
 
@@ -1569,12 +1567,10 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(w.grid.current()["object_models"], [OBJECT_MODEL])
         with patch("footagefinder.catalog.Models") as models:
             models.return_value.objects.return_value = [("Person", 0.9, [0, 0, 1, 1])]
-            w.labels.run.click()
-            self.wait_for(lambda: second in w.grid.current()["object_models"])
+            w.labels.run_all.click()
+            self.wait_for(lambda: not w.scanning and second in w.grid.current()["object_models"])
             self.assertEqual(models.return_value.objects.call_args.args[1], second)
-            self.assertFalse(w.labels.run.isEnabled())
             detector.setCurrentIndex(detector.findData(OBJECT_MODEL))
-            self.assertFalse(w.labels.run.isEnabled())
             detector.setCurrentIndex(detector.findData(second))
             self.assertEqual(
                 set(w.grid.current()["object_models"]), {second, OBJECT_MODEL}
@@ -1584,7 +1580,7 @@ class SessionTest(unittest.TestCase):
             self.addCleanup(w.close)
             self.assertEqual(w.labels.detector.currentData(), second)
             self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 3)
-            self.assertEqual(models.return_value.objects.call_count, 1)
+            self.assertEqual(models.return_value.objects.call_count, 3)
             w.labels.run_all.click()
             self.wait_for(lambda: not w.scanning)
             self.assertEqual(models.return_value.objects.call_count, 3)
