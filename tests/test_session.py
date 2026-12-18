@@ -98,8 +98,7 @@ class SessionTest(unittest.TestCase):
         self.assertTrue(window.ready)
         return window
 
-    def tray_window(self):
-        root = Path(self.enterContext(TemporaryDirectory()))
+    def tray_window(self, root):
         w = Window([], data=root, config=root)
         self.addCleanup(w.close)
         w.setAttribute(Qt.WA_DontShowOnScreen)
@@ -109,7 +108,7 @@ class SessionTest(unittest.TestCase):
     @patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True)
     @patch.object(QApplication, "quit")
     def test_tray_restore_and_quit(self, quit_app, available):
-        w = self.tray_window()
+        w = self.tray_window(Path(self.enterContext(TemporaryDirectory())))
         show = self.enterContext(patch.object(w.tray, "show"))
         hide = self.enterContext(patch.object(w.tray, "hide"))
         restore, quit_action = w.tray.contextMenu().actions()
@@ -143,9 +142,29 @@ class SessionTest(unittest.TestCase):
         self.assertTrue(w.settings.contains("geometry"))
         self.assertFalse(any(thread.isRunning() for thread in w.threads))
 
+    @patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True)
+    def test_minimize_to_tray_preference(self, available):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        w = self.tray_window(root)
+        view = next(a.menu() for a in w.menuBar().actions() if a.text() == "&View")
+        action = next(a for a in view.actions() if a.text() == "Minimize to Tray")
+        self.assertTrue(action.isCheckable() and action.isChecked())
+        action.trigger()
+        w.showMinimized()
+        self.app.sendPostedEvents(w, QEvent.Type.MetaCall)
+        self.assertTrue(w.isVisible() and w.isMinimized())
+        self.assertFalse(w.tray.isVisible())
+        w.close()
+
+        reopened = self.tray_window(root)
+        self.assertFalse(reopened.tray_action.isChecked())
+        reopened.tray_action.trigger()
+        reopened.close()
+        self.assertTrue(self.tray_window(root).tray_action.isChecked())
+
     @patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False)
     def test_minimize_without_tray_and_close_before_hide(self, available):
-        w = self.tray_window()
+        w = self.tray_window(Path(self.enterContext(TemporaryDirectory())))
         show = self.enterContext(patch.object(w.tray, "show"))
         w.showMinimized()
         self.app.sendPostedEvents(w, QEvent.Type.MetaCall)

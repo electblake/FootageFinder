@@ -132,6 +132,9 @@ class Window(QMainWindow):
             )
         view = self.menuBar().addMenu("&View")
         view.addAction("&Theme...", self.show_theme)
+        self.tray_action = view.addAction("Minimize to Tray")
+        self.tray_action.setCheckable(True)
+        self.tray_action.setChecked(self.preference("minimizeToTray", True))
         self.preview = PreviewDetails(self)
         self.addDockWidget(Qt.RightDockWidgetArea, self.preview)
         view.addAction(self.preview.toggleViewAction())
@@ -1421,7 +1424,12 @@ class Window(QMainWindow):
             QTimer.singleShot(0, self, self.minimize_to_tray)
 
     def minimize_to_tray(self):
-        if self.isVisible() and self.isMinimized() and QSystemTrayIcon.isSystemTrayAvailable():
+        if (
+            self.tray_action.isChecked()
+            and self.isVisible()
+            and self.isMinimized()
+            and QSystemTrayIcon.isSystemTrayAvailable()
+        ):
             self.tray.show()
             self.hide()
 
@@ -1482,6 +1490,7 @@ class Window(QMainWindow):
                 self.settings.setValue(f"{prefix}/excluded", sorted(excluded))
 
     def save_profile(self):
+        self.settings.setValue("minimizeToTray", self.tray_action.isChecked())
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("dockState", self.saveState())
         self.settings.setValue("preview/split", self.preview.split.saveState())

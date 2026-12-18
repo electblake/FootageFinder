@@ -20,6 +20,8 @@ From version 0.7.0 onward, choose **Help → Check for updates… → Check for 
 
 ## Minimize to the system tray
 
+To use normal window minimization, uncheck **View → Minimize to Tray**. FootageFinder remembers your choice between sessions.
+
 On desktops with a system tray, minimizing FootageFinder moves it to the tray by default. Scans keep running. Click the tray icon or choose **Show FootageFinder** from its menu to restore the window. To exit, choose **Quit** from the tray menu or close the main window.
 
 ## Open folders from File Explorer

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added **View → Minimize to Tray**. It starts checked and remembers your choice between sessions.
+
 ## [0.20.0] - 2026-12-18
 
 ### Added
