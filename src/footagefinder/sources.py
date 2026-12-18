@@ -93,7 +93,7 @@ class SourceFolders(QDockWidget):
         self.roots.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.roots.foldersDropped.connect(self.add_folders)
         self.roots.setRootIsDecorated(False)
-        self.roots.setHeaderLabels(["Enabled", "Folder", "Recursive", "Subdirs"])
+        self.roots.setHeaderLabels(["Use", "Folder", "Recursive", "Subdirs"])
         header = self.roots.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(QHeaderView.Interactive)
