@@ -50,7 +50,7 @@ class FolderList(QTreeWidget):
 class SourceFolders(QDockWidget):
     changed = Signal()
 
-    def __init__(self, parent, folders, direct_only, frames):
+    def __init__(self, parent, folders, direct_only, frames, scan_threads):
         super().__init__("Source folders", parent)
         self.setObjectName("SourceFolders")
         body = QWidget()
@@ -81,6 +81,10 @@ class SourceFolders(QDockWidget):
         )
         form = QFormLayout()
         form.addRow("Frames per video", self.frame_count)
+        self.scan_threads = QSpinBox()
+        self.scan_threads.setRange(1, 64)
+        self.scan_threads.setValue(scan_threads)
+        form.addRow("Scan threads", self.scan_threads)
         layout.addLayout(form)
         self.refresh_media = QPushButton("Refresh Media")
         self.refresh_media.setToolTip(
@@ -88,6 +92,9 @@ class SourceFolders(QDockWidget):
             "Reuse saved faces and labels without running either detector."
         )
         layout.addWidget(self.refresh_media)
+        self.stop = QPushButton("Stop")
+        self.stop.setEnabled(False)
+        layout.addWidget(self.stop)
 
     def insert_folder(self, path, recursive):
         item = QTreeWidgetItem([path, ""])

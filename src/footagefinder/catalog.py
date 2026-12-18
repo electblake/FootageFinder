@@ -2,7 +2,8 @@ import json
 import os
 import sqlite3
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from functools import cached_property
 from hashlib import sha256
 from io import BytesIO
@@ -132,6 +133,46 @@ def segment_frame(video, stream, index, count):
 def still_image(path):
     with Image.open(path) as source:
         return ImageOps.exif_transpose(source).convert("RGB")
+
+
+def file_digest(path, stop):
+    hasher = sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(1024 * 1024):
+            if stop.is_set():
+                return
+            hasher.update(chunk)
+    return hasher.digest()
+
+
+def image_preview(path, need_pixels):
+    image = still_image(path)
+    size = image.size
+    vector = features(image)
+    rgb = np.asarray(image) if need_pixels else None
+    image.thumbnail((320, 240))
+    return image, size, vector, rgb
+
+
+def video_encoding(path, stop):
+    with av.open(str(path)) as video:
+        stream = video.streams.video[0]
+        size = 0
+        for packet in video.demux(stream):
+            if stop.is_set():
+                return
+            size += packet.size
+        duration = float(stream.duration * stream.time_base)
+        return stream.name, float(stream.average_rate), size * 8 / duration
+
+
+@dataclass
+class ScanFile:
+    path: Path
+    key: tuple
+    cached: sqlite3.Row | None
+    digest: bytes | None = None
+    analysis: Future | None = None
 
 
 def in_sources(path, roots):
@@ -323,11 +364,11 @@ class Catalog:
             (media, media, self.face_confidence),
         ).fetchall()
 
-    def analyze_image(self, media, path):
-        image = still_image(path)
-        self.analyze_frame(media, image, 0, *image.size)
-        rgb = np.asarray(image) if "faces" in self.processors else None
-        self.update_preview(media, image, image.size, 0, features(image))
+    def analyze_image(self, media, preview):
+        image, size, vector, rgb = preview
+        if "objects" in self.processors:
+            self.detect_objects(media, 0, rgb, self.object_model)
+        self.update_preview(media, image, size, 0, vector)
         return rgb
 
     def update_preview(self, media, image, size, duration, vector):
@@ -346,21 +387,6 @@ class Catalog:
                 media,
             ),
         )
-
-    def index_encoding(self, media, path, stop):
-        with av.open(str(path)) as video:
-            stream = video.streams.video[0]
-            size = 0
-            for packet in video.demux(stream):
-                if stop.is_set():
-                    return False
-                size += packet.size
-            duration = float(stream.duration * stream.time_base)
-            self.db.execute(
-                "INSERT INTO video_encoding VALUES(?,?,?,?)",
-                (media, stream.name, float(stream.average_rate), size * 8 / duration),
-            )
-        return True
 
     def analyze_video(self, media, path, count, stop):
         self.db.execute("DELETE FROM video_samples WHERE media=?", (media,))
@@ -460,24 +486,51 @@ class Catalog:
             "INSERT INTO object_runs VALUES(?,?,?)", (media, model, seconds)
         )
 
-    def index(self, path, frame_count, stop, faces):
-        stat = path.stat()
-        key = (str(path), stat.st_size, stat.st_mtime_ns)
-        cached = self.db.execute(
-            "SELECT media FROM files WHERE path=? AND size=? AND modified=?", key
-        ).fetchone()
-        known = cached
-        if not cached:
-            hasher = sha256()
-            with path.open("rb") as source:
-                while chunk := source.read(1024 * 1024):
-                    if stop.is_set():
-                        return False
-                    hasher.update(chunk)
-            digest = hasher.digest()
-            known = self.db.execute(
-                "SELECT id FROM media WHERE digest=?", (digest,)
+    def prepare(self, paths, pool, stop):
+        """Only file reads and per-file computation leave the catalog thread."""
+        files = []
+        hashes = {}
+        for path in paths:
+            stat = path.stat()
+            key = (str(path), stat.st_size, stat.st_mtime_ns)
+            cached = self.db.execute(
+                "SELECT media FROM files WHERE path=? AND size=? AND modified=?", key
             ).fetchone()
+            files.append(ScanFile(path, key, cached))
+            if not cached:
+                hashes[path] = pool.submit(file_digest, path, stop)
+        scheduled = set()
+        for file in files:
+            known = file.cached
+            if not known:
+                file.digest = hashes[file.path].result()
+                if stop.is_set():
+                    break
+                known = self.db.execute(
+                    "SELECT id FROM media WHERE digest=?", (file.digest,)
+                ).fetchone()
+            identity = known[0] if known else file.digest
+            if identity in scheduled:
+                continue
+            scheduled.add(identity)
+            if file.path.suffix.lower() in VIDEOS:
+                if not known or not self.db.execute(
+                    "SELECT 1 FROM video_encoding WHERE media=?", (known[0],)
+                ).fetchone():
+                    file.analysis = pool.submit(video_encoding, file.path, stop)
+            elif not known:
+                file.analysis = pool.submit(image_preview, file.path, bool(self.processors))
+        return files
+
+    def index(self, file, frame_count, stop, faces):
+        path = file.path
+        # Earlier files in this batch may have committed the same digest.
+        known = file.cached or self.db.execute(
+            "SELECT id FROM media WHERE digest=?", (file.digest,)
+        ).fetchone()
+        analysis = file.analysis.result() if file.analysis is not None else None
+        if stop.is_set():
+            return False
         with self.db:
             video = path.suffix.lower() in VIDEOS
             kind = "Video" if video else "Image"
@@ -485,7 +538,7 @@ class Catalog:
                 media = known[0]
             else:
                 media = self.db.execute(
-                    "INSERT INTO media(digest,kind) VALUES(?,?)", (digest, kind)
+                    "INSERT INTO media(digest,kind) VALUES(?,?)", (file.digest, kind)
                 ).lastrowid
             changed = not known
             if video:
@@ -496,18 +549,16 @@ class Catalog:
                 if changed and not self.analyze_video(media, path, frame_count, stop):
                     self.db.rollback()
                     return False
-                if not self.db.execute(
-                    "SELECT 1 FROM video_encoding WHERE media=?", (media,)
-                ).fetchone():
-                    if not self.index_encoding(media, path, stop):
-                        self.db.rollback()
-                        return False
+                if file.analysis is not None:
+                    self.db.execute(
+                        "INSERT INTO video_encoding VALUES(?,?,?,?)", (media, *analysis)
+                    )
                     changed = True
             elif not known:
-                rgb = self.analyze_image(media, path)
-            if not cached:
+                rgb = self.analyze_image(media, analysis)
+            if not file.cached:
                 self.db.execute(
-                    "INSERT OR REPLACE INTO files VALUES(?,?,?,?)", (*key, media)
+                    "INSERT OR REPLACE INTO files VALUES(?,?,?,?)", (*file.key, media)
                 )
             if known and "objects" in self.processors:
                 changed = self.label_missing(media, path, kind, self.object_model, stop) or changed
@@ -596,14 +647,16 @@ class Catalog:
             progress(len(cached), total, 0)
         new = 0
         faces = FaceQueue(self, 1)
-        for path in pending:
-            if stop.is_set():
-                break
-            new += self.index(path, frame_count, stop, faces)
-            if stop.is_set():
-                break
-            cached.append(path)
-            progress(len(cached), total, new)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for path in pending:
+                if stop.is_set():
+                    break
+                file, = self.prepare([path], pool, stop)
+                new += self.index(file, frame_count, stop, faces)
+                if stop.is_set():
+                    break
+                cached.append(path)
+                progress(len(cached), total, new)
         faces.finish()
         self.set_scope(cached)
         return new

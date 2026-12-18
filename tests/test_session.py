@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from test_library import write_clip
 
 from footagefinder import APP_ICON
-from footagefinder.catalog import DATA, Catalog, discover_sources, jpeg
+from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview, jpeg
 from footagefinder.grid import MediaGrid
 from footagefinder.labels import Colors
 from footagefinder.models import OBJECT_MODEL
@@ -778,7 +778,9 @@ class SessionTest(unittest.TestCase):
             self.wait_for(lambda: started.is_set() and w.grid.cards.rowCount() == 1)
             self.assertTrue(w.scanning)
             w.grid.setCurrentIndex(w.grid.cards.index(0))
-            w.activity.cancel.click()
+            self.assertTrue(w.sources.stop.isEnabled())
+            w.sources.stop.click()
+            self.assertFalse(w.activity.cancel.isEnabled())
             self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
             self.assertEqual(w.grid.current()["title"], "known.png")
             self.assertEqual(Path(w.grid.cards.items[0]["path"]), source / "known.png")
@@ -786,6 +788,7 @@ class SessionTest(unittest.TestCase):
             self.assertIn("stop requested phase=discovery", w.activity.output.toPlainText())
             self.assertIn("stopped phase=discovery sources=1", w.activity.output.toPlainText())
             self.assertTrue(w.sources.refresh_media.isEnabled())
+            self.assertFalse(w.sources.stop.isEnabled())
 
         w.sources.refresh_media.click()
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
@@ -1062,9 +1065,12 @@ class SessionTest(unittest.TestCase):
             ]
             self.assertEqual(w.sources.refresh_media.text(), "Refresh Media")
             self.assertEqual(w.dockWidgetArea(w.sources), Qt.LeftDockWidgetArea)
-            self.assertEqual(w.sources.findChildren(QPushButton), [w.sources.refresh_media])
+            self.assertEqual(w.sources.findChildren(QPushButton), [w.sources.refresh_media, w.sources.stop])
+            self.assertFalse(w.sources.stop.isEnabled())
+            source_layout = w.sources.widget().layout()
+            self.assertIs(source_layout.itemAt(source_layout.count() - 2).widget(), w.sources.refresh_media)
             for panel, action in (
-                (w.sources.widget(), w.sources.refresh_media),
+                (w.sources.widget(), w.sources.stop),
                 (w.tabs.widget(0), w.run_casting),
                 (w.labels, w.labels.run_all),
             ):
@@ -1128,6 +1134,76 @@ class SessionTest(unittest.TestCase):
             self.wait_for(lambda: not w.scanning)
             self.assertEqual(models.return_value.objects.call_count, 3)
             models.return_value.faces.assert_not_called()
+
+    def test_parallel_media_scan(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "photos"
+        source.mkdir()
+        w = Window([], data=self.config, config=self.config)
+        self.addCleanup(w.close)
+        self.assertEqual(w.sources.scan_threads.value(), 1)
+        self.assertFalse(w.sources.stop.isEnabled())
+        w.sources.scan_threads.setValue(2)
+        for name, color in (("a", "red"), ("b", "blue"), ("c", "green"), ("d", "green")):
+            Image.new("RGB", (96, 96), color).save(source / f"{name}.png")
+        barrier = Barrier(2, timeout=5)
+        workers = set()
+
+        def preview(path, pixels):
+            if path.stem in ("a", "b"):
+                workers.add(get_ident())
+                barrier.wait()
+            return image_preview(path, pixels)
+
+        with patch("footagefinder.catalog.image_preview", side_effect=preview) as prepare:
+            w.sources.add_folders([str(source)])
+            self.assertTrue(w.sources.stop.isEnabled())
+            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
+            self.assertEqual(prepare.call_count, 3)
+        self.assertEqual(len(workers), 2)
+        self.assertEqual(len({item["media"] for item in w.grid.cards.items}), 3)
+        self.assertFalse(w.sources.stop.isEnabled())
+        w.close()
+        reopened = self.open_window([])
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.sources.scan_threads.value(), 2)
+        self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 4)
+        self.assertIn("4 reused", reopened.activity.status.text())
+
+    def test_stop_parallel_media_scan(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "photos"
+        source.mkdir()
+        Image.new("RGB", (96, 96), "red").save(source / "known.png")
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+        w.sources.scan_threads.setValue(2)
+        for color in ("blue", "green", "white"):
+            Image.new("RGB", (96, 96), color).save(source / f"{color}.png")
+        release = Event()
+        self.addCleanup(release.set)
+        started = Event()
+        barrier = Barrier(2, action=started.set, timeout=5)
+
+        def preview(path, pixels):
+            barrier.wait()
+            release.wait(10)
+            return image_preview(path, pixels)
+
+        with patch("footagefinder.catalog.image_preview", side_effect=preview) as prepare:
+            w.sources.refresh_media.click()
+            self.wait_for(started.is_set)
+            w.sources.stop.click()
+            self.assertFalse(w.sources.stop.isEnabled())
+            self.assertFalse(w.activity.cancel.isEnabled())
+            release.set()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(prepare.call_count, 2)
+            self.assertEqual([i["title"] for i in w.grid.cards.items], ["known.png"])
+        w.sources.refresh_media.click()
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
+        self.assertIn("3 updated, 1 reused", w.activity.status.text())
 
     def test_parallel_face_detection(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))

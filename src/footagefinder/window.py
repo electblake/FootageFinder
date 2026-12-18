@@ -84,7 +84,7 @@ class Window(QMainWindow):
     deleteRequested = Signal(object, object, object)
     regroupRequested = Signal(int)
     nameRequested = Signal(object, str)
-    scanRequested = Signal(object, object, int, int, str, float, int, object)
+    scanRequested = Signal(object, object, int, int, str, float, int, int, object)
     queryRequested = Signal(object, object)
     closing = Signal()
 
@@ -172,7 +172,8 @@ class Window(QMainWindow):
         saved_folders = self.preference("folders", [])
         direct_only = {Path(p) for p in self.preference("nonRecursiveFolders", [])}
         self.sources = SourceFolders(
-            self, roots or saved_folders, direct_only, self.preference("framesPerVideo", 1)
+            self, roots or saved_folders, direct_only, self.preference("framesPerVideo", 1),
+            self.preference("scanThreads", 1),
         )
         self.addDockWidget(Qt.LeftDockWidgetArea, self.sources)
         self.resizeDocks([self.sources], [252], Qt.Horizontal)
@@ -184,6 +185,7 @@ class Window(QMainWindow):
         self.sources.changed.connect(self.sources_changed)
         self.sources.refresh_media.clicked.connect(self.load_media)
         self.activity.cancel.clicked.connect(self.stop_scan)
+        self.sources.stop.clicked.connect(self.stop_scan)
         same_session = (
             not no_profile
             and self.sources.folders() == saved_folders
@@ -625,6 +627,7 @@ class Window(QMainWindow):
 
     def set_processing(self, active):
         self.scanning = active
+        self.sources.stop.setEnabled(active)
         self.activity.cancel.setEnabled(active)
         self.activity.cancel.setVisible(active)
         for control in (self.sources.refresh_media, self.run_casting, self.labels.run_all):
@@ -651,6 +654,7 @@ class Window(QMainWindow):
         self.path_filters.set_roots(self.scan_roots)
         self.scan_trace(
             f"start sources={len(self.scan_roots)} frames={self.sources.frame_count.value()} "
+            f"scan_threads={self.sources.scan_threads.value()} "
             f"processors={sorted(processors)} model={self.labels.detector.currentData()!r} "
             f"face_confidence={self.applied_confidence} face_threads={self.face_threads.value()} "
             f"distance={self.distance.value()} in_memory={self.indexer.in_memory}"
@@ -665,10 +669,13 @@ class Window(QMainWindow):
             self.labels.detector.currentData(),
             self.applied_confidence,
             self.face_threads.value(),
+            self.sources.scan_threads.value(),
             processors,
         )
 
     def stop_scan(self):
+        self.sources.stop.setEnabled(False)
+        self.activity.cancel.setEnabled(False)
         self.stop.set()
         self.scan_trace(f"stop requested phase={'discovery' if self.scan_counts is None else 'indexing'}")
         self.activity.status.setText(f"Stopping {self.task.lower()}")
@@ -1292,6 +1299,7 @@ class Window(QMainWindow):
         self.settings.setValue("casting/faceConfidence", self.face_confidence.value())
         self.settings.setValue("faceDistance", self.distance.value())
         self.settings.setValue("framesPerVideo", self.sources.frame_count.value())
+        self.settings.setValue("scanThreads", self.sources.scan_threads.value())
         self.settings.setValue("panel", self.tabs.currentIndex())
         self.settings.setValue("casting/mode", self.mode.currentIndex())
         self.settings.setValue("labels/mode", self.labels.mode.currentIndex())

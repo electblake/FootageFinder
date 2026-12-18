@@ -28,7 +28,9 @@ Open **View > Source folders** to show the dock. Drag one or more folders from F
 
 **File > Add folder** scans only files directly in the folder. Check **Recursive** to include all its subfolders. To include just a few subfolders, leave the parent unchecked and add those subfolders as separate rows. Changes refresh the grid immediately, and each setting is saved with your sources.
 
-When you open FootageFinder or add a folder, the grid shows cached media from the current sources while discovery runs. Once discovery finishes, the grid drops missing files and adds new media as it is processed. **Stop** in **Activity** during discovery keeps the cached view. Use **Refresh Media** to check the folders again.
+When you open FootageFinder or add a folder, the grid shows cached media from the current sources while discovery runs. Once discovery finishes, the grid drops missing files and adds new media as it is processed. Use **Stop** in **Source folders** or **Activity** to stop a scan or detection run. Use **Refresh Media** to check the folders again.
+
+**Scan threads** sets how many files can be hashed, prepared for image previews or read for video bitrate in parallel. It defaults to one and takes effect on the next scan. Higher values can increase memory and disk usage.
 
 Opening folders or clicking **Refresh Media** loads photos, video samples, previews, colors and visual similarity data. Saved faces and labels appear automatically. Run detection from the bottom of the corresponding tab.
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added **Stop** below **Refresh Media** and a saved **Scan threads** setting in **Source folders**. Scans default to one thread.
+
 ### Changed
 
 - Made **Path filters** start with all folders checked. Unchecking a name hides files in matching folders and, with **Recursive** enabled, their subfolders.
