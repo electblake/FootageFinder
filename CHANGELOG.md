@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-17
+
 ### Added
 
+- Added the **Poses** tab to detect and group similar body positions in photos and sampled video frames. Each group shows a representative skeleton and a file count.
+- Added **Pose distance** to split or merge groups without rerunning detection. Click a group to include its files or Ctrl+click to exclude them.
+- Added image classification to **Labels**. The highest-scoring class for each photo or sampled frame becomes a searchable label.
+- Added a **Task** column and on-demand downloads for YOLOv8, YOLO11 and YOLO26 pose and classification models in **Manage YOLO**.
 - Added drag-and-drop reordering for **Filters** tabs. FootageFinder remembers the tab order between sessions.
 
 ## [0.14.0] - 2026-12-17
