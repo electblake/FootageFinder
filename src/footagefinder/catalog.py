@@ -122,10 +122,13 @@ def palette(image):
     )
 
 
-def segment_frame(video, stream, index, count):
+def segment_frame(video, stream, index, count, keyframes):
     """Read the frame displayed at the center of zero-based segment index."""
     target = stream.start_time + stream.duration * (2 * index + 1) // (2 * count)
-    video.seek(target, stream=stream, backward=True)
+    # Fragmented MP4 seeks can land on a non-key packet. Choose the keyframe
+    # by presentation time, then seek by decode time to account for B-frames.
+    start = max((pts, dts) for pts, dts in keyframes if pts <= target)[1]
+    video.seek(start, stream=stream, backward=True)
     for frame in video.decode(stream):
         if frame.pts > target:
             break
@@ -145,12 +148,12 @@ def scan_result(job, stop):
     return job.result()
 
 
-def video_samples(path, count):
+def video_samples(path, count, keyframes):
     with av.open(str(path)) as video:
         stream = video.streams.video[0]
         duration = float(stream.duration * stream.time_base)
         for index in range(count):
-            frame, seconds = segment_frame(video, stream, index, count)
+            frame, seconds = segment_frame(video, stream, index, count, keyframes)
             image = frame.to_image()
             image.thumbnail((960, 960))
             yield (frame.width, frame.height), seconds, jpeg(image, quality=92), duration
@@ -184,12 +187,15 @@ def video_encoding(path, stop):
     with av.open(str(path)) as video:
         stream = video.streams.video[0]
         size = 0
+        keyframes = []
         for packet in video.demux(stream):
             if stop.is_set():
                 return
             size += packet.size
+            if packet.is_keyframe:
+                keyframes.append((packet.pts, packet.dts))
         duration = float(stream.duration * stream.time_base)
-        return stream.name, float(stream.average_rate), size * 8 / duration
+        return (stream.name, float(stream.average_rate), size * 8 / duration), keyframes
 
 
 @dataclass
@@ -559,7 +565,7 @@ class Catalog:
         )
         return True
 
-    def prepare(self, paths, pool, stop):
+    def prepare(self, paths, pool, stop, frame_count):
         """Only file reads and per-file computation leave the catalog thread."""
         files = []
         hashes = {}
@@ -591,7 +597,9 @@ class Catalog:
             scheduled.add(identity)
             if file.path.suffix.lower() in VIDEOS:
                 if not known or not self.db.execute(
-                    "SELECT 1 FROM video_encoding WHERE media=?", (known[0],)
+                    """SELECT 1 FROM video_encoding WHERE media=?
+                    AND (SELECT count(*) FROM video_samples WHERE media=?)=?""",
+                    (known[0], known[0], frame_count),
                 ).fetchone():
                     file.analysis = pool.submit(self.tasks.encoding, file.path)
             elif not known:
@@ -628,7 +636,7 @@ class Catalog:
                     return False
                 if file.analysis is not None:
                     self.db.execute(
-                        "INSERT INTO video_encoding VALUES(?,?,?,?)", (media, *analysis)
+                        "INSERT OR REPLACE INTO video_encoding VALUES(?,?,?,?)", (media, *analysis)
                     )
                     changed = True
             elif not known:
@@ -764,7 +772,7 @@ class Catalog:
         for path in pending:
             if stop.is_set():
                 break
-            files = self.prepare([path], pool, stop)
+            files = self.prepare([path], pool, stop, frame_count)
             if stop.is_set():
                 break
             new += self.index(files[0], frame_count, stop, faces, pool)

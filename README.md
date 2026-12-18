@@ -44,6 +44,8 @@ FootageFinder loads models as needed in a separate process for each run. When th
 
 **Scan threads** sets how many files can be hashed, prepared for image previews or read for video bitrate in parallel. It defaults to one and takes effect on the next scan. Higher values can increase memory and disk usage.
 
+Launching FootageFinder without a folder opens the saved catalog without scanning. Click **Refresh Media** to pick up changes or continue an interrupted scan.
+
 Opening folders or clicking **Refresh Media** loads photos, video samples, previews, colors and visual similarity data. Saved faces, labels, poses and audio results appear automatically. In **Source folders**, enable any combination of **Auto Detect Faces**, **Auto Detect Labels** and **Auto Detect Poses**. All three start off and are saved between sessions. Each detector skips photos and sampled frames it has already processed, even when it found nothing. To try a lower face confidence or a different label or pose model on previously processed media, use the corresponding tab.
 
 - **Detect Faces** uses the confidence set in **Casting**.

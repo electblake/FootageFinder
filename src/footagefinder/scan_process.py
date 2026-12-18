@@ -15,6 +15,7 @@ class ScanTasks:
         self.data = data
         self.stop = Event()
         self.face_lock = Lock()
+        self.keyframes = {}
 
     @cached_property
     def _catalog(self):
@@ -36,7 +37,11 @@ class ScanTasks:
         return self._catalog.file_digest(path, self.stop)
 
     def encoding(self, path):
-        return self._catalog.video_encoding(path, self.stop)
+        result = self._catalog.video_encoding(path, self.stop)
+        if self.stop.is_set():
+            return
+        encoding, self.keyframes[path] = result
+        return encoding
 
     def preview(self, path, need_pixels):
         return self._catalog.image_preview(path, need_pixels)
@@ -47,7 +52,7 @@ class ScanTasks:
     def sample(self, path, index, count):
         # The indexer samples one video at a time, in segment order.
         if index == 0:
-            self.samples = self._catalog.video_samples(path, count)
+            self.samples = self._catalog.video_samples(path, count, self.keyframes.pop(path))
         sample = next(self.samples)
         if index + 1 == count:
             self.samples.close()

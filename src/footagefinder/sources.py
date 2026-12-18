@@ -182,13 +182,13 @@ class SourceFolders(QDockWidget):
 
     def enabled_roots(self):
         return {
-            Path(item.text(self.FOLDER)).resolve(): item.checkState(self.RECURSIVE) == Qt.Checked
+            Path(item.text(self.FOLDER)).absolute(): item.checkState(self.RECURSIVE) == Qt.Checked
             for item in self.source_items() if item.checkState(self.ENABLED) == Qt.Checked
         }
 
     def subdir_roots(self):
         return [
-            Path(item.text(self.FOLDER)).resolve() for item in self.source_items()
+            Path(item.text(self.FOLDER)).absolute() for item in self.source_items()
             if item.checkState(self.ENABLED) == Qt.Checked and item.checkState(self.SUBDIRS) == Qt.Checked
         ]
 

@@ -12,7 +12,7 @@ import av
 import numpy as np
 from PIL import Image
 
-from footagefinder.catalog import DATA, Catalog, discover, features, segment_frame
+from footagefinder.catalog import DATA, Catalog, discover, features, segment_frame, video_encoding
 from footagefinder.models import Models, OBJECT_MODEL, YoloRun, export_detector
 from footagefinder.search import Library, PoseTree, Query
 
@@ -428,6 +428,14 @@ class LibraryTest(unittest.TestCase):
                     self.assertEqual(sorted(i["width"] for i in items), widths)
             db.close()
 
+    def test_midpoint_seeks_by_keyframe_decode_time(self):
+        video = Mock()
+        stream = Mock(start_time=0, duration=200, time_base=0.01)
+        video.decode.return_value = [Mock(pts=80), Mock(pts=99), Mock(pts=102)]
+        frame, seconds = segment_frame(video, stream, 0, 1, [(0, -2), (80, 76), (102, 98)])
+        video.seek.assert_called_once_with(76, stream=stream, backward=True)
+        self.assertEqual((frame.pts, seconds), (99, 0.99))
+
     def test_segment_midpoints_and_resampling(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -448,6 +456,7 @@ class LibraryTest(unittest.TestCase):
                 for packet in stream.encode():
                     output.mux(packet)
 
+            _, keyframes = video_encoding(path, Event())
             with av.open(str(path)) as video:
                 stream = video.streams.video[0]
                 for count, expected in [
@@ -457,7 +466,7 @@ class LibraryTest(unittest.TestCase):
                     (10, [0.3, 0.9, 1.5, 2.1, 2.7, 3.3, 3.9, 4.5, 5.1, 5.7]),
                 ]:
                     times = [
-                        segment_frame(video, stream, i, count)[1] for i in range(count)
+                        segment_frame(video, stream, i, count, keyframes)[1] for i in range(count)
                     ]
                     self.assertEqual(times, expected)
 
@@ -584,7 +593,8 @@ class LibraryTest(unittest.TestCase):
             write_clip(video)
             with av.open(str(video)) as container:
                 stream = container.streams.video[0]
-                frame, timestamp = segment_frame(container, stream, 0, 1)
+                _, keyframes = video_encoding(video, Event())
+                frame, timestamp = segment_frame(container, stream, 0, 1, keyframes)
                 self.assertEqual(timestamp, 3.5)
                 self.assertGreater(frame.to_image().getpixel((0, 0))[1], 115)
             c = Catalog(data)

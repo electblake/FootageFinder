@@ -83,6 +83,7 @@ def row(layout, *widgets):
 
 
 class Window(QMainWindow):
+    restoreRequested = Signal(object, object, int)
     packRequested = Signal(object, str, bool, object, object)
     deleteRequested = Signal(object, object, object)
     regroupRequested = Signal(int)
@@ -155,6 +156,9 @@ class Window(QMainWindow):
         self.regroupRequested.connect(self.worker.regroup)
         self.nameRequested.connect(self.indexer.name_group)
         self.scanRequested.connect(self.indexer.scan)
+        self.restoreRequested.connect(self.indexer.restore)
+        self.indexer.restored.connect(self.catalog_restored)
+        self.indexer.released.connect(self.scan_released)
         self.deleteRequested.connect(self.indexer.delete_files)
         self.packRequested.connect(self.indexer.pack)
         self.indexer.pack_progress.connect(self.pack_progress)
@@ -441,8 +445,27 @@ class Window(QMainWindow):
         self.identities, self.faces = [], []
         self.selected()
         self.show_cast()
-        if self.sources.roots.topLevelItemCount():
+        if roots:
             self.load_media()
+        elif saved_folders:
+            self.scan_roots = self.sources.enabled_roots()
+            self.activity.status.setText("Opening saved catalog")
+            self.restoreRequested.emit(self.scan_roots, self.stop, self.distance.value())
+
+    def catalog_restored(self, stop, paths):
+        if stop is not self.stop:
+            return
+        groups = {}
+        for root in self.sources.subdir_roots():
+            children = {root / p.relative_to(root).parts[0] for p in paths
+                        if root in p.parents and root != p.parent}
+            for child in sorted(children):
+                groups.setdefault(child.name.casefold(), []).append(child)
+        self.subdirs.set_groups(groups)
+        message = f"Saved catalog opened ({len(paths)} reused). Click Refresh Media to scan for changes."
+        self.activity.log(message)
+        self.activity.status.setText(message)
+        self.activity.progress(len(paths), len(paths))
 
     def setup_group_controls(self):
         layout = self.groups.layout()
@@ -772,12 +795,19 @@ class Window(QMainWindow):
                 status += f" · {self.load_rate.status(i, total)}"
             self.activity.status.setText(status)
 
-    def finished(self, stop):
+    def scan_released(self, stop):
         if stop is not self.stop:
             return
         self.set_processing(False)
         self.update_pack_action()
         self.activity.cancel.setText("Stop")
+        self.scan_trace("scan worker released")
+        self.activity.status.setText(f"{self.task} ended")
+
+    def finished(self, stop):
+        if stop is not self.stop:
+            return
+        self.scan_released(stop)
         if self.scan_counts is None:
             self.activity.progress(0, 0)
             self.scan_trace(f"stopped phase=discovery sources={len(self.scan_roots)}")

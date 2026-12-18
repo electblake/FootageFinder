@@ -17,6 +17,8 @@ from .search import Batch, Library, face_tree
 
 
 class Indexer(QObject):
+    restored = Signal(object, object)
+    released = Signal(object)
     progress = Signal(object, int, int, int)
     batch = Signal(object, object)
     finished = Signal(object)
@@ -51,6 +53,26 @@ class Indexer(QObject):
             self.catalog.tasks = self.catalog.models = None
             self.manager = None
 
+    def begin(self, roots, stop, distance):
+        if self.catalog is None:
+            self.catalog = Catalog(self.data, in_memory=self.in_memory)
+        self.stop = stop
+        self.distance = distance
+        self.roots = roots
+        self.updated = set()
+        self.completed = []
+        self.pending = deque()
+        self.waiting = set()
+        self.paths = []
+
+    @Slot(object, object, int)
+    def restore(self, roots, stop, distance):
+        self.begin(roots, stop, distance)
+        self.paths = self.known_paths()
+        self.total = len(self.paths)
+        self.restored.emit(stop, self.paths)
+        self.snapshot()
+
     @Slot(object, object, int, int, object, float, int, int, object, bool, object)
     def scan(
         self, roots, stop, distance, frame_count, yolo, face_confidence, face_threads,
@@ -58,8 +80,7 @@ class Indexer(QObject):
     ):
         self.face_threads = face_threads
         self.scan_threads = scan_threads
-        if self.catalog is None:
-            self.catalog = Catalog(self.data, in_memory=self.in_memory)
+        self.begin(roots, stop, distance)
         self.catalog.processors = processors
         self.catalog.audio_prompts = audio_prompts
         self.catalog.missing_only = missing_only
@@ -67,10 +88,7 @@ class Indexer(QObject):
         self.catalog.pose_model = yolo.pose_model
         self.scan_yolo = yolo
         self.catalog.face_confidence = face_confidence
-        self.stop = stop
-        self.distance = distance
         self.frame_count = frame_count
-        self.roots = roots
         self.advance(stop, first=True)
 
     def plan_scan(self, stop):
@@ -80,11 +98,6 @@ class Indexer(QObject):
         pool = ThreadPoolExecutor(max_workers=1)
         discovery = pool.submit(self.catalog.tasks.discover, roots)
         pool.shutdown(wait=False)
-        self.updated = set()
-        self.completed = []
-        self.pending = deque()
-        self.waiting = set()
-        self.paths = []
         if not stop.is_set():
             self.paths = self.known_paths()
             self.scan_detail.emit(stop, f"catalog known_paths={len(self.paths)}")
@@ -145,6 +158,7 @@ class Indexer(QObject):
         if stop is not self.stop:
             return
         with ExitStack() as cleanup:
+            cleanup.callback(self.released.emit, stop)
             if first:
                 self.start_tasks(cleanup)
                 self.plan_scan(stop)
@@ -159,8 +173,8 @@ class Indexer(QObject):
                 # Only a queued continuation keeps the model sessions alive.
                 cleanup.pop_all()
                 return
+            self.stop_tasks(complete=not stop.is_set())
             cleanup.pop_all()
-        self.stop_tasks(complete=not stop.is_set())
         self.finished.emit(stop)
 
     def index_batch(self, stop):
@@ -171,9 +185,12 @@ class Indexer(QObject):
             started = monotonic()
             for i, path in enumerate(paths, len(self.paths) + 1):
                 self.scan_detail.emit(stop, f"index start file={i}/{self.total} path={path}")
-            for file in self.catalog.prepare(paths, pool, stop):
+            for file in self.catalog.prepare(paths, pool, stop, self.frame_count):
                 if stop.is_set():
                     break
+                self.scan_detail.emit(
+                    stop, f"index processing file={len(self.paths) + 1}/{self.total} path={file.path}"
+                )
                 changed = self.catalog.index(file, self.frame_count, stop, faces, pool)
                 result = "updated" if changed else "interrupted" if stop.is_set() else "reused"
                 self.scan_detail.emit(

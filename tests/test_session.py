@@ -989,6 +989,7 @@ class SessionTest(unittest.TestCase):
     def test_failed_scan_releases_worker(self):
         data = Path(self.enterContext(TemporaryDirectory()))
         indexer = Indexer(data, in_memory=True)
+        released = QSignalSpy(indexer.released)
         workers = []
 
         def fail_batch(stop):
@@ -1000,6 +1001,7 @@ class SessionTest(unittest.TestCase):
                 indexer.scan({}, Event(), 50, 1, YoloRun(None, "CPU", 1), 0.5, 1, 1, set(), False, ())
         self.addCleanup(indexer.catalog.db.close)
         self.assertFalse(workers[0].is_alive())
+        self.assertEqual(released.count(), 1)
         self.assertIsNone(indexer.manager)
         self.assertIsNone(indexer.catalog.models)
 
@@ -1163,7 +1165,14 @@ os._exit(9)
                 self.assertIn("Media refresh stopped", w.activity.status.text())
                 w.close()
 
-            w = self.open_window([])
+            with patch("footagefinder.workers.ScanManager") as manager:
+                w = self.open_window([])
+                manager.assert_not_called()
+            self.assertFalse(w.scanning)
+            self.assertFalse(w.sources.stop.isEnabled())
+            self.assertTrue(w.sources.refresh_media.isEnabled())
+            self.assertEqual(len(w.grid.cards.items), 3)
+            w.sources.refresh_media.click()
             self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 4)
             self.assertIn("3 reused", w.activity.status.text())
             w.sources.refresh_media.click()
