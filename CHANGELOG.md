@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-18
+
+### Added
+
+- Added single-instance support. Launching FootageFinder again restores the existing window from the tray and adds any folders opened from File Explorer or the command line to the current sources.
+- Added drag and drop from the media grid onto **Subdirs** to open **Pack to Folder** with the folder name filled in.
+
+### Changed
+
+- Replaced the symbols in **Subdirs** with folder icons. Background colors show which folders are included or excluded.
+
 ## [0.21.0] - 2026-12-18
 
 ### Added

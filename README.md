@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.21.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.21.0/FootageFinder-Windows-x64-Setup-0.21.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.22.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.22.0/FootageFinder-Windows-x64-Setup-0.22.0.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -19,6 +19,8 @@ From version 0.7.0 onward, choose **Help → Check for updates… → Check for 
 </p>
 
 ## Minimize to the system tray
+
+FootageFinder runs one instance per user. Launching it again restores the existing window, including when it’s in the tray. Folders opened from File Explorer or the command line are added to the current sources.
 
 To use normal window minimization, uncheck **View → Minimize to Tray**. FootageFinder remembers your choice between sessions.
 
@@ -40,7 +42,9 @@ Click a column heading to sort, drag its edge to resize it, or drag the heading 
 
 Check **Subdirs** on an enabled source to show its immediate subfolder names below the search box. Matching names across participating sources share one filter. Hover over a name to see its paths. **Subdirs** leaves scanning unchanged, so check **Recursive** to load media inside those folders.
 
-The **Subdirs** grid wraps to three rows, then scrolls vertically. Click a name to include it (+) or Ctrl+click to exclude it (−). Repeat the same action to turn it off, or use **Clear** to reset the grid. Files can match any included folder or its descendants. Exclusions take priority. **Invert filters** swaps included and excluded folders along with the other filters.
+The **Subdirs** grid wraps to three rows, then scrolls vertically. Click a folder to include it or Ctrl+click to exclude it. The background color shows the filter state. Repeat the same action to turn it off, or use **Clear** to reset the grid. Files can match any included folder or its descendants. Exclusions take priority. **Invert filters** swaps included and excluded folders along with the other filters.
+
+Drag selected media onto a folder to open **Pack to Folder** with its name filled in. Review the preview before confirming. The destination setting still determines where each folder goes. Turn off **Select** first if dragging is set to select files.
 
 When you open FootageFinder or add a folder, the grid shows cached media from the current sources while discovery runs. Once discovery finishes, the grid drops missing files and adds new media as it is processed.
 

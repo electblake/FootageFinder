@@ -122,7 +122,7 @@ class Window(QMainWindow):
         self.packing = False
         self.pack_query = None
         file_menu = self.menuBar().addMenu("&File")
-        self.pack_action = file_menu.addAction("Pack to Folder…", self.show_pack_dialog)
+        self.pack_action = file_menu.addAction("Pack to Folder…", lambda: self.show_pack_dialog())
         self.pack_action.setEnabled(False)
         if self.settings is not None:
             file_menu.addAction("Pack to Folder Settings…", self.show_pack_settings)
@@ -263,6 +263,7 @@ class Window(QMainWindow):
             pack_button,
         ).setStretch(0, 1)
         self.subdirs = Subdirs()
+        self.subdirs.list.packRequested.connect(self.show_pack_dialog)
         middle.addWidget(self.subdirs)
         self.sources.subdirs_changed.connect(self.update_subdirs)
         self.subdirs.changed.connect(self.refresh)
@@ -1141,9 +1142,12 @@ class Window(QMainWindow):
         self.add_source.setEnabled(not active)
         self.menuBar().setEnabled(not active)
 
-    def show_pack_dialog(self):
+    def show_pack_dialog(self, folder_name=""):
         paths = [Path(i.data(Qt.UserRole)["path"]) for i in self.grid.selectedIndexes()]
         dialog = PackToFolderDialog(self, paths, self.scan_roots)
+        if folder_name:
+            dialog.folder_name.setText(folder_name)
+            dialog.folder_name.selectAll()
         dialog.setAttribute(Qt.WA_DeleteOnClose)
 
         def start():

@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import sys
@@ -45,6 +46,7 @@ from footagefinder import APP_ICON
 from footagefinder.activity import LoadRate
 from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview, jpeg, segment_frame
 from footagefinder.grid import MediaGrid
+from footagefinder.instance import Instance
 from footagefinder.labels import Colors
 from footagefinder.models import DETECTORS, OBJECT_MODEL, YoloRun
 from footagefinder.pack import PACK_MERGE, PackToFolderDialog, pack_files, pack_groups
@@ -104,6 +106,43 @@ class SessionTest(unittest.TestCase):
         w.setAttribute(Qt.WA_DontShowOnScreen)
         w.show()
         return w
+
+    def test_second_launch_restores_window_and_forwards_folders(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        w = self.tray_window(root)
+        with patch.object(Path, "home", return_value=root):
+            primary = Instance()
+            second = Instance()
+        self.assertTrue(primary.lock.tryLock(0))
+        self.addCleanup(primary.lock.unlock)
+        self.assertTrue(primary.listen(primary.name))
+        self.addCleanup(primary.close)
+        primary.attach(w)
+        self.assertFalse(second.lock.tryLock(0))
+
+        for folders in ([], [str(root)]):
+            w.hide()
+            with patch.object(w.sources, "add_folders") as add:
+                process = subprocess.Popen(
+                    [sys.executable, "-m", "footagefinder", "--no-profile", *folders],
+                    env={**os.environ, "USERPROFILE": str(root), "HOME": str(root)},
+                )
+                self.addCleanup(process.wait)
+                self.addCleanup(process.terminate)
+                deadline = monotonic() + 10
+                while w.isHidden() and monotonic() < deadline:
+                    QTest.qWait(20)
+                self.assertTrue(w.isVisible())
+                self.assertEqual(process.wait(timeout=5), 0)
+                if folders:
+                    add.assert_called_once_with(folders)
+                else:
+                    add.assert_not_called()
+
+        primary.close()
+        primary.lock.unlock()
+        self.assertTrue(second.lock.tryLock(0))
+        second.lock.unlock()
 
     @patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True)
     @patch.object(QApplication, "quit")
@@ -419,6 +458,46 @@ class SessionTest(unittest.TestCase):
             last = panel.model.index(11)
             view.scrollTo(last)
             self.assertTrue(view.viewport().rect().contains(view.visualRect(last)))
+
+    def test_drop_selection_on_subdir(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        root = self.config / "Media"
+        (root / "Final Cuts").mkdir(parents=True)
+        paths = [root / f"{i}.png" for i in range(2)]
+        for path in paths:
+            Image.new("RGB", (96, 96), "blue").save(path)
+        w = self.open_window([str(root)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
+        next(w.sources.source_items()).setCheckState(3, Qt.Checked)
+        self.wait_for(lambda: w.subdirs.model.keys == ["final cuts"])
+        w.settings.setValue("actions/pack_folder_name", ["Previous"])
+        w.grid.selectAll()
+        view = w.subdirs.list
+        index = view.model().index(0)
+        self.assertEqual(index.data(), "Final Cuts")
+        self.assertFalse(index.data(Qt.DecorationRole).isNull())
+
+        class GridEnter(QDragEnterEvent):
+            def source(self):
+                return w.grid
+
+        data = w.grid.cards.mimeData(w.grid.selectedIndexes())
+        point = QPointF(view.visualRect(index).center())
+        args = (point, Qt.CopyAction, data, Qt.LeftButton, Qt.NoModifier)
+        for event_type in (GridEnter, QDragMoveEvent, QDropEvent):
+            event = event_type(*args)
+            QApplication.sendEvent(view.viewport(), event)
+            self.assertTrue(event.isAccepted())
+            self.app.processEvents()
+        dialog = self.app.activeModalWidget()
+        self.assertIsInstance(dialog, PackToFolderDialog)
+        self.assertCountEqual(dialog.paths, paths)
+        self.assertEqual(dialog.folder_name.text(), "Final Cuts")
+        self.assertIn(str(root / "Final Cuts"), dialog.preview.toPlainText())
+        dialog.reject()
+        self.assertTrue(all(path.exists() for path in paths))
+        self.assertFalse(w.subdirs.included or w.subdirs.excluded)
 
     def test_subdir_filters(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))

@@ -28,11 +28,23 @@ def main() -> None:
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
-    from .window import Window
+    from .instance import Instance
 
     app = QApplication(sys.argv)
     app.setApplicationName("FootageFinder")
+    instance = Instance()
+    if not instance.lock.tryLock(0):
+        sys.exit(instance.notify(args.folders))
+    if not instance.listen(instance.name):
+        sys.exit(instance.serverError().value)
+
+    from .window import Window
+
     app.setWindowIcon(QIcon(str(APP_ICON)))
     window = Window([str(Path(folder)) for folder in args.folders], no_profile=args.no_profile)
+    instance.attach(window)
     window.show()
-    sys.exit(app.exec())
+    result = app.exec()
+    instance.close()
+    instance.lock.unlock()
+    sys.exit(result)

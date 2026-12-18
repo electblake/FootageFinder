@@ -3,8 +3,9 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtCore import QModelIndex, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QPainter, QPen
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QStyle, QVBoxLayout
 
 from .labels import FilterControls, FilterList, FilterModel
 from .themes import compact
@@ -26,15 +27,60 @@ class SubdirModel(FilterModel):
             key = self.keys[index.row()]
             paths = self.panel.groups[key]
             if role == Qt.DisplayRole:
-                marker = "+" if key in self.panel.included else "−" if key in self.panel.excluded else "·"
-                return f"{marker}  {paths[0].name}"
+                return paths[0].name
             if role == Qt.ToolTipRole:
-                return "Click to include, Ctrl+click to exclude. Repeat to clear.\n" + "\n".join(map(str, paths))
+                return (
+                    "Click to include, Ctrl+click to exclude. Repeat to clear.\n"
+                    "Drop selected files here to open Pack to Folder.\n"
+                    + "\n".join(map(str, paths))
+                )
             if role == Qt.SizeHintRole:
                 return self.panel.list.gridSize()
             if role == Qt.DecorationRole:
-                return None
+                return self.panel.list.folder_icon
         return super().data(index, role)
+
+
+class SubdirList(FilterList):
+    packRequested = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.folder_icon = self.style().standardIcon(QStyle.SP_DirIcon)
+        self.setDragDropMode(FilterList.DropOnly)
+        self.target = QModelIndex()
+
+    def dragEnterEvent(self, event):
+        window = self.window()
+        if event.source() is window.grid and window.pack_action.isEnabled():
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event):
+        self.target = self.indexAt(event.position().toPoint())
+        self.viewport().update()
+        if self.target.isValid():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self.target = QModelIndex()
+        self.viewport().update()
+
+    def dropEvent(self, event):
+        index = self.indexAt(event.position().toPoint())
+        self.target = QModelIndex()
+        self.viewport().update()
+        if index.isValid() and self.window().pack_action.isEnabled():
+            event.acceptProposedAction()
+            self.packRequested.emit(index.data(Qt.DisplayRole))
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.target.isValid():
+            with QPainter(self.viewport()) as painter:
+                painter.setPen(QPen(self.palette().text(), 2))
+                painter.drawRect(self.visualRect(self.target).adjusted(1, 1, -1, -1))
 
 
 class Subdirs(FilterControls):
@@ -53,7 +99,7 @@ class Subdirs(FilterControls):
         self.clear.setToolTip("Clear subdirectory filters")
         self.clear.clicked.connect(self.clear_filters)
         heading.addWidget(self.clear)
-        self.list = compact(FilterList())
+        self.list = compact(SubdirList())
         self.list.setAccessibleName("Subdirs")
         self.model = SubdirModel(self)
         self.list.setModel(self.model)
@@ -115,8 +161,9 @@ class Subdirs(FilterControls):
         if groups:
             self.list.ensurePolished()
             font = self.list.fontMetrics()
-            longest = max(font.horizontalAdvance(f"+  {paths[0].name}") for paths in groups.values())
-            self.cell_width = min(longest + 12, font.averageCharWidth() * 24)
+            self.list.setIconSize(QSize(font.height(), font.height()))
+            longest = max(font.horizontalAdvance(paths[0].name) for paths in groups.values())
+            self.cell_width = font.height() + 14 + min(longest, font.averageCharWidth() * 24)
             self.fit_grid()
         self.setVisible(bool(groups))
         self.apply_filters()
