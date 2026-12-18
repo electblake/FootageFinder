@@ -4,6 +4,7 @@ from functools import cached_property
 from itertools import chain
 from multiprocessing.managers import BaseManager
 from threading import Event, Lock
+from time import sleep
 
 import win32job
 
@@ -97,6 +98,11 @@ class ScanManager(BaseManager):
     def kill(self):
         win32job.TerminateJobObject(self.job, 1)
         self.join()
+        # The manager can exit before its export subprocesses.
+        while win32job.QueryInformationJobObject(
+            self.job, win32job.JobObjectBasicAccountingInformation
+        )["ActiveProcesses"]:
+            sleep(0.01)
 
 
 ScanManager.register(

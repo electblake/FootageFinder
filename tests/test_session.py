@@ -673,6 +673,9 @@ class SessionTest(unittest.TestCase):
         w.close()
         reopened = self.open_window([])
         self.addCleanup(reopened.close)
+        self.assertFalse(reopened.scanning)
+        self.assertEqual(reopened.grid.cards.rowCount(), 3)
+        reopened.sources.refresh_media.click()
         self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 5)
         self.assertEqual(
             {Path(i["path"]).parent for i in reopened.grid.cards.items},

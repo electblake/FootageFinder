@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-18
+
 ### Changed
 
 - Opened the saved catalog without scanning on startup. Use **Refresh Media** to scan for changes.
@@ -16,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed video sampling when seeking to the midpoint skipped past the requested frame.
 - Restored scan controls when a worker exited so **Stop** no longer stayed stuck on “Stopping”.
+- Fixed **Stop** reporting completion before child processes finished exiting.
 
 ## [0.19.0] - 2026-12-18
 

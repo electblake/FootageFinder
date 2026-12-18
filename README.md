@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.19.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.19.0/FootageFinder-Windows-x64-Setup-0.19.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.19.1.exe](https://github.com/electblake/FootageFinder/releases/download/v0.19.1/FootageFinder-Windows-x64-Setup-0.19.1.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
