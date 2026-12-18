@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-17
+
 ### Added
 
 - Added **Auto Detect Faces** and **Auto Detect Labels** to **Source folders**. Each option skips photos and video frames already processed by that detector, even when it found no matches.
+- Saved both choices between sessions. Both options start off.
 
 ## [0.12.0] - 2026-12-17
 
