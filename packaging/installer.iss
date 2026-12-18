@@ -42,8 +42,8 @@ ChangesAssociations=yes
 Source: "{#AppIcon}"; DestDir: "{app}"; DestName: "FootageFinder.ico"; Flags: ignoreversion
 Source: "https://api.nuget.org/v3-flatcontainer/python/3.12.10/python.3.12.10.nupkg"; DestDir: "{app}\runtime"; DestName: "python.zip"; ExternalSize: 39200793; Hash: "0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8"; Flags: external download extractarchive ignoreversion recursesubdirs createallsubdirs
 Source: "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip"; DestDir: "{#FaceDir}"; DestName: "buffalo_l.zip"; ExternalSize: 341268726; Hash: "80ffe37d8a5940d59a7384c201a2a38d4741f2f3c51eef46ebb28218a7b0ca2f"; Excludes: "genderage.onnx,2d106det.onnx,1k3d68.onnx"; Flags: external download extractarchive ignoreversion recursesubdirs createallsubdirs uninsneveruninstall; Check: NeedFaces
-Source: "{#ClapURL}/onnx/model_fp16.onnx"; DestDir: "{#ClapDir}"; DestName: "model_fp16.onnx"; ExternalSize: 311602756; Hash: "9ec27913c473d8ce6367cc40376c27b79899248009d8f6f2ad62110abdcf6124"; Flags: external download onlyifdoesntexist
-Source: "{#ClapURL}/tokenizer.json"; DestDir: "{#ClapDir}"; DestName: "tokenizer.json"; ExternalSize: 2108774; Hash: "dc239041d98de27ffc3975473a1a23e3db4c937b23c138c38bbc66588bd247e5"; Flags: external download onlyifdoesntexist
+Source: "{#ClapURL}/onnx/model_fp16.onnx"; DestDir: "{#ClapDir}"; DestName: "model_fp16.onnx"; ExternalSize: 311602756; Hash: "9ec27913c473d8ce6367cc40376c27b79899248009d8f6f2ad62110abdcf6124"; Flags: external download ignoreversion onlyifdoesntexist
+Source: "{#ClapURL}/tokenizer.json"; DestDir: "{#ClapDir}"; DestName: "tokenizer.json"; ExternalSize: 2108774; Hash: "dc239041d98de27ffc3975473a1a23e3db4c937b23c138c38bbc66588bd247e5"; Flags: external download ignoreversion onlyifdoesntexist
 Source: "{#MyStageDir}\bootstrap.pyz"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyStageDir}\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyStageDir}\app-wheel.txt"; DestDir: "{app}"; Flags: ignoreversion
