@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-18
+
+### Added
+
+- Added a **Grid** and **Masonry** dropdown to the media results. FootageFinder starts in **Grid** and remembers your choice between sessions.
+
+### Changed
+
+- Removed filenames and captions from media tiles. Hover over a thumbnail to see its path.
+- Replaced the separate orientation label and **All** option with **Any Orientation**.
+- Simplified loading progress to show the rate and time remaining once enough files have loaded to estimate them.
+
 ## [0.23.0] - 2026-12-18
 
 ### Added

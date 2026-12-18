@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.23.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.23.0/FootageFinder-Windows-x64-Setup-0.23.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.24.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.24.0/FootageFinder-Windows-x64-Setup-0.24.0.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -47,6 +47,8 @@ The **Subdirs** grid wraps to three rows, then scrolls vertically. Click a folde
 Drag selected media onto a folder to open **Pack to Folder** with its name filled in. Review the preview before confirming. The destination setting still determines where each folder goes. Turn off **Select** first if dragging is set to select files.
 
 When you open FootageFinder or add a folder, the grid shows cached media from the current sources while discovery runs. Once discovery finishes, the grid drops missing files and adds new media as it is processed.
+
+Choose **Grid** for uniform tiles or **Masonry** for tiles that follow each image’s proportions. FootageFinder remembers the layout between sessions. Hover over a thumbnail to see its file path.
 
 Use **Stop** in **Source folders** or **Activity** to terminate the scan, including active video decoding and CPU or GPU detection. Completed results stay in the catalog. Use **Refresh Media** to check the folders again.
 
