@@ -319,8 +319,6 @@ class Window(QMainWindow):
         self.tabs.setCurrentIndex(self.preference("panel", 0))
         cast = QVBoxLayout(self.casting_panel)
         self.casting = QLabel()
-        self.mode = combo(["Identities", "All faces", "Selected media"])
-        row(cast, self.casting, self.mode).setStretch(1, 1)
         self.face_confidence = QDoubleSpinBox()
         self.face_confidence.setRange(0.0, 1.0)
         self.face_confidence.setSingleStep(0.05)
@@ -332,7 +330,7 @@ class Window(QMainWindow):
             "Lower to detect more faces, including possible false positives. "
             "Raise to keep only stronger detections."
         )
-        row(cast, QLabel("Face confidence"), self.face_confidence)
+        row(cast, QLabel("Face confidence"), self.face_confidence, self.casting).setStretch(1, 1)
         self.applied_confidence = self.face_confidence.value()
         self.confidence_hint = QLabel("Face confidence pending")
         self.confidence_hint.hide()
@@ -412,9 +410,6 @@ class Window(QMainWindow):
         if not no_profile and self.settings.contains("dockState"):
             self.restoreState(self.settings.value("dockState"))
             self.preview.split.restoreState(self.settings.value("preview/split"))
-        self.mode.setCurrentIndex(self.preference("casting/mode", 0))
-        self.color_filters.mode.setCurrentIndex(self.preference("colors/mode", 0))
-        self.groups.mode.setCurrentIndex(self.preference("groups/mode", 0))
         if same_session:
             self.restore_filters()
         self.timer = QTimer(self, interval=200, singleShot=True)
@@ -435,7 +430,6 @@ class Window(QMainWindow):
                 QUrl.fromLocalFile(index.data(Qt.UserRole)["path"])
             )
         )
-        self.mode.currentIndexChanged.connect(self.show_cast)
         self.cast.clicked.connect(self.select_person)
         self.identities, self.faces = [], []
         self.selected()
@@ -931,8 +925,6 @@ class Window(QMainWindow):
     def selected(self):
         item = self.grid.current()
         self.preview.display(item)
-        self.color_filters.selected(item)
-        self.groups.selected(item)
         self.similar.setEnabled(bool(item))
         self.colors.clear()
         self.colors.setVisible(bool(item))
@@ -946,17 +938,12 @@ class Window(QMainWindow):
             self.details.setText(item["path"])
         else:
             self.details.clear()
-        if self.mode.currentIndex() == 2:
-            self.show_cast()
 
     def show_cast(self):
-        items = self.identities if self.mode.currentIndex() == 0 else self.faces
-        if self.mode.currentIndex() == 2:
-            item = self.grid.current()
-            items = [f for f in self.faces if item and f["media"] == item["media"]]
-        if self.cast.cards.items != items:
-            self.cast.cards.replace(items)
-        self.casting.setText(str(len(items)))
+        if self.cast.cards.items != self.identities:
+            self.cast.cards.replace(self.identities)
+        count = len(self.identities)
+        self.casting.setText("1 identity" if count == 1 else f"{count} identities")
         self.sync_cast()
 
     def people_for(self, anchors):
@@ -1190,7 +1177,6 @@ class Window(QMainWindow):
         panel = self.color_filters
         panel.included = {panel.representative[key]}
         panel.excluded.clear()
-        panel.mode.setCurrentIndex(2)
         panel.search.clear()
         self.tabs.setCurrentWidget(panel)
         panel.apply_filters()
@@ -1211,9 +1197,6 @@ class Window(QMainWindow):
 
     def isolate_identity(self, face_id):
         self.tabs.setCurrentWidget(self.casting_panel)
-        # Isolation can remove the current file when other people appear in it.
-        if self.mode.currentIndex() == 2:
-            self.mode.setCurrentIndex(0)
         self.face = self.all_identities = None
         self.reverse_match = False
         self.isolated = True
@@ -1440,11 +1423,8 @@ class Window(QMainWindow):
             "panelOrder",
             [self.tabs.tabBar().tabData(i) for i in range(self.tabs.count())],
         )
-        self.settings.setValue("casting/mode", self.mode.currentIndex())
         self.save_models()
-        self.settings.setValue("colors/mode", self.color_filters.mode.currentIndex())
         self.settings.setValue("colors/distance", self.color_filters.distance.value())
-        self.settings.setValue("groups/mode", self.groups.mode.currentIndex())
         if not self.restoring:
             self.save_session()
         for key, widget in self.controls.items():

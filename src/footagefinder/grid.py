@@ -89,11 +89,7 @@ class Cards(QAbstractListModel):
         if role == Qt.DisplayRole:
             title = item["title"]
             if face:
-                caption = (
-                    str(item["count"])
-                    if "count" in item
-                    else f"#{item['id']} at {item['seconds']:.1f}s"
-                )
+                caption = str(item["count"])
                 if excluded:
                     caption = "Excluded"
             else:

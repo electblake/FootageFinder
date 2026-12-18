@@ -285,8 +285,7 @@ class PoseTree:
              (5, 7), (7, 9), (6, 8), (8, 10),
              (11, 13), (13, 15), (12, 14), (14, 16))
 
-    def __init__(self, index, items):
-        self.files = Counter(item["media"] for item in items)
+    def __init__(self, index):
         self.index = index
         self.keys = []
         if not index:
@@ -309,8 +308,8 @@ class PoseTree:
         if len(self.vectors) > 1:
             self.tree = linkage(self.vectors, method="average")
 
-    def cut(self, distance):
-        groups = PoseGroups(distance)
+    def cut(self, distance, files):
+        groups = PoseGroups(distance, files)
         if not self.keys:
             return groups
         labels = (fcluster(self.tree, distance, criterion="distance")
@@ -318,7 +317,14 @@ class PoseTree:
         members = defaultdict(list)
         for key, leaf in zip(self.keys, self.leaves):
             members[labels[leaf]].append((key, leaf))
-        for cluster in members.values():
+        for members_in_group in members.values():
+            # Keep selections resolvable even when other filters hide their examples.
+            cluster = [(key, leaf) for key, leaf in members_in_group
+                       if self.index[key]["media"] in files]
+            if not cluster:
+                anchor = members_in_group[0][0]
+                groups.by_pose.update((key, anchor) for key, _ in members_in_group)
+                continue
             # Use an actual skeleton nearest the center, without weighting duplicate frames.
             leaves = sorted({leaf for _, leaf in cluster})
             nearest = leaves[0]
@@ -329,16 +335,17 @@ class PoseTree:
             example = max((key for key, leaf in cluster if leaf == nearest),
                           key=lambda key: self.index[key]["score"])
             media = {self.index[key]["media"] for key, _ in cluster}
-            groups.by_pose.update((key, example) for key, _ in cluster)
+            groups.by_pose.update((key, example) for key, _ in members_in_group)
             groups.entries[example] = dict(
                 points=self.index[example]["points"], media=media,
-                count=sum(self.files[m] for m in media),
+                count=sum(files[m] for m in media),
             )
         return groups
 
 
 class PoseGroups:
-    def __init__(self, distance):
+    def __init__(self, distance, files):
+        self.files = files
         self.distance = distance
         self.by_pose = {}
         self.entries = {}
@@ -347,7 +354,7 @@ class PoseGroups:
         return {self.by_pose[key] for key in anchors if key in self.by_pose}
 
     def media(self, groups):
-        return {media for key in groups for media in self.entries[key]["media"]}
+        return {media for key in groups if key in self.entries for media in self.entries[key]["media"]}
 
 
 class Library(Batch):
@@ -456,16 +463,6 @@ class Library(Batch):
             included_groups = self.groups.resolve(q.included_groups) - excluded_groups
             allowed = (included_groups or self.group_index.keys()) - excluded_groups
         terms = q.text.casefold().split()
-        included_poses, excluded_poses = set(), set()
-        if q.show_poses or q.included_poses or q.excluded_poses:
-            if self.pose_tree is None:
-                self.pose_tree = PoseTree(self.pose_index, self.items)
-            if self.pose_groups is None or self.pose_groups.distance != q.pose_distance:
-                self.pose_groups = self.pose_tree.cut(q.pose_distance)
-            excluded = self.pose_groups.resolve(q.excluded_poses)
-            included = self.pose_groups.resolve(q.included_poses) - excluded
-            included_poses = self.pose_groups.media(included)
-            excluded_poses = self.pose_groups.media(excluded)
         included_media = self.media_for_faces(q.included_faces)
         excluded_media = self.media_for_faces(q.excluded_faces)
         require_included = bool(q.included_faces)
@@ -502,8 +499,6 @@ class Library(Batch):
                 not q.included_labels or not q.included_labels.isdisjoint(i["objects"])
             )
             and q.excluded_labels.isdisjoint(i["objects"])
-            and (not included_poses or i["media"] in included_poses)
-            and i["media"] not in excluded_poses
             and (
                 not q.included_colors
                 or not q.included_colors.isdisjoint(i["color_keys"])
@@ -515,6 +510,21 @@ class Library(Batch):
             )
             and all(t in i["search"] for t in terms)
         ]
+        if q.show_poses or q.included_poses or q.excluded_poses:
+            # Scope the pose list to every other filter so multiple poses remain selectable.
+            files = Counter(i["media"] for i in items if i["poses"])
+            if self.pose_tree is None:
+                self.pose_tree = PoseTree(self.pose_index)
+            if (self.pose_groups is None or self.pose_groups.distance != q.pose_distance
+                    or self.pose_groups.files != files):
+                self.pose_groups = self.pose_tree.cut(q.pose_distance, files)
+            if q.included_poses or q.excluded_poses:
+                excluded = self.pose_groups.resolve(q.excluded_poses)
+                included = self.pose_groups.resolve(q.included_poses) - excluded
+                included_poses = self.pose_groups.media(included)
+                excluded_poses = self.pose_groups.media(excluded)
+                items = [i for i in items if (not included or i["media"] in included_poses)
+                         and i["media"] not in excluded_poses]
         if not items:
             return []
         if q.reference is not None:

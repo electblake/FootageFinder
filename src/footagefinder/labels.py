@@ -122,12 +122,10 @@ class FilterControls(QWidget):
 
 
 class FilterPanel(FilterControls):
-    def __init__(self, noun, *, show_mode=True):
+    def __init__(self, noun):
         super().__init__()
         self.index = {}
-        self.media = None
         layout = QVBoxLayout(self)
-        self.mode = None
         self.summary = QLabel()
         header = QHBoxLayout()
         header.addWidget(self.summary)
@@ -135,16 +133,7 @@ class FilterPanel(FilterControls):
         self.search = QLineEdit()
         self.search.setPlaceholderText(f"Find a {noun}…")
         self.search.setClearButtonEnabled(True)
-        if show_mode:
-            self.mode = QComboBox()
-            self.mode.addItem(f"All {noun}s", "all")
-            self.mode.addItem("Selected media", "selected")
-            self.mode.addItem("Active filters", "active")
-            self.mode.currentIndexChanged.connect(self.populate)
-            header.addWidget(self.mode, 1)
-            layout.addWidget(self.search)
-        else:
-            header.addWidget(self.search, 1)
+        header.addWidget(self.search, 1)
         self.list = FilterList()
         self.model = FilterModel(self)
         self.list.setModel(self.model)
@@ -169,29 +158,11 @@ class FilterPanel(FilterControls):
         self.excluded.intersection_update(index)
         self.populate()
 
-    def selected(self, item):
-        self.media = item
-        if self.mode is not None and self.mode.currentData() == "selected":
-            self.populate()
-
-    def selected_keys(self):
-        return self.media[self.media_key]
-
-    def active_keys(self):
-        return sorted(self.included | self.excluded)
-
     def search_text(self, key):
         return key
 
     def visible_keys(self):
-        mode = self.mode.currentData() if self.mode is not None else "all"
-        if mode == "selected":
-            keys = self.selected_keys() if self.media else ()
-        elif mode == "active":
-            keys = self.active_keys()
-        else:
-            return self.index.keys()
-        return (key for key in keys if key in self.index)
+        return self.index.keys()
 
     def populate(self):
         scroll = self.list.verticalScrollBar()
@@ -212,7 +183,6 @@ class Groups(FilterPanel):
     def __init__(self, settings):
         super().__init__("group")
         self.settings = settings
-        self.groups = None
         self.names = {}
         if settings is not None:
             settings.beginGroup("groupNames")
@@ -224,16 +194,9 @@ class Groups(FilterPanel):
         self.list.customContextMenuRequested.connect(self.menu)
 
     def set_groups(self, index, groups):
-        self.groups = groups
         self.excluded = groups.resolve(self.excluded)
         self.included = groups.resolve(self.included) - self.excluded
         self.set_index(index)
-
-    def selected_keys(self):
-        media = str(self.media["media"])
-        if self.groups is None or media not in self.groups.by_media:
-            return ()
-        return (self.groups.by_media[media],)
 
     def search_text(self, key):
         return self.index[key]["title"]
@@ -313,8 +276,6 @@ def color_groups(counts, distance):
 
 
 class Colors(FilterPanel):
-    media_key = "color_keys"
-
     def __init__(self, distance=12):
         super().__init__("color")
         self.palettes = {}
@@ -372,12 +333,6 @@ class Colors(FilterPanel):
     def search_text(self, key):
         return " ".join(self.members[key])
 
-    def selected_keys(self):
-        return sorted(self.group_keys(super().selected_keys()), key=color_order)
-
-    def active_keys(self):
-        return sorted(self.included | self.excluded, key=color_order)
-
     def caption(self, key):
         return f"{key} ({self.index[key]})"
 
@@ -389,7 +344,7 @@ class Labels(FilterPanel):
     models_changed = Signal()
 
     def __init__(self, data, enabled, current, settings):
-        super().__init__("label", show_mode=False)
+        super().__init__("label")
         self.data = data
         self.manager = None
         self.processing = False

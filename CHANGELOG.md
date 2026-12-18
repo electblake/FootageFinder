@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- Removed the view dropdowns from **Casting**, **Colors** and **Groups**. Casting now always shows identities.
+
+### Fixed
+
+- Fixed **Poses** showing groups, previews and file counts from media hidden by subdirectory, identity and other grid filters.
+
 ## [0.18.0] - 2026-12-17
 
 ### Added

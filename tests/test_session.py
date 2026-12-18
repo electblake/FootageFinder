@@ -1279,7 +1279,7 @@ class SessionTest(unittest.TestCase):
             models.return_value.faces.assert_not_called()
             w.run_casting.click()
             self.wait_for(lambda: not w.scanning and len(w.faces) == 1)
-            self.assertEqual(w.casting.text(), "1")
+            self.assertEqual(w.casting.text(), "1 identity")
             self.assertEqual(w.labels.summary.text(), "1")
             self.assertIn("Face detection complete", w.activity.status.text())
             log = w.activity.output.toPlainText()
@@ -1331,6 +1331,11 @@ class SessionTest(unittest.TestCase):
         key = panel.model.keys[0]
         self.assertEqual(panel.caption(key), "2 files")
         self.assertFalse(panel.decoration(key).isNull())
+        w.search.setText("1.jpg")
+        self.wait_for(lambda: len(panel.index) == 1)
+        self.assertEqual(panel.caption(panel.model.keys[0]), "1 file")
+        w.search.clear()
+        self.wait_for(lambda: len(panel.index) == 2)
         point = panel.list.visualRect(panel.model.index(0)).center()
         QTest.mouseClick(panel.list.viewport(), Qt.LeftButton, Qt.NoModifier, point)
         self.wait_for(lambda: w.grid.cards.rowCount() == 2)
@@ -1738,6 +1743,22 @@ class SessionTest(unittest.TestCase):
         self.assertIs(w.tabs.currentWidget(), w.labels)
         self.assertIs(w.tabs.widget(1), w.color_filters)
 
+    def test_filter_lists_ignore_old_view_modes(self):
+        w = self.open_window([str(self.sample_library())])
+        for panel in ("casting", "colors", "groups"):
+            w.settings.setValue(f"{panel}/mode", 2)
+        w.close()
+        w = self.open_window([])
+        self.addCleanup(w.close)
+        for panel in (w.casting_panel, w.color_filters, w.groups, w.quality):
+            self.assertEqual(panel.findChildren(type(w.labels.detector)), [])
+        self.assertEqual(w.color_filters.model.keys, ["#FF0000", "#0000FF"])
+        w.tabs.setCurrentWidget(w.groups)
+        self.wait_for(lambda: w.groups.model.keys == ["ungrouped"])
+        w.grid.setCurrentIndex(w.grid.cards.index(1))
+        self.assertEqual(w.groups.model.keys, ["ungrouped"])
+        self.assertEqual(w.color_filters.model.keys, ["#FF0000", "#0000FF"])
+
     def test_preview_isolate_identity(self):
         source = self.sample_library()
         db = Catalog(self.config).db
@@ -1753,8 +1774,8 @@ class SessionTest(unittest.TestCase):
         self.addCleanup(w.close)
         w.tabs.tabBar().moveTab(0, 2)
         w.tabs.setCurrentWidget(w.labels)
-        w.mode.setCurrentIndex(2)
         w.grid.setCurrentIndex(w.grid.cards.index(1))
+        self.assertEqual(w.cast.cards.rowCount(), 2)
         table = w.preview.table
         (label,) = table.findItems("Face #3", Qt.MatchExactly)
         self.trigger_preview_action(
@@ -1766,7 +1787,7 @@ class SessionTest(unittest.TestCase):
         self.assertIs(w.tabs.currentWidget(), w.casting_panel)
         self.assertEqual(w.tabs.tabText(2), "Casting (2)")
         self.assertEqual(w.tabs.tabText(0), "Labels")
-        self.assertEqual(w.mode.currentText(), "Identities")
+        self.assertEqual(w.cast.cards.rowCount(), 2)
         self.assertEqual(len(w.cast.selectedIndexes()), 1)
 
     def test_preview_isolate_color(self):
@@ -1781,7 +1802,7 @@ class SessionTest(unittest.TestCase):
         (cell,) = table.findItems("#0000FF", Qt.MatchExactly)
         self.trigger_preview_action(table, cell, "Isolate to Color")
         self.assertIs(w.tabs.currentWidget(), panel)
-        self.assertEqual(panel.model.keys, ["#0000FF"])
+        self.assertEqual(panel.model.keys, ["#FF0000", "#0000FF"])
         self.assertEqual(panel.included, {"#0000FF"})
         self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == [1, 3])
 
@@ -1809,12 +1830,9 @@ class SessionTest(unittest.TestCase):
         ]
         panel.set_index({(key,): 1 for key in reversed(expected)})
         self.assertEqual(panel.model.keys, expected)
-        panel.selected({"color_keys": tuple(reversed(expected))})
-        panel.mode.setCurrentIndex(1)
-        self.assertEqual(panel.model.keys, expected)
         panel.included = set(expected[::2])
         panel.excluded = set(expected[1::2])
-        panel.mode.setCurrentIndex(2)
+        panel.populate()
         self.assertEqual(panel.model.keys, expected)
         panel.search.setText("ff")
         self.assertEqual(panel.model.keys, [k for k in expected if "FF" in k])
@@ -1846,9 +1864,7 @@ class SessionTest(unittest.TestCase):
         panel.search.setText("020001")
         self.assertEqual(panel.model.keys, [black])
         panel.search.clear()
-        panel.selected({"color_keys": (near, black)})
-        panel.mode.setCurrentIndex(1)
-        self.assertEqual(panel.model.keys, [black])
+        self.assertEqual(panel.model.keys, [black, blue])
         panel.toggle(black, False)
         self.assertEqual(panel.shades(panel.included), {black, near})
         panel.distance.setValue(0)
@@ -1928,9 +1944,7 @@ class SessionTest(unittest.TestCase):
         panel.distance.setValue(17)
         self.assertEqual(panel.index, {red: 2, blue: 2})
         w.grid.setCurrentIndex(w.grid.cards.index(1))
-        panel.mode.setCurrentIndex(1)
-        self.assertEqual(panel.model.keys, [red])
-        panel.mode.setCurrentIndex(0)
+        self.assertEqual(panel.model.keys, [red, blue])
 
         def click(key, modifier):
             index = panel.model.index(panel.model.keys.index(key))
@@ -1953,7 +1967,6 @@ class SessionTest(unittest.TestCase):
         expect([3])
         w.invert_all.click()
         expect([2])
-        panel.mode.setCurrentIndex(2)
         panel.search.setText("ff00")
         self.assertEqual(panel.model.keys, [red])
         w.close()
@@ -1964,7 +1977,6 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(panel.distance.value(), 17)
         self.assertEqual((panel.included, panel.excluded), ({red}, {blue}))
         self.assertEqual(panel.search.text(), "ff00")
-        self.assertEqual(panel.mode.currentIndex(), 2)
         expect([2])
         panel.clear.click()
         expect([1, 2, 3])
@@ -2052,7 +2064,6 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(w.orientation.currentText(), "All")
             w.orientation.setCurrentText("Landscape")
             w.search.setText("red")
-            w.mode.setCurrentIndex(1)
             w.labels.toggle("red", False)
             w.labels.toggle("blue", True)
             w.invert_all.click()
@@ -2087,13 +2098,7 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(w.search.text(), "red")
             self.assertEqual(w.kind.currentText(), "Image")
             self.assertEqual(w.orientation.currentText(), "Landscape")
-            self.assertEqual(
-                (
-                    w.mode.currentIndex(),
-                    w.tabs.currentIndex(),
-                ),
-                (1, 1),
-            )
+            self.assertEqual(w.tabs.currentIndex(), 1)
             w.clear_cast.click()
             self.assertEqual(w.labels.included, {"red"})
             w.labels.clear_filters()

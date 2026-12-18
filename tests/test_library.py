@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import unittest
@@ -90,15 +91,51 @@ class LibraryTest(unittest.TestCase):
                 (4, raised_arm()), (5, seated), (6, partial)]
         index = {str(i): dict(media=media, points=points, score=.9)
                  for i, (media, points) in enumerate(rows)}
-        tree = PoseTree(index, [{"media": i} for i in range(1, 7)])
-        exact = tree.cut(0)
+        tree = PoseTree(index)
+        files = dict.fromkeys(range(1, 7), 1)
+        exact = tree.cut(0, files)
         self.assertEqual(len(exact.entries), 4)
         self.assertEqual(exact.entries[exact.by_pose["0"]]["count"], 2)
         self.assertNotIn("6", exact.by_pose)
-        typical = tree.cut(.12)
+        typical = tree.cut(.12, files)
         self.assertEqual(len(typical.entries), 3)
         self.assertEqual(typical.media(typical.resolve({"0"})), {1, 2, 3})
-        self.assertEqual(len(tree.cut(1).entries), 1)
+        self.assertEqual(len(tree.cut(1, files).entries), 1)
+
+    def test_pose_groups_follow_subdirs_and_identities(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        catalog = Catalog(root)
+        db = catalog.db
+        self.addCleanup(db.close)
+        for i, points in enumerate((standing_pose(), standing_pose(), raised_arm()), 1):
+            db.execute("INSERT INTO media(id,kind,palette,features) VALUES(?, 'Image', '[]', ?)",
+                       (i, bytes(876)))
+            person = dict(score=1 / i, box=[0, 0, 80, 80], points=points.tolist())
+            db.execute("INSERT INTO pose_frames VALUES(?, 'pose', 0, ?)", (i, json.dumps([person])))
+        for folder, i in (("a", 1), ("a", 2), ("b", 2), ("b", 3)):
+            path = str(root / folder / f"{i}.jpg")
+            db.execute("INSERT INTO files(path,media) VALUES(?,?)", (path, i))
+            db.execute("INSERT INTO scope VALUES(?)", (path,))
+        db.execute("INSERT INTO faces(media,score,seconds,embedding) VALUES(3,1,0,?)",
+                   (np.float32([1, 0]).tobytes(),))
+        library = Library(db)
+        library.search(Query(show_poses=True))
+        entries = library.pose_groups.entries
+        standing, = (key for key, entry in entries.items() if entry["count"] == 3)
+        scope = dict(show_poses=True, excluded_subdirs=frozenset({root / "a"}))
+        library.search(Query(**scope, excluded_faces=(1,)))
+        key, = library.pose_groups.entries
+        self.assertEqual(library.pose_index[key]["media"], 2)
+        self.assertEqual(library.pose_groups.entries[key]["count"], 1)
+        selected = frozenset({standing})
+        item, = library.search(Query(**scope, included_poses=selected))
+        self.assertEqual(item["media"], 2)
+        self.assertEqual(len(library.pose_groups.entries), 2)
+        self.assertEqual(library.search(Query(**scope, included_faces=(1,), included_poses=selected)), [])
+        group, = library.pose_groups.entries.values()
+        self.assertEqual(group["media"], {3})
+        library.search(Query(**scope, text="missing"))
+        self.assertFalse(library.pose_groups.entries)
 
     def test_classification_crop_and_label(self):
         models = Models(Path("."))
