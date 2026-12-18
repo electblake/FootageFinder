@@ -2,7 +2,7 @@ import json
 import os
 import sqlite3
 from collections import OrderedDict
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from functools import cached_property
 from hashlib import sha256
@@ -133,6 +133,27 @@ def segment_frame(video, stream, index, count):
     return selected, seconds
 
 
+def scan_result(job, stop):
+    # A filesystem call may outlive the scan. Only the indexer consumes results.
+    while not job.done():
+        if stop.is_set():
+            return
+        wait([job], timeout=0.04)
+    return job.result()
+
+
+def video_samples(path, count, stop):
+    with av.open(str(path)) as video:
+        stream = video.streams.video[0]
+        for index in range(count):
+            if stop.is_set():
+                yield None
+                return
+            yield segment_frame(video, stream, index, count)
+        duration = float(stream.duration * stream.time_base)
+    yield duration
+
+
 def still_image(path):
     with Image.open(path) as source:
         return ImageOps.exif_transpose(source).convert("RGB")
@@ -213,7 +234,8 @@ def discover_sources(roots, stop):
 class FaceQueue:
     """Bound outstanding frames and write their results in submission order."""
 
-    def __init__(self, catalog, threads):
+    def __init__(self, catalog, threads, stop):
+        self.stop = stop
         self.catalog = catalog
         self.threads = threads
         self.pool = ThreadPoolExecutor(max_workers=threads)
@@ -233,14 +255,16 @@ class FaceQueue:
 
     def write_next(self):
         (media, seconds), (scale, job) = self.jobs.popitem(last=False)
-        faces = job.result()
+        faces = scan_result(job, self.stop)
+        if self.stop.is_set():
+            return
         with self.catalog.db:
             self.catalog.save_faces(media, seconds, scale, faces)
 
     def finish(self):
-        while self.jobs:
+        while self.jobs and not self.stop.is_set():
             self.write_next()
-        self.pool.shutdown()
+        self.pool.shutdown(wait=False, cancel_futures=True)
 
 
 class Catalog:
@@ -332,12 +356,12 @@ class Catalog:
                 [(person, face_id) for face_id in face_ids],
             )
 
-    def analyze_frame(self, media, image, seconds, width, height):
+    def analyze_frame(self, media, image, seconds, width, height, pool, stop):
         scale = width / image.width, height / image.height
         if "objects" in self.processors:
-            self.detect_objects(media, seconds, np.asarray(image), self.object_model, scale)
-        if "poses" in self.processors:
-            self.detect_poses(media, seconds, np.asarray(image), self.pose_model, scale)
+            self.detect_objects(media, seconds, np.asarray(image), self.object_model, scale, pool, stop)
+        if "poses" in self.processors and not stop.is_set():
+            self.detect_poses(media, seconds, np.asarray(image), self.pose_model, scale, pool, stop)
 
     def save_faces(self, media, seconds, scale, faces):
         sx, sy = scale
@@ -371,12 +395,12 @@ class Catalog:
             (media, media, self.missing_only, self.face_confidence),
         ).fetchall()
 
-    def analyze_image(self, media, preview):
+    def analyze_image(self, media, preview, pool, stop):
         image, size, vector, rgb = preview
         if "objects" in self.processors:
-            self.detect_objects(media, 0, rgb, self.object_model)
-        if "poses" in self.processors:
-            self.detect_poses(media, 0, rgb, self.pose_model)
+            self.detect_objects(media, 0, rgb, self.object_model, pool=pool, stop=stop)
+        if "poses" in self.processors and not stop.is_set():
+            self.detect_poses(media, 0, rgb, self.pose_model, pool=pool, stop=stop)
         self.update_preview(media, image, size, 0, vector)
         return rgb
 
@@ -397,42 +421,44 @@ class Catalog:
             ),
         )
 
-    def analyze_video(self, media, path, count, stop):
+    def analyze_video(self, media, path, count, stop, pool):
         self.db.execute("DELETE FROM video_samples WHERE media=?", (media,))
         vectors = []
-        with av.open(str(path)) as video:
-            stream = video.streams.video[0]
-            for index in range(count):
-                if stop.is_set():
-                    return False
-                frame, seconds = segment_frame(video, stream, index, count)
-                cached = self.db.execute(
-                    "SELECT features FROM video_frames WHERE media=? AND seconds=?",
-                    (media, seconds),
-                ).fetchone()
-                if cached:
-                    vector = np.frombuffer(cached[0], "f")
-                else:
-                    image = frame.to_image()
-                    image.thumbnail((960, 960))
-                    blob = jpeg(image, quality=92)
-                    with Image.open(BytesIO(blob)) as saved:
-                        vector = features(saved)
-                        self.analyze_frame(
-                            media, saved, seconds, frame.width, frame.height
-                        )
-                    self.db.execute(
-                        "INSERT INTO video_frames VALUES(?,?,?,?)",
-                        (media, seconds, blob, vector.tobytes()),
+        samples = video_samples(path, count, stop)
+        for index in range(count):
+            sample = scan_result(pool.submit(next, samples), stop)
+            if stop.is_set():
+                return False
+            frame, seconds = sample
+            cached = self.db.execute(
+                "SELECT features FROM video_frames WHERE media=? AND seconds=?",
+                (media, seconds),
+            ).fetchone()
+            if cached:
+                vector = np.frombuffer(cached[0], "f")
+            else:
+                image = frame.to_image()
+                image.thumbnail((960, 960))
+                blob = jpeg(image, quality=92)
+                with Image.open(BytesIO(blob)) as saved:
+                    vector = features(saved)
+                    self.analyze_frame(
+                        media, saved, seconds, frame.width, frame.height, pool, stop
                     )
                 self.db.execute(
-                    "INSERT INTO video_samples VALUES(?,?,?)", (media, index, seconds)
+                    "INSERT INTO video_frames VALUES(?,?,?,?)",
+                    (media, seconds, blob, vector.tobytes()),
                 )
-                vectors.append(vector)
-                if index == count // 2:
-                    preview_time = seconds
-                    size = frame.width, frame.height
-            duration = float(stream.duration * stream.time_base)
+            self.db.execute(
+                "INSERT INTO video_samples VALUES(?,?,?)", (media, index, seconds)
+            )
+            vectors.append(vector)
+            if index == count // 2:
+                preview_time = seconds
+                size = frame.width, frame.height
+        duration = scan_result(pool.submit(next, samples), stop)
+        if stop.is_set():
+            return False
         (blob,) = self.db.execute(
             "SELECT image FROM video_frames WHERE media=? AND seconds=?",
             (media, preview_time),
@@ -447,14 +473,21 @@ class Catalog:
         with self.db:
             return self.label_missing(media, path, kind, model, poses=poses)
 
-    def label_missing(self, media, path, kind, model, stop=None, *, missing_only=False, poses=False):
+    def label_missing(
+        self, media, path, kind, model, stop=None, *, missing_only=False, poses=False, pool=None
+    ):
         detect = self.detect_poses if poses else self.detect_objects
         runs = "pose_frames" if poses else "object_runs"
         if kind == "Image":
             if self.labeled(media, False, model, missing_only, poses):
                 return False
-            detect(media, 0, np.asarray(still_image(path)), model)
-            return True
+            if pool is None:
+                image = still_image(path)
+            else:
+                image = scan_result(pool.submit(still_image, path), stop)
+                if stop.is_set():
+                    return False
+            return detect(media, 0, np.asarray(image), model, pool=pool, stop=stop)
         changed = False
         rows = self.db.execute(
             f"""SELECT v.seconds,v.image,m.width,m.height FROM video_frames v
@@ -468,20 +501,36 @@ class Catalog:
             if stop is not None and stop.is_set():
                 break
             with Image.open(BytesIO(blob)) as image:
-                detect(
+                changed |= detect(
                     media,
                     seconds,
                     np.asarray(image),
                     model,
                     (width / image.width, height / image.height),
+                    pool, stop,
                 )
-            changed = True
         return changed
 
-    def detect_poses(self, media, seconds, rgb, model, scale=(1, 1)):
+    def detections(self, detector, rgb, model, pool, stop):
+        if pool is None:
+            return detector(rgb, model)
+        if stop.is_set():
+            return
+        # Consume the generator on the worker, keeping all SQLite writes here.
+        job = pool.submit(lambda: list(detector(rgb, model)))
+        results = scan_result(job, stop)
+        if results is None:
+            # A running detector owns its mutable sessions until it returns.
+            del self.models
+        return results
+
+    def detect_poses(self, media, seconds, rgb, model, scale=(1, 1), pool=None, stop=None):
+        results = self.detections(self.models.poses, rgb, model, pool, stop)
+        if results is None:
+            return False
         people = []
         sx, sy = scale
-        for score, (x, y, w, h), points in self.models.poses(rgb, model):
+        for score, (x, y, w, h), points in results:
             people.append(dict(
                 score=score, box=[x * sx, y * sy, w * sx, h * sy],
                 points=(points * [sx, sy, 1]).tolist(),
@@ -489,9 +538,13 @@ class Catalog:
         self.db.execute(
             "INSERT INTO pose_frames VALUES(?,?,?,?)", (media, model, seconds, json.dumps(people))
         )
+        return True
 
-    def detect_objects(self, media, seconds, rgb, model, scale=(1, 1)):
-        for label, score, box in self.models.objects(rgb, model):
+    def detect_objects(self, media, seconds, rgb, model, scale=(1, 1), pool=None, stop=None):
+        results = self.detections(self.models.objects, rgb, model, pool, stop)
+        if results is None:
+            return False
+        for label, score, box in results:
             if box is not None:
                 x, y, w, h = box
                 sx, sy = scale
@@ -510,13 +563,17 @@ class Catalog:
         self.db.execute(
             "INSERT INTO object_runs VALUES(?,?,?)", (media, model, seconds)
         )
+        return True
 
     def prepare(self, paths, pool, stop):
         """Only file reads and per-file computation leave the catalog thread."""
         files = []
         hashes = {}
+        stats = {path: pool.submit(path.stat) for path in paths}
         for path in paths:
-            stat = path.stat()
+            stat = scan_result(stats[path], stop)
+            if stop.is_set():
+                return files
             key = (str(path), stat.st_size, stat.st_mtime_ns)
             cached = self.db.execute(
                 "SELECT media FROM files WHERE path=? AND size=? AND modified=?", key
@@ -528,7 +585,7 @@ class Catalog:
         for file in files:
             known = file.cached
             if not known:
-                file.digest = hashes[file.path].result()
+                file.digest = scan_result(hashes[file.path], stop)
                 if stop.is_set():
                     break
                 known = self.db.execute(
@@ -547,13 +604,13 @@ class Catalog:
                 file.analysis = pool.submit(image_preview, file.path, bool(self.processors))
         return files
 
-    def index(self, file, frame_count, stop, faces):
+    def index(self, file, frame_count, stop, faces, pool):
         path = file.path
         # Earlier files in this batch may have committed the same digest.
         known = file.cached or self.db.execute(
             "SELECT id FROM media WHERE digest=?", (file.digest,)
         ).fetchone()
-        analysis = file.analysis.result() if file.analysis is not None else None
+        analysis = scan_result(file.analysis, stop) if file.analysis is not None else None
         if stop.is_set():
             return False
         with self.db:
@@ -571,7 +628,7 @@ class Catalog:
                     "SELECT count(*) FROM video_samples WHERE media=?", (media,)
                 ).fetchone()[0]
                 changed = saved_count != frame_count
-                if changed and not self.analyze_video(media, path, frame_count, stop):
+                if changed and not self.analyze_video(media, path, frame_count, stop, pool):
                     self.db.rollback()
                     return False
                 if file.analysis is not None:
@@ -580,18 +637,19 @@ class Catalog:
                     )
                     changed = True
             elif not known:
-                rgb = self.analyze_image(media, analysis)
+                rgb = self.analyze_image(media, analysis, pool, stop)
             if not file.cached:
                 self.db.execute(
                     "INSERT OR REPLACE INTO files VALUES(?,?,?,?)", (*file.key, media)
                 )
-            if known and "objects" in self.processors:
+            if known and "objects" in self.processors and not stop.is_set():
                 changed |= self.label_missing(
-                    media, path, kind, self.object_model, stop, missing_only=self.missing_only
+                    media, path, kind, self.object_model, stop, missing_only=self.missing_only, pool=pool
                 )
-            if known and "poses" in self.processors:
+            if known and "poses" in self.processors and not stop.is_set():
                 changed |= self.label_missing(
-                    media, path, kind, self.pose_model, stop, missing_only=self.missing_only, poses=True
+                    media, path, kind, self.pose_model, stop,
+                    missing_only=self.missing_only, poses=True, pool=pool
                 )
         if "faces" in self.processors:
             for seconds, previous in self.pending_faces(media):
@@ -609,7 +667,10 @@ class Catalog:
                 else:
                     scale = (1, 1)
                     if known:
-                        rgb = np.asarray(still_image(path))
+                        image = scan_result(pool.submit(still_image, path), stop)
+                        if stop.is_set():
+                            break
+                        rgb = np.asarray(image)
                 changed |= faces.submit(media, seconds, rgb, scale, previous)
         return changed
 
@@ -683,17 +744,20 @@ class Catalog:
         if cached:
             progress(len(cached), total, 0)
         new = 0
-        faces = FaceQueue(self, 1)
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            for path in pending:
-                if stop.is_set():
-                    break
-                file, = self.prepare([path], pool, stop)
-                new += self.index(file, frame_count, stop, faces)
-                if stop.is_set():
-                    break
-                cached.append(path)
-                progress(len(cached), total, new)
+        faces = FaceQueue(self, 1, stop)
+        pool = ThreadPoolExecutor(max_workers=1)
+        for path in pending:
+            if stop.is_set():
+                break
+            files = self.prepare([path], pool, stop)
+            if stop.is_set():
+                break
+            new += self.index(files[0], frame_count, stop, faces, pool)
+            if stop.is_set():
+                break
+            cached.append(path)
+            progress(len(cached), total, new)
+        pool.shutdown(wait=False, cancel_futures=True)
         faces.finish()
         self.set_scope(cached)
         return new

@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Fixed **Poses** showing groups, previews and file counts from media hidden by subdirectory, identity and other grid filters.
+- Fixed **Stop** waiting for blocked file reads, video decoding and detection to finish before you could start another scan.
 
 ## [0.18.0] - 2026-12-17
 

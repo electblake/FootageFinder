@@ -39,7 +39,7 @@ from test_library import raised_arm, standing_pose, write_clip
 
 from footagefinder import APP_ICON
 from footagefinder.activity import LoadRate
-from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview, jpeg
+from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview, jpeg, segment_frame
 from footagefinder.grid import MediaGrid
 from footagefinder.labels import Colors
 from footagefinder.models import DETECTORS, OBJECT_MODEL, YoloRun
@@ -928,14 +928,16 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(w.grid.cards.items[0]["title"], "blue.png")
             w.search.clear()
             self.wait_for(lambda: w.grid.cards.rowCount() == 2)
+            clicked = monotonic()
             w.activity.cancel.click()
-            release.set()
             self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
+            self.assertLess(monotonic() - clicked, 1)
             detector.assert_called_once()
+            release.set()
             w.labels.run_all.click()
             self.wait_for(lambda: not w.scanning)
-            self.assertEqual(detector.call_count, 2)
-            self.assertIn("1 reused", w.activity.status.text())
+            self.assertEqual(detector.call_count, 3)
+            self.assertIn("2 updated", w.activity.status.text())
 
     def test_live_search_stop_and_resume(self):
         with TemporaryDirectory() as folder:
@@ -956,10 +958,10 @@ class SessionTest(unittest.TestCase):
             release = Event()
             original = Catalog.analyze_image
 
-            def held_analysis(catalog, media, path):
+            def held_analysis(catalog, media, path, pool, stop):
                 started.set()
                 release.wait(15)
-                original(catalog, media, path)
+                original(catalog, media, path, pool, stop)
 
             with patch.object(Catalog, "analyze_image", held_analysis):
                 w = self.open_window([str(source)])
@@ -1654,23 +1656,59 @@ class SessionTest(unittest.TestCase):
         barrier = Barrier(2, action=started.set, timeout=5)
 
         def preview(path, pixels):
+            result = image_preview(path, pixels)
             barrier.wait()
             release.wait(10)
-            return image_preview(path, pixels)
+            return result
 
         with patch("footagefinder.catalog.image_preview", side_effect=preview) as prepare:
             w.sources.refresh_media.click()
             self.wait_for(started.is_set)
+            clicked = monotonic()
             w.sources.stop.click()
             self.assertFalse(w.sources.stop.isEnabled())
             self.assertFalse(w.activity.cancel.isEnabled())
-            release.set()
             self.wait_for(lambda: not w.scanning)
+            self.assertLess(monotonic() - clicked, 1)
             self.assertEqual(prepare.call_count, 2)
             self.assertEqual([i["title"] for i in w.grid.cards.items], ["known.png"])
         w.sources.refresh_media.click()
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
         self.assertIn("3 updated, 1 reused", w.activity.status.text())
+        release.set()
+
+    def test_stop_during_video_seek(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "videos"
+        source.mkdir()
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning)
+        write_clip(source / "clip.mp4")
+        started, release, done = Event(), Event(), Event()
+        self.addCleanup(release.set)
+
+        def seek(*args):
+            started.set()
+            release.wait(10)
+            result = segment_frame(*args)
+            done.set()
+            return result
+
+        with patch("footagefinder.catalog.segment_frame", side_effect=seek):
+            w.sources.refresh_media.click()
+            self.wait_for(started.is_set)
+            clicked = monotonic()
+            w.activity.cancel.click()
+            self.wait_for(lambda: not w.scanning)
+            self.assertLess(monotonic() - clicked, 1)
+            self.assertEqual(w.grid.cards.rowCount(), 0)
+            self.assertTrue(w.sources.refresh_media.isEnabled())
+        release.set()
+        self.wait_for(done.is_set)
+        w.sources.refresh_media.click()
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+        self.assertIn("1 updated", w.activity.status.text())
 
     def test_parallel_face_detection(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))

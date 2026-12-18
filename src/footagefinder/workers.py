@@ -122,32 +122,33 @@ class Indexer(QObject):
             return
         if self.catalog.processors & {"objects", "poses"}:
             self.catalog.models.configure_yolo(self.scan_yolo)
-        faces = FaceQueue(self.catalog, self.face_threads)
-        with ThreadPoolExecutor(max_workers=self.scan_threads) as pool:
-            while self.pending and not stop.is_set():
-                paths = list(islice(self.pending, self.scan_threads))
-                started = monotonic()
-                for i, path in enumerate(paths, len(self.paths) + 1):
-                    self.scan_detail.emit(stop, f"index start file={i}/{self.total} path={path}")
-                for file in self.catalog.prepare(paths, pool, stop):
-                    if stop.is_set():
-                        break
-                    changed = self.catalog.index(file, self.frame_count, stop, faces)
-                    result = "updated" if changed else "interrupted" if stop.is_set() else "reused"
-                    self.scan_detail.emit(
-                        stop, f"index file={len(self.paths) + 1}/{self.total} result={result} "
-                        f"index_ms={(monotonic() - started) * 1000:.2f} path={file.path}"
-                    )
-                    if stop.is_set() and not changed:
-                        break
-                    self.pending.popleft()
-                    self.waiting.discard(file.path)
-                    self.paths.append(file.path)
-                    self.completed.append(file.path)
-                    if changed:
-                        self.updated.add(file.path)
-                if monotonic() - self.published >= 0.4:
+        faces = FaceQueue(self.catalog, self.face_threads, stop)
+        pool = ThreadPoolExecutor(max_workers=self.scan_threads)
+        while self.pending and not stop.is_set():
+            paths = list(islice(self.pending, self.scan_threads))
+            started = monotonic()
+            for i, path in enumerate(paths, len(self.paths) + 1):
+                self.scan_detail.emit(stop, f"index start file={i}/{self.total} path={path}")
+            for file in self.catalog.prepare(paths, pool, stop):
+                if stop.is_set():
                     break
+                changed = self.catalog.index(file, self.frame_count, stop, faces, pool)
+                result = "updated" if changed else "interrupted" if stop.is_set() else "reused"
+                self.scan_detail.emit(
+                    stop, f"index file={len(self.paths) + 1}/{self.total} result={result} "
+                    f"index_ms={(monotonic() - started) * 1000:.2f} path={file.path}"
+                )
+                if stop.is_set() and not changed:
+                    break
+                self.pending.popleft()
+                self.waiting.discard(file.path)
+                self.paths.append(file.path)
+                self.completed.append(file.path)
+                if changed:
+                    self.updated.add(file.path)
+            if monotonic() - self.published >= 0.4:
+                break
+        pool.shutdown(wait=False, cancel_futures=True)
         faces.finish()
         processed = len(self.paths)
         if stop.is_set() and self.pending:
