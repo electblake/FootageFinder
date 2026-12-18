@@ -1,0 +1,90 @@
+"""One killable process per scan. SQLite stays in the indexer."""
+
+from functools import cached_property
+from multiprocessing.managers import BaseManager
+from threading import Event, Lock
+
+import win32job
+
+
+class ScanTasks:
+    """Manager calls run concurrently, bounded by the indexer's thread pools."""
+
+    def __init__(self, data):
+        self.data = data
+        self.stop = Event()
+        self.face_lock = Lock()
+
+    @cached_property
+    def _catalog(self):
+        from . import catalog
+
+        return catalog
+
+    @cached_property
+    def _models(self):
+        return self._catalog.Models(self.data)
+
+    def discover(self, roots):
+        return self._catalog.discover_sources(roots, self.stop)
+
+    def stat(self, path):
+        return path.stat()
+
+    def digest(self, path):
+        return self._catalog.file_digest(path, self.stop)
+
+    def encoding(self, path):
+        return self._catalog.video_encoding(path, self.stop)
+
+    def preview(self, path, need_pixels):
+        return self._catalog.image_preview(path, need_pixels)
+
+    def image(self, path):
+        return self._catalog.still_image(path)
+
+    def sample(self, path, index, count):
+        # The indexer samples one video at a time, in segment order.
+        if index == 0:
+            self.samples = self._catalog.video_samples(path, count)
+        sample = next(self.samples)
+        if index + 1 == count:
+            self.samples.close()
+        return sample
+
+    def configure_yolo(self, run):
+        self._models.configure_yolo(run)
+
+    def objects(self, rgb, model):
+        return list(self._models.objects(rgb, model))
+
+    def poses(self, rgb, model):
+        return list(self._models.poses(rgb, model))
+
+    def faces(self, rgb, threshold, previous):
+        # Initialize the shared sessions once, then run inference concurrently.
+        with self.face_lock:
+            detect = self._models.faces
+        return list(detect(rgb, threshold, previous))
+
+
+class ScanManager(BaseManager):
+    def start(self):
+        super().start()
+        # Include any uv and Python children launched during YOLO export.
+        self.job = win32job.CreateJobObject(None, "")
+        info = win32job.QueryInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation)
+        info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        win32job.SetInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation, info)
+        win32job.AssignProcessToJobObject(self.job, self._process.sentinel)
+
+    def kill(self):
+        win32job.TerminateJobObject(self.job, 1)
+        self.join()
+
+
+ScanManager.register(
+    "tasks", ScanTasks,
+    exposed=("discover", "stat", "digest", "encoding", "preview", "image", "sample",
+             "configure_yolo", "objects", "poses", "faces"),
+)

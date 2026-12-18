@@ -1,4 +1,6 @@
 import shutil
+import subprocess
+import sys
 import unittest
 from io import BytesIO
 from pathlib import Path
@@ -45,17 +47,42 @@ from footagefinder.labels import Colors
 from footagefinder.models import DETECTORS, OBJECT_MODEL, YoloRun
 from footagefinder.pack import PACK_MERGE, PackToFolderDialog, pack_files, pack_groups
 from footagefinder.preview import PreviewDetails
+from footagefinder.scan_process import ScanManager, ScanTasks
 from footagefinder.search import Library
 from footagefinder.subdirs import Subdirs
 from footagefinder.themes import ThemeDialog
 from footagefinder.window import Window
+from footagefinder.workers import Indexer
 from footagefinder.yolo import ManageYolo, hugging_face_url
+
+
+class BusyTasks(ScanTasks):
+    def poses(self, rgb, model):
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        (self.data / "child.pid").write_text(str(child.pid))
+        while True:
+            pass
+
+
+class BusyManager(ScanManager):
+    pass
+
+
+BusyManager.register("tasks", BusyTasks)
 
 
 class SessionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication([])
+
+    def use_local_tasks(self):
+        # Keep patched detector and filesystem calls in the test process.
+        manager = self.enterContext(patch("footagefinder.workers.ScanManager"))
+        manager.return_value.tasks.side_effect = ScanTasks
 
     def open_window(self, folders):
         window = Window(folders, data=self.config, config=self.config)
@@ -781,6 +808,7 @@ class SessionTest(unittest.TestCase):
         self.wait_for(lambda: len(grid.cards.items) == 1)
 
     def test_cached_grid_before_discovery_on_startup_and_add(self):
+        self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
         first, second = self.config / "first", self.config / "second"
         nested = second / "nested"
@@ -805,7 +833,7 @@ class SessionTest(unittest.TestCase):
         def visible():
             return {Path(item["path"]) for item in w.grid.cards.items}
 
-        with patch("footagefinder.workers.discover_sources", blocked_read):
+        with patch("footagefinder.catalog.discover_sources", blocked_read):
             w = self.open_window([str(first)])
             self.addCleanup(w.close)
             self.addCleanup(release.set)
@@ -829,6 +857,7 @@ class SessionTest(unittest.TestCase):
             self.wait_for(lambda: not w.scanning and visible() == remaining)
 
     def test_stop_during_blocked_discovery(self):
+        self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "images"
         other = self.config / "other"
@@ -847,7 +876,7 @@ class SessionTest(unittest.TestCase):
             release.wait(15)
             return {}
 
-        with patch("footagefinder.workers.discover_sources", blocked_read):
+        with patch("footagefinder.catalog.discover_sources", blocked_read):
             w = Window([str(source)], data=self.config, config=self.config)
             self.addCleanup(w.close)
             self.addCleanup(release.set)
@@ -872,6 +901,7 @@ class SessionTest(unittest.TestCase):
         release.set()
 
     def test_reprocessing_keeps_grid_and_selection(self):
+        self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "images"
         source.mkdir()
@@ -900,7 +930,80 @@ class SessionTest(unittest.TestCase):
                 self.assertEqual(w.labels.index["Person"]["count"], 2)
                 self.assertEqual(sum(w.worker.library.palettes.values()), 2)
 
+    def test_failed_scan_releases_worker(self):
+        data = Path(self.enterContext(TemporaryDirectory()))
+        indexer = Indexer(data, in_memory=True)
+        workers = []
+
+        def fail_batch(stop):
+            workers.append(indexer.manager._process)
+            raise RuntimeError("inference failed")
+
+        with patch.object(indexer, "index_batch", fail_batch):
+            with self.assertRaisesRegex(RuntimeError, "inference failed"):
+                indexer.scan({}, Event(), 50, 1, YoloRun(None, "CPU", 1), 0.5, 1, 1, set(), False)
+        self.addCleanup(indexer.catalog.db.close)
+        self.assertFalse(workers[0].is_alive())
+        self.assertIsNone(indexer.manager)
+        self.assertIsNone(indexer.catalog.models)
+
+    def test_abrupt_app_exit_terminates_scan_worker(self):
+        import _winapi
+
+        script = """
+import os
+from footagefinder.scan_process import ScanManager
+
+manager = ScanManager()
+manager.start()
+print(manager._process.pid, flush=True)
+input()
+os._exit(9)
+"""
+        with subprocess.Popen(
+            [sys.executable, "-c", script],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        ) as app:
+            pid = int(app.stdout.readline())
+            worker = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+            self.addCleanup(_winapi.CloseHandle, worker)
+            app.communicate("\n")
+            self.assertEqual(app.returncode, 9)
+            self.assertEqual(_winapi.WaitForSingleObject(worker, 5000), _winapi.WAIT_OBJECT_0)
+
+    def test_stop_terminates_scan_process_tree(self):
+        import _winapi
+
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "images"
+        source.mkdir()
+        Image.new("RGB", (96, 96), "blue").save(source / "blue.png")
+        with patch("footagefinder.workers.ScanManager", BusyManager):
+            w = self.open_window([str(source)])
+            self.addCleanup(w.close)
+            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+            self.assertIsNone(w.indexer.manager)
+            w.poses.run_all.click()
+            pid = self.config / "child.pid"
+            self.wait_for(lambda: pid.exists() and pid.stat().st_size)
+            worker = w.indexer.manager._process
+            child = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, int(pid.read_text()))
+            self.addCleanup(_winapi.CloseHandle, child)
+            clicked = monotonic()
+            w.sources.stop.click()
+            self.wait_for(lambda: not w.scanning)
+            self.assertLess(monotonic() - clicked, 1)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(_winapi.WaitForSingleObject(child, 0), _winapi.WAIT_OBJECT_0)
+            self.assertEqual(w.grid.cards.rowCount(), 1)
+        w.sources.refresh_media.click()
+        self.wait_for(lambda: not w.scanning)
+        self.assertIn("1 reused", w.activity.status.text())
+        self.assertIsNone(w.indexer.manager)
+
     def test_stop_detection_keeps_known_media(self):
+        self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "images"
         source.mkdir()
@@ -1188,6 +1291,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(len(w.grid.cards.items), 2)
 
     def test_auto_detection_only_fills_missing_runs(self):
+        self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "photos"
         source.mkdir()
@@ -1240,6 +1344,7 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(refresh(), (2, 2, 2))
 
     def test_source_folder_processors(self):
+        self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "photos"
         source.mkdir()
@@ -1295,6 +1400,7 @@ class SessionTest(unittest.TestCase):
             models.return_value.faces.assert_called_once()
 
     def test_pose_models_and_filters(self):
+        self.use_local_tasks()
         source = self.sample_library()
         w = self.open_window([str(source)])
         self.addCleanup(w.close)
@@ -1362,6 +1468,7 @@ class SessionTest(unittest.TestCase):
         self.wait_for(lambda: reopened.grid.cards.rowCount() == 3)
 
     def test_shared_yolo_controls(self):
+        self.use_local_tasks()
         source = self.sample_library()
         with patch("footagefinder.window.cuda_available", return_value=True):
             w = self.open_window([str(source)])
@@ -1574,6 +1681,7 @@ class SessionTest(unittest.TestCase):
         self.wait_for(lambda: len(w.grid.cards.items) == 3)
 
     def test_detector_selection(self):
+        self.use_local_tasks()
         source = self.sample_library()
         w = self.open_window([str(source)])
         self.addCleanup(w.close)
@@ -1605,6 +1713,7 @@ class SessionTest(unittest.TestCase):
             models.return_value.faces.assert_not_called()
 
     def test_parallel_media_scan(self):
+        self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "photos"
         source.mkdir()
@@ -1640,6 +1749,7 @@ class SessionTest(unittest.TestCase):
         self.assertIn("4 reused", reopened.activity.status.text())
 
     def test_stop_parallel_media_scan(self):
+        self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "photos"
         source.mkdir()
@@ -1678,6 +1788,7 @@ class SessionTest(unittest.TestCase):
         release.set()
 
     def test_stop_during_video_seek(self):
+        self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "videos"
         source.mkdir()
@@ -1711,6 +1822,7 @@ class SessionTest(unittest.TestCase):
         self.assertIn("1 updated", w.activity.status.text())
 
     def test_parallel_face_detection(self):
+        self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "photos"
         source.mkdir()
@@ -1738,6 +1850,7 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(models.return_value.faces.call_count, 2)
 
     def test_casting_face_confidence(self):
+        self.use_local_tasks()
         source = self.sample_library()
         db = Catalog(self.config).db
         db.execute("DROP TABLE face_runs")

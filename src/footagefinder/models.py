@@ -7,11 +7,13 @@ from ast import literal_eval
 from dataclasses import dataclass
 from functools import cache, cached_property
 from pathlib import Path
-from threading import Lock
+from shutil import copyfile
+from tempfile import TemporaryDirectory
 
 import cv2
 import numpy as np
 import onnxruntime as ort
+import win32event
 from PIL import Image, ImageOps
 
 DEFAULT_FACE_CONFIDENCE = 0.55
@@ -105,14 +107,39 @@ def anchors(stride):
     return np.repeat(grid.reshape(-1, 2) * stride, 2, axis=0)
 
 
-export_lock = Lock()
+class ExportLock:
+    """Serialize model exports and inspection across the UI and scan processes."""
+
+    def __init__(self):
+        self.mutex = win32event.CreateMutex(None, False, r"Local\FootageFinder.Export")
+
+    def __enter__(self):
+        win32event.WaitForSingleObject(self.mutex, win32event.INFINITE)
+
+    def __exit__(self, *args):
+        win32event.ReleaseMutex(self.mutex)
+
+
+export_lock = ExportLock()
 
 
 def export_detector(data, checkpoint):
     # The indexer and model manager share one export runtime.
     with export_lock:
-        if not checkpoint.with_suffix(".onnx").exists():
-            run_export(data, checkpoint)
+        output = checkpoint.with_suffix(".onnx")
+        if output.exists():
+            return
+        # A scan can be terminated during download or export. Publish only
+        # completed files, on the same volume so each rename is atomic.
+        with TemporaryDirectory(dir=checkpoint.parent) as folder:
+            staged = Path(folder) / checkpoint.name
+            existing = checkpoint.exists()
+            if existing:
+                copyfile(checkpoint, staged)
+            run_export(data, staged)
+            if not existing:
+                staged.rename(checkpoint)
+            staged.with_suffix(".onnx").rename(output)
 
 
 def run_export(data, checkpoint):
@@ -172,7 +199,7 @@ class Models:
 
     @cached_property
     def faces(self):
-        # Create the shared CPU sessions on the indexer before submitting work.
+        # The scan worker shares these CPU sessions across face threads.
         return FaceModels().detect
 
     def open_detector(self, model):

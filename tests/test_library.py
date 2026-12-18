@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 
 from footagefinder.catalog import DATA, Catalog, discover, features, segment_frame
-from footagefinder.models import Models, OBJECT_MODEL, YoloRun
+from footagefinder.models import Models, OBJECT_MODEL, YoloRun, export_detector
 from footagefinder.search import Library, PoseTree, Query
 
 
@@ -46,6 +46,33 @@ def write_clip(path):
 
 
 class LibraryTest(unittest.TestCase):
+    def test_export_publishes_only_completed_models(self):
+        data = Path(self.enterContext(TemporaryDirectory()))
+        checkpoint = data / "model.pt"
+        output = checkpoint.with_suffix(".onnx")
+
+        def interrupted(data, staged):
+            staged.write_bytes(b"download")
+            staged.with_suffix(".onnx").write_bytes(b"partial")
+            self.assertFalse(checkpoint.exists())
+            self.assertFalse(output.exists())
+            raise RuntimeError("export interrupted")
+
+        with patch("footagefinder.models.run_export", interrupted):
+            with self.assertRaisesRegex(RuntimeError, "export interrupted"):
+                export_detector(data, checkpoint)
+        self.assertFalse(checkpoint.exists())
+        self.assertFalse(output.exists())
+
+        def complete(data, staged):
+            staged.write_bytes(b"weights")
+            staged.with_suffix(".onnx").write_bytes(b"complete")
+
+        with patch("footagefinder.models.run_export", complete):
+            export_detector(data, checkpoint)
+        self.assertEqual(checkpoint.read_bytes(), b"weights")
+        self.assertEqual(output.read_bytes(), b"complete")
+
     def test_combined_yolo_scan_reuses_both_sessions(self):
         models = Models(Path("."))
         image = np.zeros((64, 64, 3), "uint8")

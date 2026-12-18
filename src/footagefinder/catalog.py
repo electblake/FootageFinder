@@ -20,6 +20,7 @@ from .features.histograms import extract_histogram_features
 from .features.spatial_color import extract_spatial_color_features
 from .features.texture import extract_texture_features
 from .models import DEFAULT_FACE_CONFIDENCE, OBJECT_MODEL, POSE_MODEL, Models
+from .scan_process import ScanTasks
 
 DATA = user_data_path("FootageFinder", appauthor=False)
 IMAGES = {
@@ -134,7 +135,7 @@ def segment_frame(video, stream, index, count):
 
 
 def scan_result(job, stop):
-    # A filesystem call may outlive the scan. Only the indexer consumes results.
+    # Return control to the indexer so it can terminate the entire scan process.
     while not job.done():
         if stop.is_set():
             return
@@ -142,16 +143,15 @@ def scan_result(job, stop):
     return job.result()
 
 
-def video_samples(path, count, stop):
+def video_samples(path, count):
     with av.open(str(path)) as video:
         stream = video.streams.video[0]
-        for index in range(count):
-            if stop.is_set():
-                yield None
-                return
-            yield segment_frame(video, stream, index, count)
         duration = float(stream.duration * stream.time_base)
-    yield duration
+        for index in range(count):
+            frame, seconds = segment_frame(video, stream, index, count)
+            image = frame.to_image()
+            image.thumbnail((960, 960))
+            yield (frame.width, frame.height), seconds, jpeg(image, quality=92), duration
 
 
 def still_image(path):
@@ -274,6 +274,7 @@ class Catalog:
         if not in_memory:
             data.mkdir(parents=True, exist_ok=True)
         self.data = data
+        self.tasks = ScanTasks(data)
         self.processors = {"faces", "objects"}
         self.missing_only = False
         self.object_model = OBJECT_MODEL
@@ -424,12 +425,11 @@ class Catalog:
     def analyze_video(self, media, path, count, stop, pool):
         self.db.execute("DELETE FROM video_samples WHERE media=?", (media,))
         vectors = []
-        samples = video_samples(path, count, stop)
         for index in range(count):
-            sample = scan_result(pool.submit(next, samples), stop)
+            sample = scan_result(pool.submit(self.tasks.sample, path, index, count), stop)
             if stop.is_set():
                 return False
-            frame, seconds = sample
+            frame_size, seconds, blob, duration = sample
             cached = self.db.execute(
                 "SELECT features FROM video_frames WHERE media=? AND seconds=?",
                 (media, seconds),
@@ -437,13 +437,10 @@ class Catalog:
             if cached:
                 vector = np.frombuffer(cached[0], "f")
             else:
-                image = frame.to_image()
-                image.thumbnail((960, 960))
-                blob = jpeg(image, quality=92)
                 with Image.open(BytesIO(blob)) as saved:
                     vector = features(saved)
                     self.analyze_frame(
-                        media, saved, seconds, frame.width, frame.height, pool, stop
+                        media, saved, seconds, *frame_size, pool, stop
                     )
                 self.db.execute(
                     "INSERT INTO video_frames VALUES(?,?,?,?)",
@@ -455,8 +452,7 @@ class Catalog:
             vectors.append(vector)
             if index == count // 2:
                 preview_time = seconds
-                size = frame.width, frame.height
-        duration = scan_result(pool.submit(next, samples), stop)
+                size = frame_size
         if stop.is_set():
             return False
         (blob,) = self.db.execute(
@@ -484,7 +480,7 @@ class Catalog:
             if pool is None:
                 image = still_image(path)
             else:
-                image = scan_result(pool.submit(still_image, path), stop)
+                image = scan_result(pool.submit(self.tasks.image, path), stop)
                 if stop.is_set():
                     return False
             return detect(media, 0, np.asarray(image), model, pool=pool, stop=stop)
@@ -518,11 +514,7 @@ class Catalog:
             return
         # Consume the generator on the worker, keeping all SQLite writes here.
         job = pool.submit(lambda: list(detector(rgb, model)))
-        results = scan_result(job, stop)
-        if results is None:
-            # A running detector owns its mutable sessions until it returns.
-            del self.models
-        return results
+        return scan_result(job, stop)
 
     def detect_poses(self, media, seconds, rgb, model, scale=(1, 1), pool=None, stop=None):
         results = self.detections(self.models.poses, rgb, model, pool, stop)
@@ -569,7 +561,7 @@ class Catalog:
         """Only file reads and per-file computation leave the catalog thread."""
         files = []
         hashes = {}
-        stats = {path: pool.submit(path.stat) for path in paths}
+        stats = {path: pool.submit(self.tasks.stat, path) for path in paths}
         for path in paths:
             stat = scan_result(stats[path], stop)
             if stop.is_set():
@@ -580,7 +572,7 @@ class Catalog:
             ).fetchone()
             files.append(ScanFile(path, key, cached))
             if not cached:
-                hashes[path] = pool.submit(file_digest, path, stop)
+                hashes[path] = pool.submit(self.tasks.digest, path)
         scheduled = set()
         for file in files:
             known = file.cached
@@ -599,9 +591,9 @@ class Catalog:
                 if not known or not self.db.execute(
                     "SELECT 1 FROM video_encoding WHERE media=?", (known[0],)
                 ).fetchone():
-                    file.analysis = pool.submit(video_encoding, file.path, stop)
+                    file.analysis = pool.submit(self.tasks.encoding, file.path)
             elif not known:
-                file.analysis = pool.submit(image_preview, file.path, bool(self.processors))
+                file.analysis = pool.submit(self.tasks.preview, file.path, bool(self.processors))
         return files
 
     def index(self, file, frame_count, stop, faces, pool):
@@ -667,7 +659,7 @@ class Catalog:
                 else:
                     scale = (1, 1)
                     if known:
-                        image = scan_result(pool.submit(still_image, path), stop)
+                        image = scan_result(pool.submit(self.tasks.image, path), stop)
                         if stop.is_set():
                             break
                         rgb = np.asarray(image)
@@ -738,6 +730,7 @@ class Catalog:
         return cached, pending
 
     def scan(self, roots, progress, stop, frame_count=1):
+        self.tasks.stop = stop
         paths = discover_sources(dict.fromkeys(roots, True), stop)
         cached, pending = self.plan(paths, stop, frame_count)
         total = len(cached) + len(pending)

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed detection keeping models in GPU memory after a scan finished, failed or stopped.
+- Fixed **Stop** and app exit leaving scan workers and model export processes running.
+- Prevented interrupted YOLO downloads and exports from appearing as installed models.
+
 ## [0.18.1] - 2026-12-18
 
 ### Removed

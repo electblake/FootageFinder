@@ -36,7 +36,11 @@ Check **Subdirs** on an enabled source to show its immediate subfolder names bel
 
 The **Subdirs** grid wraps to three rows, then scrolls vertically. Click a name to include it (+) or Ctrl+click to exclude it (−). Repeat the same action to turn it off, or use **Clear** to reset the grid. Files can match any included folder or its descendants. Exclusions take priority. **Invert filters** swaps included and excluded folders along with the other filters.
 
-When you open FootageFinder or add a folder, the grid shows cached media from the current sources while discovery runs. Once discovery finishes, the grid drops missing files and adds new media as it is processed. Use **Stop** in **Source folders** or **Activity** to stop a scan or detection run. Use **Refresh Media** to check the folders again.
+When you open FootageFinder or add a folder, the grid shows cached media from the current sources while discovery runs. Once discovery finishes, the grid drops missing files and adds new media as it is processed.
+
+Use **Stop** in **Source folders** or **Activity** to terminate the scan, including active video decoding and CPU or GPU detection. Completed results stay in the catalog. Use **Refresh Media** to check the folders again.
+
+FootageFinder loads models as needed in a separate process for each run. When the run finishes, fails, or stops, the process exits and releases its GPU memory. Closing the app also ends active scan processes. Each new run includes model startup time.
 
 **Scan threads** sets how many files can be hashed, prepared for image previews or read for video bitrate in parallel. It defaults to one and takes effect on the next scan. Higher values can increase memory and disk usage.
 

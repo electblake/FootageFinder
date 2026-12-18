@@ -2,6 +2,7 @@
 
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from itertools import islice
 from pathlib import Path
 from time import monotonic
@@ -9,8 +10,9 @@ from time import monotonic
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from send2trash import send2trash
 
-from .catalog import Catalog, FaceQueue, discover_sources, in_sources
+from .catalog import Catalog, FaceQueue, in_sources
 from .pack import pack_files
+from .scan_process import ScanManager
 from .search import Batch, Library, face_tree
 
 
@@ -28,7 +30,26 @@ class Indexer(QObject):
         self.data = data
         self.in_memory = in_memory
         self.catalog = None
+        self.manager = None
         self.paths = []
+
+    def start_tasks(self, cleanup):
+        self.stop_tasks()
+        manager = ScanManager()
+        manager.start()
+        self.manager = manager
+        cleanup.callback(self.stop_tasks)
+        self.catalog.tasks = self.catalog.models = manager.tasks(self.data)
+
+    def stop_tasks(self, *, complete=False):
+        if self.manager is not None:
+            if complete:
+                self.manager.shutdown()
+            else:
+                self.manager.kill()
+            self.manager.job.Close()
+            self.catalog.tasks = self.catalog.models = None
+            self.manager = None
 
     @Slot(object, object, int, int, object, float, int, int, object, bool)
     def scan(
@@ -49,10 +70,14 @@ class Indexer(QObject):
         self.distance = distance
         self.frame_count = frame_count
         self.roots = roots
+        self.advance(stop, first=True)
+
+    def plan_scan(self, stop):
+        roots = self.roots
         # A network directory read can block even after Stop. Only the filesystem
         # task owns that read, so the indexer can still publish the local catalog.
         pool = ThreadPoolExecutor(max_workers=1)
-        discovery = pool.submit(discover_sources, roots, stop)
+        discovery = pool.submit(self.catalog.tasks.discover, roots)
         pool.shutdown(wait=False)
         self.updated = set()
         self.completed = []
@@ -75,7 +100,6 @@ class Indexer(QObject):
             cached, pending = self.catalog.plan(discovered, stop, self.frame_count)
         if stop.is_set():
             self.total = len(self.paths)
-            self.finished.emit(stop)
             if not self.paths:
                 QTimer.singleShot(0, self, lambda: self.show_known(stop))
             return
@@ -99,7 +123,6 @@ class Indexer(QObject):
         if not reuse_snapshot:
             self.snapshot()
         self.published = monotonic()
-        self.advance(stop)
 
     def known_paths(self):
         known = (Path(name) for (name,) in self.catalog.db.execute("SELECT path FROM files"))
@@ -117,11 +140,29 @@ class Indexer(QObject):
         self.batch.emit(self.stop, Library(self.catalog.db, self.distance))
         self.completed.clear()
 
-    def advance(self, stop):
+    def advance(self, stop, *, first=False):
         if stop is not self.stop:
             return
-        if self.catalog.processors & {"objects", "poses"}:
-            self.catalog.models.configure_yolo(self.scan_yolo)
+        with ExitStack() as cleanup:
+            if first:
+                self.start_tasks(cleanup)
+                self.plan_scan(stop)
+                if not stop.is_set() and self.catalog.processors & {"objects", "poses"}:
+                    self.catalog.models.configure_yolo(self.scan_yolo)
+            else:
+                cleanup.callback(self.stop_tasks)
+            if not first or not stop.is_set():
+                self.index_batch(stop)
+            if self.pending and not stop.is_set():
+                QTimer.singleShot(0, self, lambda: self.advance(stop))
+                # Only a queued continuation keeps the model sessions alive.
+                cleanup.pop_all()
+                return
+            cleanup.pop_all()
+        self.stop_tasks(complete=not stop.is_set())
+        self.finished.emit(stop)
+
+    def index_batch(self, stop):
         faces = FaceQueue(self.catalog, self.face_threads, stop)
         pool = ThreadPoolExecutor(max_workers=self.scan_threads)
         while self.pending and not stop.is_set():
@@ -151,7 +192,7 @@ class Indexer(QObject):
         pool.shutdown(wait=False, cancel_futures=True)
         faces.finish()
         processed = len(self.paths)
-        if stop.is_set() and self.pending:
+        if stop.is_set():
             self.paths.extend(self.waiting)
             self.waiting.clear()
             self.pending.clear()
@@ -161,10 +202,6 @@ class Indexer(QObject):
             self.completed.clear()
             self.published = monotonic()
         self.progress.emit(stop, processed, self.total, len(self.updated))
-        if not self.pending:
-            self.finished.emit(stop)
-        else:
-            QTimer.singleShot(0, self, lambda: self.advance(stop))
 
     @Slot(object, str, bool, object, object)
     def pack(self, groups, name, copy_mode, ask, preview_pool):
@@ -227,19 +264,26 @@ class Indexer(QObject):
 
     @Slot(int, str, str, object)
     def relabel(self, media, path, kind, yolo):
-        self.catalog.models.configure_yolo(yolo)
-        self.catalog.relabel(media, path, kind, yolo.model)
-        self.snapshot()
+        self.detect_selected(media, path, kind, yolo, poses=False)
 
     @Slot(int, str, str, object)
     def pose_selected(self, media, path, kind, yolo):
-        self.catalog.models.configure_yolo(yolo)
-        self.catalog.relabel(media, path, kind, yolo.pose_model, poses=True)
+        self.detect_selected(media, path, kind, yolo, poses=True)
+
+    def detect_selected(self, media, path, kind, yolo, *, poses):
+        with ExitStack() as cleanup:
+            self.start_tasks(cleanup)
+            self.catalog.models.configure_yolo(yolo)
+            model = yolo.pose_model if poses else yolo.model
+            self.catalog.relabel(media, path, kind, model, poses=poses)
+            cleanup.pop_all()
+        self.stop_tasks(complete=True)
         self.snapshot()
 
     @Slot()
     def close(self):
         self.stop = None
+        self.stop_tasks()
         if self.catalog is not None:
             self.catalog.db.close()
         QThread.currentThread().quit()
