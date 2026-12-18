@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.15.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.15.0/FootageFinder-Windows-x64-Setup-0.15.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.16.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.16.0/FootageFinder-Windows-x64-Setup-0.16.0.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -26,7 +26,7 @@ Select **Install in File Explorer** during Windows setup or choose **Help → In
 
 Open **View > Source folders** to show the dock. Drag one or more folders from File Explorer or another app onto the list. Right-click a folder to reveal it in File Explorer or copy its full path. Select one or more folders and choose **Remove** to take them out of the source list.
 
-New folders start enabled. Uncheck **Enabled** to hide a source from the grid and skip it during scans. Check it again to bring it back. Right-click anywhere in the list and choose **Enable All** or **Disable All** to change every source at once. FootageFinder remembers your choices between sessions.
+New folders start enabled. Uncheck **Use** to hide a source from the grid and skip it during scans. Check it again to bring it back. Right-click anywhere in the list and choose **Enable All** or **Disable All** to change every source at once. FootageFinder remembers your choices between sessions.
 
 **File > Add folder** scans only files directly in the folder. Check **Recursive** to include all its subfolders. To include just a few subfolders, leave **Recursive** unchecked on the parent and add those subfolders as separate rows. A disabled subfolder still appears if an enabled parent includes it recursively.
 

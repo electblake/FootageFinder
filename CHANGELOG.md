@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-17
+
+### Added
+
+- Added shared **Device** and **CPU threads** controls to **Labels** and **Poses**. FootageFinder remembers both settings and applies them to the next YOLO run.
+- Added GPU acceleration for YOLO inference on Windows x64. **Auto** selects CUDA with the CUDA 13.0 setup option and a compatible NVIDIA GPU, and CPU otherwise.
+
+### Changed
+
+- Renamed the **Enabled** column in **Source folders** to **Use**.
+- Updated Windows Setup to distinguish CUDA builds that accelerate model export only from the build that also accelerates inference.
+
 ## [0.15.0] - 2026-12-17
 
 ### Added
