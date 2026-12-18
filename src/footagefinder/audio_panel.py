@@ -3,7 +3,7 @@
 import json
 from collections import Counter
 
-from PySide6.QtCore import QSignalBlocker
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -71,7 +71,9 @@ class ManageAudio(QDialog):
     def insert(self, name, prompt):
         row = self.table.rowCount()
         self.table.insertRow(row)
-        self.table.setItem(row, 0, QTableWidgetItem(name))
+        label = QTableWidgetItem(name)
+        label.setData(Qt.UserRole, name)
+        self.table.setItem(row, 0, label)
         self.table.setItem(row, 1, QTableWidgetItem(prompt))
 
     def add_label(self):
@@ -86,6 +88,13 @@ class ManageAudio(QDialog):
         return {
             self.table.item(row, 0).text().strip(): self.table.item(row, 1).text().strip()
             for row in range(self.table.rowCount())
+        }
+
+    def selected_names(self, selection):
+        return {
+            item.text().strip()
+            for row in range(self.table.rowCount())
+            if (item := self.table.item(row, 0)).data(Qt.UserRole) in selection
         }
 
     def update_save(self):
@@ -128,6 +137,8 @@ class Audio(FilterPanel):
     def manage_labels(self):
         dialog = ManageAudio(self.labels, self)
         if dialog.exec():
+            self.included = dialog.selected_names(self.included)
+            self.excluded = dialog.selected_names(self.excluded)
             self.labels = dialog.labels()
             if self.settings is not None:
                 self.settings.setValue("audio/labels", json.dumps(self.labels))

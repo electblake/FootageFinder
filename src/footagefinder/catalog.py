@@ -595,7 +595,8 @@ class Catalog:
                 ).fetchone():
                     file.analysis = pool.submit(self.tasks.encoding, file.path)
             elif not known:
-                file.analysis = pool.submit(self.tasks.preview, file.path, bool(self.processors))
+                need_pixels = bool(self.processors & {"objects", "faces", "poses"})
+                file.analysis = pool.submit(self.tasks.preview, file.path, need_pixels)
         return files
 
     def index(self, file, frame_count, stop, faces, pool):

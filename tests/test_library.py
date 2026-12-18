@@ -46,6 +46,29 @@ def write_clip(path):
 
 
 class LibraryTest(unittest.TestCase):
+    def test_audio_scan_skips_silent_video_and_reuses_prompt_set(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        clip = root / "clip.mp4"
+        write_clip(clip)
+        catalog = Catalog(root)
+        self.addCleanup(catalog.db.close)
+        catalog.processors = {"audio"}
+        catalog.audio_prompts = ("music", "speech")
+
+        def scan():
+            return catalog.scan([root], lambda *_: None, Event())
+
+        with patch("footagefinder.audio.Clap") as model:
+            self.assertEqual(scan(), 1)
+            model.assert_not_called()
+        self.assertEqual(Library(catalog.db, 50).items[0]["audio"], {})
+        with patch.object(catalog.tasks, "audio", return_value={"music": 0.7}) as detect:
+            self.assertEqual(scan(), 0)
+            catalog.audio_prompts = ("music",)
+            self.assertEqual(scan(), 1)
+            detect.assert_called_once_with(clip, ("music",))
+        self.assertEqual(Library(catalog.db, 50).items[0]["audio"], {"music": 0.7})
+
     def test_export_publishes_only_completed_models(self):
         data = Path(self.enterContext(TemporaryDirectory()))
         checkpoint = data / "model.pt"

@@ -182,6 +182,8 @@ class SessionTest(unittest.TestCase):
         w.tabs.setCurrentWidget(panel)
         self.assertEqual(w.tabs.tabText(w.tabs.currentIndex()), "Audio")
 
+        panel.toggle("Talking", False)
+
         def change_labels():
             dialog = self.app.activeModalWidget()
             dialog.table.item(0, 0).setText("Speech")
@@ -194,6 +196,8 @@ class SessionTest(unittest.TestCase):
 
         QTimer.singleShot(0, change_labels)
         panel.manage.click()
+        self.assertEqual(panel.included, {"Speech"})
+        panel.clear_filters()
         self.assertEqual(panel.labels["Traffic"], "cars driving past")
         self.assertNotIn("Applause", panel.labels)
         scores = dict.fromkeys(panel.labels.values(), 0.01)
