@@ -1,5 +1,6 @@
 import shutil
 import unittest
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event, get_ident
@@ -1285,7 +1286,10 @@ class SessionTest(unittest.TestCase):
         self.addCleanup(w.close)
         self.wait_for(lambda: not w.scanning)
         panel = w.labels
-        dialog = ManageYolo(self.config, panel.enabled, panel)
+        panel.manage.click()
+        dialog = panel.manager
+        self.assertIsInstance(dialog, ManageYolo)
+        self.assertFalse(dialog.isModal())
         table = dialog.table
         self.assertEqual(table.rowCount(), len(DETECTORS))
         table.setColumnWidth(1, 270)
@@ -1325,9 +1329,7 @@ class SessionTest(unittest.TestCase):
             dialog.check_all(Qt.Checked)
             self.assertEqual(len(dialog.enabled_models()), len(DETECTORS) + 1)
             dialog.check_all(Qt.Unchecked)
-            with patch("footagefinder.labels.ManageYolo", return_value=dialog):
-                QTimer.singleShot(0, dialog.accept)
-                panel.manage.click()
+            dialog.accept()
             self.assertEqual(panel.detector.count(), 0)
             self.assertFalse(w.sources.auto_labels.isEnabled())
             self.assertFalse(panel.run_all.isEnabled())
@@ -1341,6 +1343,68 @@ class SessionTest(unittest.TestCase):
         w.labels.set_models([local.name], None)
         self.assertEqual(w.labels.detector.currentData(), local.name)
         self.assertTrue(w.labels.run_all.isEnabled())
+
+    def test_manage_yolo_during_processing(self):
+        w = self.open_window([str(self.sample_library())])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning)
+        w.set_processing(True)
+        panel = w.labels
+        panel.manage.click()
+        dialog = panel.manager
+        dialog.check_all(Qt.Unchecked)
+        dialog.checks["yolo11n.onnx"].setCheckState(Qt.Checked)
+        dialog.accept()
+        self.assertEqual(panel.detector.currentData(), "yolo11n.onnx")
+        self.assertFalse(panel.run_all.isEnabled())
+        w.set_processing(False)
+        self.assertTrue(panel.run_all.isEnabled())
+        w.set_packing(True)
+        w.tabs.setCurrentWidget(panel)
+        panel.manage.click()
+        self.assertTrue(panel.manager.isVisible())
+        panel.manager.accept()
+        self.assertFalse(panel.run_all.isEnabled())
+        self.assertFalse(panel.run.isEnabled())
+        w.set_packing(False)
+        self.assertTrue(panel.run_all.isEnabled())
+
+    def test_hugging_face_download(self):
+        w = self.open_window([str(self.sample_library())])
+        self.addCleanup(w.close)
+        panel = w.labels
+        panel.manage.click()
+        dialog = panel.manager
+        url = "https://huggingface.co/MnLgt/yolo-human-parse/blob/main/yolo-human-parse-epoch-125.pt"
+        dialog.hub.setText(url)
+        release = Event()
+        self.addCleanup(release.set)
+
+        def export(data, checkpoint):
+            release.wait(15)
+            checkpoint.with_suffix(".onnx").write_bytes(b"export")
+
+        with (
+            patch("footagefinder.yolo.urlopen", return_value=BytesIO(b"checkpoint")) as download,
+            patch("footagefinder.yolo.export_detector", export),
+            patch("footagefinder.yolo.session") as session,
+        ):
+            session.return_value.get_modelmeta.return_value.custom_metadata_map = {"names": "{0: 'hat'}"}
+            dialog.downloads[dialog.hub].click()
+            self.wait_for(lambda: dialog.status.text() == "Preparing model")
+            download.assert_called_once_with(url.replace("/blob/", "/resolve/"))
+            self.assertTrue(dialog.table.isEnabled())
+            self.assertFalse(dialog.downloads[dialog.hub].isEnabled())
+            dialog.check_all(Qt.Unchecked)
+            dialog.reject()
+            panel.manage.click()
+            self.assertIs(dialog, panel.manager)
+            self.assertEqual(dialog.enabled_models(), list(DETECTORS))
+            release.set()
+            self.wait_for(lambda: dialog.job is None)
+            dialog.accept()
+        self.assertIn("yolo-human-parse-epoch-125.onnx", panel.enabled)
+        self.assertEqual((self.config / Path(url).name).read_bytes(), b"checkpoint")
 
     def test_hugging_face_path(self):
         expected = "https://huggingface.co/org/repo/resolve/main/files/best.pt"

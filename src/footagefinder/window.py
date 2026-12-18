@@ -647,9 +647,10 @@ class Window(QMainWindow):
         self.sources.stop.setEnabled(active)
         self.activity.cancel.setEnabled(active)
         self.activity.cancel.setVisible(active)
-        for control in (self.sources.refresh_media, self.run_casting, self.labels.manage):
+        for control in (self.sources.refresh_media, self.run_casting):
             control.setEnabled(not active)
-        self.labels.run_all.setEnabled(not active and bool(self.labels.enabled))
+        self.labels.processing = active
+        self.labels.update_run()
 
     def scan(self, task, action, processors, *, missing_only=False):
         if self.sort_trace:
@@ -826,11 +827,7 @@ class Window(QMainWindow):
                 return
             moved = self.moved
             self.pack_query = None
-            self.packing = False
-            self.split.setEnabled(True)
-            self.sources.setEnabled(True)
-            self.add_source.setEnabled(True)
-            self.menuBar().setEnabled(True)
+            self.set_packing(False)
         if group_index is not None:
             self.groups.set_groups(group_index, groups)
             self.update_filter_tabs()
@@ -1027,6 +1024,19 @@ class Window(QMainWindow):
         dialog.setAttribute(Qt.WA_DeleteOnClose)
         dialog.open()
 
+    def set_packing(self, active):
+        self.packing = active
+        self.split.widget(0).setEnabled(not active)
+        for i in range(self.tabs.count()):
+            panel = self.tabs.widget(i)
+            if panel is not self.labels:
+                panel.setEnabled(not active)
+        self.labels.packing = active
+        self.labels.update_run()
+        self.sources.setEnabled(not active)
+        self.add_source.setEnabled(not active)
+        self.menuBar().setEnabled(not active)
+
     def show_pack_dialog(self):
         paths = [Path(i.data(Qt.UserRole)["path"]) for i in self.grid.selectedIndexes()]
         dialog = PackToFolderDialog(self, paths, self.scan_roots)
@@ -1036,12 +1046,8 @@ class Window(QMainWindow):
             if self.sort_trace:
                 self.finish_sort("superseded")
             self.pack_trace = Trace(self.activity, "Pack to Folder")
-            self.packing = True
+            self.set_packing(True)
             self.moved = None
-            self.split.setEnabled(False)
-            self.sources.setEnabled(False)
-            self.add_source.setEnabled(False)
-            self.menuBar().setEnabled(False)
             self.pack_total = len(paths)
             self.pack_done = self.pack_skipped = 0
             self.pack_verb = "Copied" if dialog.copy_mode.isChecked() else "Moved"
@@ -1309,6 +1315,10 @@ class Window(QMainWindow):
         self.change_order()
 
     def closeEvent(self, event):
+        if self.labels.manager is not None and self.labels.manager.busy():
+            self.labels.manage_models()
+            event.ignore()
+            return
         if self.packing or (
             self.update_dialog is not None and self.update_dialog.future is not None
         ):

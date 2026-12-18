@@ -391,6 +391,9 @@ class Labels(FilterPanel):
     def __init__(self, data, enabled, current, settings):
         super().__init__("label", show_mode=False)
         self.data = data
+        self.manager = None
+        self.processing = False
+        self.packing = False
         self.filters = {}
         if settings is not None:
             settings.beginGroup("labels/filters")
@@ -433,7 +436,6 @@ class Labels(FilterPanel):
                 self.detector.setCurrentIndex(self.detector.findData(current) if current in enabled else 0)
         self.detector.setEnabled(bool(enabled))
         self.detector.setPlaceholderText("No models enabled")
-        self.run_all.setEnabled(bool(enabled))
         self.select_model()
 
     def select_model(self):
@@ -447,11 +449,23 @@ class Labels(FilterPanel):
         super().apply_filters()
 
     def manage_models(self):
-        dialog = ManageYolo(self.data, self.enabled, self)
-        if dialog.exec():
-            self.set_models(dialog.enabled_models(), self.detector.currentData())
-            self.models_changed.emit()
-        dialog.deleteLater()
+        if self.manager is None:
+            self.manager = ManageYolo(self.data, self.enabled, self)
+            self.manager.accepted.connect(self.save_manager)
+            self.manager.finished.connect(self.release_manager)
+            self.manager.idle.connect(self.release_manager)
+        self.manager.show()
+        self.manager.raise_()
+        self.manager.activateWindow()
+
+    def save_manager(self):
+        self.set_models(self.manager.enabled_models(), self.detector.currentData())
+        self.models_changed.emit()
+
+    def release_manager(self):
+        if not self.manager.isVisible() and not self.manager.busy():
+            self.manager.deleteLater()
+            self.manager = None
 
     def label_selected(self):
         self.run.setEnabled(False)
@@ -475,6 +489,7 @@ class Labels(FilterPanel):
         self.update_run()
 
     def update_run(self):
+        self.run_all.setEnabled(bool(self.enabled) and not self.processing and not self.packing)
         done = (
             self.media is not None
             and self.detector.currentData() in self.media["complete_models"]
@@ -482,7 +497,7 @@ class Labels(FilterPanel):
         self.run.setText(
             "Already labeled with this model" if done else "Label selected media"
         )
-        self.run.setEnabled(bool(self.enabled) and self.media is not None and not done)
+        self.run.setEnabled(bool(self.enabled) and self.media is not None and not done and not self.packing)
 
     def caption(self, key):
         count = self.index[key]["count"] if key in self.index else 0

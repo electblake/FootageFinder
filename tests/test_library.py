@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image
 
 from footagefinder.catalog import DATA, Catalog, discover, features, segment_frame
-from footagefinder.models import OBJECT_MODEL
+from footagefinder.models import Models, OBJECT_MODEL
 from footagefinder.search import Library, Query
 
 
@@ -31,6 +31,16 @@ def write_clip(path):
 
 
 class LibraryTest(unittest.TestCase):
+    def test_segmentation_coefficients_are_not_label_scores(self):
+        models = Models(Path("."))
+        models.active_model = "parse.onnx"
+        models.labels = {0: "hat", 1: "shirt"}
+        models.yolo = Mock()
+        rows = np.array([[320, 320, 40, 40, 0.1, 0.9, 4], [100, 100, 20, 20, 0.1, 0.1, 5]], "f")
+        with patch("footagefinder.models.infer", return_value=[rows.T[None]]):
+            results = list(models.objects(np.zeros((640, 640, 3), "uint8"), models.active_model))
+        self.assertEqual([label for label, score, box in results], ["Shirt"])
+
     def test_nonrecursive_discovery_skips_subdirectories(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         child = root / "child"

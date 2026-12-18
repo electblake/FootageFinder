@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .models import DETECTORS, detector_names, export_detector, session
+from .models import DETECTORS, detector_names, export_detector, export_lock, session
 
 
 def download_icon(color):
@@ -59,23 +59,29 @@ def hugging_face_url(value):
     return "https://huggingface.co/" + quote(f"{owner}/{repo}/resolve/{file}")
 
 
-def install(data, source, value):
+def download_checkpoint(folder, value, progress):
+    url = hugging_face_url(value)
+    file = Path(folder) / unquote(url.rsplit("/", 1)[1])
+    with urlopen(url) as response, file.open("wb") as output:
+        while chunk := response.read(1024 * 1024):
+            output.write(chunk)
+            progress(f"Downloaded {QLocale().formattedDataSize(output.tell())}")
+    return file
+
+
+def install(data, source, value, progress):
     data.mkdir(parents=True, exist_ok=True)
     if source == "Ultralytics":
         checkpoint = data / Path(value).name
         if checkpoint.suffix != ".pt":
             checkpoint = checkpoint.with_name(checkpoint.name + ".pt")
-        model = checkpoint.with_suffix(".onnx")
-        if not model.exists():
-            export_detector(data, checkpoint)
-        return model
+        export_detector(data, checkpoint)
+        return checkpoint.with_suffix(".onnx")
 
     with TemporaryDirectory(dir=data) as folder:
         if source == "Hugging Face":
-            url = hugging_face_url(value)
-            file = Path(folder) / unquote(url.rsplit("/", 1)[1])
-            with urlopen(url) as response, file.open("wb") as output:
-                copyfileobj(response, output)
+            file = download_checkpoint(folder, value, progress)
+            progress("Preparing model")
         else:
             file = Path(folder) / Path(value).name
             with Path(value).open("rb") as original, file.open("wb") as output:
@@ -100,16 +106,17 @@ def install(data, source, value):
 
 class ModelJob(QThread):
     ready = Signal(str, int, int)
+    progress = Signal(str)
 
     def __init__(self, operation, parent):
         super().__init__(parent)
         self.operation = operation
 
     def run(self):
-        for path in self.operation():
-            self.ready.emit(
-                path.name, path.stat().st_size, len(detector_names(session(path)))
-            )
+        for path in self.operation(self.progress.emit):
+            with export_lock:
+                count = len(detector_names(session(path)))
+            self.ready.emit(path.name, path.stat().st_size, count)
 
 
 class ModelItem(QTableWidgetItem):
@@ -120,6 +127,8 @@ class ModelItem(QTableWidgetItem):
 
 
 class ManageYolo(QDialog):
+    idle = Signal()
+
     def __init__(self, data, enabled, parent):
         super().__init__(parent)
         self.data = data
@@ -154,25 +163,26 @@ class ManageYolo(QDialog):
         self.name.setPlaceholderText("yolo11n.pt")
         self.hub = QLineEdit()
         self.hub.setPlaceholderText("owner/repo/path/model.pt or Hugging Face file URL")
+        self.job = None
+        self.reader = None
+        self.downloads = {}
         for row, (source, field) in enumerate(
             (("Ultralytics", self.name), ("Hugging Face", self.hub))
         ):
             fields.addWidget(QLabel(source), row, 0)
             fields.addWidget(field, row, 1)
             button = QPushButton("Download")
-            button.setEnabled(False)
-            field.textChanged.connect(
-                lambda text, b=button: b.setEnabled(bool(text.strip()))
-            )
+            self.downloads[field] = button
+            field.textChanged.connect(self.update_downloads)
             button.clicked.connect(partial(self.download, source, field))
             fields.addWidget(button, row, 2)
         fields.addWidget(QLabel("Local file"), 2, 0)
         fields.addWidget(
             QLabel("Only load .pt and .onnx models from trusted sources."), 2, 1
         )
-        browse = QPushButton("Browse…")
-        browse.clicked.connect(self.browse)
-        fields.addWidget(browse, 2, 2)
+        self.browse_button = QPushButton("Browse…")
+        self.browse_button.clicked.connect(self.browse)
+        fields.addWidget(self.browse_button, 2, 2)
         self.notice = "Downloads and imports are kept even if you cancel."
         self.status = QLabel(self.notice)
         layout.addWidget(self.status)
@@ -190,13 +200,37 @@ class ManageYolo(QDialog):
             actions.addWidget(button)
         actions.addStretch()
         actions.addWidget(self.buttons)
-        self.job = None
+        self.update_downloads()
         if installed:
-            self.run_job("Reading model labels…", lambda: installed, self.read_labels)
+            self.status.setText("Reading model labels")
+            self.reader = ModelJob(lambda progress: installed, self)
+            self.reader.ready.connect(self.read_labels)
+            self.reader.finished.connect(self.finished_reading)
+            self.reader.start()
+
+    def busy(self):
+        return self.job is not None or self.reader is not None
+
+    def finished_reading(self):
+        self.reader.deleteLater()
+        self.reader = None
+        if self.job is None:
+            self.status.setText(self.notice)
+            self.idle.emit()
+
+    def update_downloads(self):
+        available = self.job is None
+        for field, button in self.downloads.items():
+            button.setEnabled(available and bool(field.text().strip()))
+        self.browse_button.setEnabled(available)
+        for button in self.table.findChildren(QToolButton):
+            button.setEnabled(available)
 
     def read_labels(self, name, size, count):
+        self.table.setSortingEnabled(False)
         row = self.checks[name].row()
         self.set_details(row, size, count)
+        self.table.setSortingEnabled(True)
 
     def add_model(self, name, title, enabled, size, count=None):
         row = self.table.rowCount()
@@ -247,29 +281,29 @@ class ManageYolo(QDialog):
         self.start(source, field.text().strip())
 
     def start(self, source, value):
-        self.run_job(
-            f"Preparing {Path(value).name}…",
-            lambda: [install(self.data, source, value)],
-            self.installed,
+        self.status.setText("Downloading" if source == "Hugging Face" else f"Preparing {Path(value).name}")
+        self.job = ModelJob(
+            lambda progress: [install(self.data, source, value, progress)],
+            self,
         )
-
-    def run_job(self, status, operation, callback):
-        self.status.setText(status)
-        self.setEnabled(False)
-        self.job = ModelJob(operation, self)
-        self.job.ready.connect(callback)
+        self.update_downloads()
+        self.job.progress.connect(self.status.setText)
+        self.job.ready.connect(self.installed)
         self.job.finished.connect(self.finished_job)
         self.job.start()
 
     def finished_job(self):
-        self.setEnabled(True)
-        self.status.setText(self.notice)
         self.job.deleteLater()
         self.job = None
+        self.update_downloads()
+        self.status.setText("Reading model labels" if self.reader else self.notice)
+        if self.reader is None:
+            self.idle.emit()
 
     def reject(self):
-        if self.job is None:
-            super().reject()
+        for name, item in self.checks.items():
+            item.setCheckState(Qt.Checked if name in self.parent().enabled else Qt.Unchecked)
+        super().reject()
 
     def installed(self, name, size, count):
         self.table.setSortingEnabled(False)

@@ -6,6 +6,7 @@ import sys
 from ast import literal_eval
 from functools import cached_property
 from pathlib import Path
+from threading import Lock
 
 import cv2
 import numpy as np
@@ -62,7 +63,17 @@ def anchors(stride):
     return np.repeat(grid.reshape(-1, 2) * stride, 2, axis=0)
 
 
+export_lock = Lock()
+
+
 def export_detector(data, checkpoint):
+    # The indexer and model manager share one export runtime.
+    with export_lock:
+        if not checkpoint.with_suffix(".onnx").exists():
+            run_export(data, checkpoint)
+
+
+def run_export(data, checkpoint):
     python = "Scripts/python.exe" if os.name == "nt" else "bin/python"
     runtime = data / "model-runtime"
     if not runtime.exists():
@@ -114,8 +125,7 @@ class Models:
 
     def load_detector(self, model):
         path = self.data / model
-        if not path.exists():
-            export_detector(self.data, path.with_suffix(".pt"))
+        export_detector(self.data, path.with_suffix(".pt"))
         self.yolo = session(path)
         self.labels = detector_names(self.yolo)
         self.active_model = model
@@ -124,7 +134,8 @@ class Models:
         if model != self.active_model:
             self.load_detector(model)
         image, scale, offset = letterbox(rgb, True)
-        rows = infer(self.yolo, image / 255)[0][0].T
+        # Segmentation heads append mask coefficients after the class scores.
+        rows = infer(self.yolo, image / 255)[0][0, :4 + len(self.labels)].T
         rows = rows[rows[:, 4:].max(axis=1) > 0.35]
         labels = rows[:, 4:].argmax(axis=1).tolist()
         scores = rows[:, 4:].max(axis=1).tolist()
