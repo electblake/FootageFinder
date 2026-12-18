@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added drag-and-drop reordering for **Filters** tabs. FootageFinder remembers the tab order between sessions.
+
 ## [0.14.0] - 2026-12-17
 
 ### Added
