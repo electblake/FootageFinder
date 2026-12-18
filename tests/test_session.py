@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -46,7 +47,7 @@ from footagefinder import APP_ICON
 from footagefinder.activity import LoadRate
 from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview, jpeg, segment_frame
 from footagefinder.gpu import GpuDialog
-from footagefinder.grid import MediaGrid
+from footagefinder.grid import MediaGrid, exclusion_brush
 from footagefinder.instance import Instance
 from footagefinder.labels import Colors
 from footagefinder.models import DETECTORS, OBJECT_MODEL, YoloRun
@@ -1034,6 +1035,13 @@ class SessionTest(unittest.TestCase):
         grid = w.grid
         grid.setCurrentIndex(grid.cards.index(2))
         video = w.preview.video
+        table = w.preview.table
+        properties = {
+            table.item(i, 0).text(): table.item(i, 1).text()
+            for i in range(table.rowCount())
+        }
+        self.assertEqual(properties["Active samples"], "1")
+        self.assertEqual(properties["Saved frames"], "1")
         self.wait_for(
             lambda: video.position.maximum() == 7000 and video.position.value() == 3500
         )
@@ -2283,6 +2291,9 @@ os._exit(9)
         self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == [1])
         self.assertTrue(w.isolated)
         self.assertEqual(w.included_faces, {3})
+        w.grid.setCurrentIndex(w.grid.cards.index(0))
+        (face,) = table.findItems("Face #1", Qt.MatchExactly)
+        self.assertTrue(table.item(face.row(), 1).text().startswith("Included · "))
         self.assertIs(w.tabs.currentWidget(), w.casting_panel)
         self.assertEqual(w.tabs.tabText(2), "Casting (2)")
         self.assertEqual(w.tabs.tabText(0), "Labels")
@@ -2305,6 +2316,70 @@ os._exit(9)
         self.assertEqual(panel.included, {"#0000FF"})
         self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == [1, 3])
 
+    def test_preview_filters(self):
+        source = self.sample_library()
+        db = Catalog(self.config).db
+        for media in (1, 2):
+            person = dict(score=1 / media, box=[0, 0, 80, 80], points=standing_pose().tolist())
+            db.execute("INSERT INTO pose_frames VALUES(?, 'pose', 0, ?)", (media, json.dumps([person])))
+            db.execute("INSERT INTO objects VALUES(?,0,'Red coat',0.9,'[]',?)", (media, OBJECT_MODEL))
+            db.execute(
+                """INSERT INTO faces(media,score,seconds,crop,embedding)
+                SELECT id,1,0,thumb,? FROM media WHERE id=?""",
+                (np.float32([1, 0]).tobytes(), media),
+            )
+        db.commit()
+        db.close()
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        table = w.preview.table
+
+        def apply(row, action, expected):
+            (cell,) = table.findItems(row, Qt.MatchExactly)
+            self.trigger_preview_action(table, cell, action)
+            value = table.item(cell.row(), 1)
+            if action == "Exclude":
+                self.assertEqual(value.text(), f"Excluded · {value.toolTip()}")
+                self.assertEqual(cell.background(), exclusion_brush(Qt.BackgroundRole))
+            else:
+                self.assertEqual(value.text(), f"Included · {value.toolTip()}")
+                self.assertEqual(cell.background(), table.palette().brush(QPalette.Active, QPalette.Highlight))
+            self.assertEqual(cell.background(), value.background())
+            self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == expected)
+
+        for row, kind, panel in (
+            ("Pose 1", "Pose", w.poses),
+            ("Label × 1", "Label", w.labels),
+            ("Color 1", "Color", w.color_filters),
+            ("Face #1", "Identity", w.casting_panel),
+        ):
+            with self.subTest(kind=kind):
+                w.grid.setCurrentIndex(w.grid.cards.index(0))
+                apply(row, "Include", [1, 2])
+                self.assertIs(w.tabs.currentWidget(), panel)
+                w.grid.setCurrentIndex(w.grid.cards.index(0))
+                apply(row, "Include", [1, 2])
+                if panel is not w.casting_panel:
+                    self.assertEqual(len(panel.included), 1)
+                    apply(row, f"Isolate to {kind}", [1, 2])
+                else:
+                    self.assertEqual(w.included_faces, {1})
+                # Exclude the same pose group using a different file's skeleton.
+                w.grid.setCurrentIndex(w.grid.cards.index(1 if panel is w.poses else 0))
+                (cell,) = table.findItems(row, Qt.MatchExactly)
+                self.assertTrue(table.item(cell.row(), 1).text().startswith("Included · "))
+                apply(row, "Exclude", [3])
+                if panel is w.casting_panel:
+                    w.clear_cast.click()
+                else:
+                    panel.clear.click()
+                self.wait_for(lambda: w.grid.cards.rowCount() == 3)
+                w.grid.setCurrentIndex(w.grid.cards.index(0))
+                (cell,) = table.findItems(row, Qt.MatchExactly)
+                self.assertIsNone(cell.data(Qt.BackgroundRole))
+                value = table.item(cell.row(), 1)
+                self.assertEqual(value.text(), value.toolTip())
+
     def trigger_preview_action(self, table, cell, title):
         table.scrollToItem(cell)
         point = table.visualItemRect(cell).center()
@@ -2316,9 +2391,9 @@ os._exit(9)
             ),
         )
         menu = self.app.activePopupWidget()
-        (action,) = menu.actions()
-        self.assertEqual(action.text(), title)
-        action.trigger()
+        actions = {a.text(): a for a in menu.actions()}
+        self.assertEqual(list(actions)[1:], ["Include", "Exclude"])
+        actions[title].trigger()
         menu.close()
 
     def test_color_order(self):
@@ -2346,9 +2421,11 @@ os._exit(9)
         self.addCleanup(w.close)
         panel = w.color_filters
         self.assertEqual(panel.index, {"#FE0000": 2, "#0000FF": 2})
-        w.isolate_color("#FF0000")
+        w.filter_from_preview("Color", "#FF0000", "Isolate")
         self.assertEqual(panel.included, {"#FE0000"})
         self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == [1, 2])
+        w.grid.setCurrentIndex(w.grid.cards.index(0))
+        self.assertEqual(len(w.preview.table.findItems("Included · #FF0000", Qt.MatchExactly)), 1)
         panel.distance.setValue(0)
         self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == [2])
         panel.distance.setValue(12)
@@ -2524,6 +2601,7 @@ os._exit(9)
                 for i in range(table.rowCount())
             }
             self.assertEqual(properties["Name"], "red.jpg")
+            self.assertNotIn("Saved frames", properties)
             self.assertEqual(properties["Dimensions"], "64 × 64 px")
             self.assertEqual(properties["Faces"], "1")
             self.assertIn("red", properties["Label × 1"])

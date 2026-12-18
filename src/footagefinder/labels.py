@@ -98,13 +98,19 @@ class FilterControls(QWidget):
         self.excluded = set()
 
     def toggle(self, label, exclude):
+        self.set_filter(label, exclude, toggle=True)
+
+    def set_filter(self, label, exclude, *, toggle=False):
         target, other = (
             (self.excluded, self.included)
             if exclude
             else (self.included, self.excluded)
         )
         other.discard(label)
-        target.symmetric_difference_update({label})
+        if toggle and label in target:
+            target.remove(label)
+        else:
+            target.add(label)
         self.apply_filters()
 
     def swap(self):

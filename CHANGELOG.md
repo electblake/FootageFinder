@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-18
+
+### Added
+
+- Added **Isolate**, **Include** and **Exclude** actions when you right-click an identity, label, pose or color in the preview. Highlighted rows show which filters are active.
+- Split the video preview’s frame count into **Active samples** for the current scan and **Saved frames** for all distinct frames saved across scans.
+
 ## [0.25.0] - 2026-12-18
 
 ### Added

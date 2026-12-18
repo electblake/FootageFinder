@@ -306,7 +306,7 @@ class Window(QMainWindow):
         self.labels.changed.connect(self.refresh)
         self.color_filters = Colors(self.preference("colors/distance", 12))
         self.color_filters.changed.connect(self.refresh)
-        self.preview.isolate_color.connect(self.isolate_color)
+        self.preview.filter_requested.connect(self.filter_from_preview)
         self.groups = Groups(self.settings)
         self.setup_group_controls()
         self.groups.changed.connect(self.refresh)
@@ -398,7 +398,6 @@ class Window(QMainWindow):
         self.cast.excludeClicked.connect(self.toggle_exclusion)
         self.cast.setContextMenuPolicy(Qt.CustomContextMenu)
         self.cast.customContextMenuRequested.connect(self.casting_menu)
-        self.preview.identity_menu_requested.connect(self.identity_menu)
         cast.addWidget(self.cast, 1)
         self.match = QLabel()
         self.match.setWordWrap(True)
@@ -904,6 +903,7 @@ class Window(QMainWindow):
     def refresh(self):
         if self.ready and not (self.restoring and self.subdirs.poll.isActive()):
             self.update_filter_tabs()
+            self.update_preview_filters()
             query = Query(
                 self.search.text(),
                 self.kind.currentText(),
@@ -958,6 +958,7 @@ class Window(QMainWindow):
         if pose_groups is not None and pose_groups is not self.poses.groups:
             self.poses.set_groups(pose_groups)
             self.update_filter_tabs()
+            self.update_preview_filters()
         if group_index is not None:
             self.groups.set_groups(group_index, groups)
             self.update_filter_tabs()
@@ -1010,6 +1011,7 @@ class Window(QMainWindow):
     def selected(self):
         item = self.grid.current()
         self.preview.display(item)
+        self.update_preview_filters()
         self.similar.setEnabled(bool(item))
         self.colors.clear()
         self.colors.setVisible(bool(item))
@@ -1023,6 +1025,38 @@ class Window(QMainWindow):
             self.details.setText(item["path"])
         else:
             self.details.clear()
+
+    def update_preview_filters(self):
+        item = self.grid.current()
+        if not item or self.preview.media != item["media"]:
+            return
+
+        def targets(people, poses, colors, labels):
+            matches = {
+                ("Identity", face["id"]) for face in item["faces"]
+                if face["person"] in people
+            }
+            matches.update(("Label", key) for key in item["detections"] if key in labels)
+            matches.update(
+                ("Color", key) for key in item["color_keys"]
+                if key in self.color_filters.representative
+                and self.color_filters.representative[key] in colors
+            )
+            groups = self.poses.groups
+            if groups is None:
+                matches.update(("Pose", key) for key in item["poses"] if key in poses)
+            else:
+                selected = groups.resolve(poses)
+                matches.update(
+                    ("Pose", key) for key in item["poses"]
+                    if key in groups.by_pose and groups.by_pose[key] in selected
+                )
+            return matches
+
+        self.preview.show_filters(
+            targets(self.included_people, self.poses.included, self.color_filters.included, self.labels.included),
+            targets(self.cast.cards.excluded, self.poses.excluded, self.color_filters.excluded, self.labels.excluded),
+        )
 
     def show_cast(self):
         cards = self.identities
@@ -1045,8 +1079,10 @@ class Window(QMainWindow):
             selection = QItemSelection()
             cards = self.cast.cards
             cards.excluded = set()
+            self.included_people = set()
             self.match.show()
             if self.all_identities:
+                self.included_people = {i["person"] for i in self.identities}
                 if self.identities:
                     selection.select(cards.index(0), cards.index(len(self.identities) - 1))
                 self.match.setText("With faces")
@@ -1084,6 +1120,7 @@ class Window(QMainWindow):
             self.reverse_match = False
         if self.reverse_match:
             included, excluded = excluded, included
+        self.included_people = included
         self.cast.cards.excluded = excluded
         selection = QItemSelection()
         for row_number, item in enumerate(self.cast.cards.items):
@@ -1271,13 +1308,25 @@ class Window(QMainWindow):
         if not self.scanning:
             self.activity.status.setText(f"{count} moved to Recycle Bin ({total} remaining)")
 
-    def isolate_color(self, key):
-        panel = self.color_filters
-        panel.included = {panel.representative[key]}
-        panel.excluded.clear()
-        panel.search.clear()
+    def filter_from_preview(self, kind, key, action):
+        if kind == "Identity":
+            if action == "Isolate":
+                self.isolate_identity(key)
+            else:
+                self.tabs.setCurrentWidget(self.casting_panel)
+                self.set_identity_filter(self.face_by_id[key], action == "Exclude")
+            return
+
+        panel = {"Color": self.color_filters, "Label": self.labels, "Pose": self.poses}[kind]
+        if panel is self.color_filters:
+            key = panel.representative[key]
+        if action == "Isolate":
+            panel.included.clear()
+            panel.excluded.clear()
+        if panel is not self.poses:
+            panel.search.clear()
         self.tabs.setCurrentWidget(panel)
-        panel.apply_filters()
+        panel.set_filter(key, action == "Exclude")
 
     def casting_menu(self, position):
         index = self.cast.indexAt(position)
@@ -1321,12 +1370,12 @@ class Window(QMainWindow):
             self.reverse_match = False
 
     def select_person(self, index):
-        self.toggle_identity(index.data(Qt.UserRole), False)
+        self.set_identity_filter(index.data(Qt.UserRole), False, toggle=True)
 
     def toggle_exclusion(self, item):
-        self.toggle_identity(item, True)
+        self.set_identity_filter(item, True, toggle=True)
 
-    def toggle_identity(self, item, exclude):
+    def set_identity_filter(self, item, exclude, *, toggle=False):
         self.expand_match()
         if self.all_identities is not None:
             anchors = (
@@ -1342,7 +1391,7 @@ class Window(QMainWindow):
             anchors.difference_update(
                 {i for i in anchors if self.face_by_id[i]["person"] == item["person"]}
             )
-        if not selected:
+        if not toggle or not selected:
             target.add(item["id"])
         self.apply_cast()
 

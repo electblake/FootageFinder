@@ -515,6 +515,8 @@ class LibraryTest(unittest.TestCase):
             self.assertEqual(scan(2), 1)
             (movie,) = Library(c.db).items
             self.assertEqual(movie["sample_times"], [1.5, 4.5])
+            self.assertEqual(movie["frame_count"], 2)
+            self.assertEqual(movie["saved_frames"], 5)
             self.assertTrue(movie["objects"].isdisjoint({"Dress", "Jeans"}))
             self.assertNotIn(face_id, Library(c.db).faces)
             self.assertEqual(scan(3), 1)

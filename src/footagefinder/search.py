@@ -177,7 +177,10 @@ class Batch:
                 JOIN video_samples USING(media) ORDER BY media,segment"""):
             sample_times[media].append(seconds)
         rows = db.execute("""SELECT files.*,m.kind,m.width,m.height,m.duration,m.thumb,
-                m.features,m.palette,e.codec,e.fps,e.bitrate,a.scores
+                m.features,m.palette,e.codec,e.fps,e.bitrate,a.scores,
+                CASE WHEN m.kind='Video' THEN
+                    (SELECT count(*) FROM video_frames WHERE media=m.id)
+                END AS saved_frames
                 FROM scope JOIN files USING(path) JOIN media m ON files.media=m.id
                 LEFT JOIN video_encoding e ON e.media=m.id
                 LEFT JOIN audio_runs a ON a.media=m.id""")

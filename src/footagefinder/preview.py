@@ -5,8 +5,8 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 from PIL.ImageQt import ImageQt
-from PySide6.QtCore import QPoint, QSignalBlocker, QSize, Qt, QThreadPool, QUrl, Signal
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtGui import QColor, QImage, QPalette, QPixmap
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .grid import thumbnail
+from .grid import exclusion_brush, thumbnail
 from .poses import skeleton
 from .quality import quality_label
 
@@ -136,8 +136,7 @@ class VideoPreview(QWidget):
 
 
 class PreviewDetails(QDockWidget):
-    isolate_color = Signal(str)
-    identity_menu_requested = Signal(int, QPoint)
+    filter_requested = Signal(str, object, str)
 
     def __init__(self, parent):
         super().__init__("Preview Details", parent)
@@ -175,17 +174,14 @@ class PreviewDetails(QDockWidget):
 
     def details_menu(self, position):
         value = self.table.indexAt(position).siblingAtColumn(1)
-        face_id = value.data(Qt.UserRole)
-        if face_id is not None:
-            self.identity_menu_requested.emit(
-                face_id, self.table.viewport().mapToGlobal(position)
-            )
+        target = value.data(Qt.UserRole)
+        if target is None:
             return
-        if not isinstance(value.data(Qt.DecorationRole), QColor):
-            return
-        key = value.data(Qt.DisplayRole)
+        kind, key = target
         menu = QMenu(self.table)
-        menu.addAction("Isolate to Color", lambda: self.isolate_color.emit(key))
+        for action in ("Isolate", "Include", "Exclude"):
+            title = f"Isolate to {kind}" if action == "Isolate" else action
+            menu.addAction(title, lambda checked=False, a=action: self.filter_requested.emit(kind, key, a))
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.table.viewport().mapToGlobal(position))
 
@@ -199,6 +195,31 @@ class PreviewDetails(QDockWidget):
             cell.setData(Qt.DecorationRole, decoration)
         self.table.setItem(row, 1, cell)
         return cell
+
+    def show_filters(self, included, excluded):
+        palette = self.table.palette()
+        for row in range(self.table.rowCount()):
+            cell = self.table.item(row, 1)
+            target = cell.data(Qt.UserRole)
+            if target is None:
+                continue
+            if target in excluded:
+                state = "Excluded"
+                background = exclusion_brush(Qt.BackgroundRole)
+                foreground = exclusion_brush(Qt.ForegroundRole)
+            elif target in included:
+                state = "Included"
+                background = palette.brush(QPalette.Active, QPalette.Highlight)
+                foreground = palette.brush(QPalette.Active, QPalette.HighlightedText)
+            else:
+                state = ""
+                background = foreground = None
+            value = cell.toolTip()
+            cell.setText(f"{state} · {value}" if state else value)
+            for column in (0, 1):
+                part = self.table.item(row, column)
+                part.setData(Qt.BackgroundRole, background)
+                part.setData(Qt.ForegroundRole, foreground)
 
     def display(self, item):
         offset = self.table.verticalScrollBar().value()
@@ -226,7 +247,10 @@ class PreviewDetails(QDockWidget):
                 self.add("Video codec", item["codec"].upper())
                 self.add("Frame rate", f"{item['fps']:.3f} fps")
                 self.add("Video bitrate", f"{item['bitrate'] / 1e6:.3f} Mbps")
-            self.add("Frames", str(item["frame_count"]))
+            self.add("Active samples", str(item["frame_count"]))
+            self.add("Saved frames", str(item["saved_frames"])).setToolTip(
+                "All distinct frames saved for this video, including earlier scans."
+            )
             self.add(
                 "Sample times", ", ".join(f"{s:.3f} s" for s in item["sample_times"])
             )
@@ -245,14 +269,15 @@ class PreviewDetails(QDockWidget):
             if video:
                 text += f" at {face['seconds']:.3f} s"
             cell = self.add(f"Face #{face['id']}", text, thumbnail(face["crop"]))
-            cell.setData(Qt.UserRole, face["id"])
+            cell.setData(Qt.UserRole, ("Identity", face["id"]))
         for model in item["object_models"]:
             self.add("YOLO model", model)
-        for pose in item["poses"].values():
+        for key, pose in item["poses"].items():
             text = f"{pose['model']} ({pose['score']:.1%})"
             if video:
                 text += f" at {pose['seconds']:.3f} s"
-            self.add(f"Pose {pose['number']}", text, skeleton(pose["points"]))
+            cell = self.add(f"Pose {pose['number']}", text, skeleton(pose["points"]))
+            cell.setData(Qt.UserRole, ("Pose", key))
         self.add("Labels", str(len(item["detections"])))
         for label, score in sorted(
             item["detections"].items(), key=lambda pair: -pair[1]
@@ -261,10 +286,11 @@ class PreviewDetails(QDockWidget):
             text = f"{label} ({score:.1%})"
             if video:
                 text += f" at {seconds:.3f} s"
-            self.add(f"Label × {count}", text)
+            self.add(f"Label × {count}", text).setData(Qt.UserRole, ("Label", label))
         for i, rgb in enumerate(item["colors"], 1):
             color = QColor(*rgb)
-            self.add(f"Color {i}", color.name().upper(), color)
+            key = color.name().upper()
+            self.add(f"Color {i}", key, color).setData(Qt.UserRole, ("Color", key))
         self.add(
             "Modified",
             datetime.fromtimestamp(item["modified"] / 1e9).strftime(

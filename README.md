@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.25.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.25.0/FootageFinder-Windows-x64-Setup-0.25.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.26.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.26.0/FootageFinder-Windows-x64-Setup-0.26.0.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -92,6 +92,10 @@ Use trusted Ultralytics checkpoints (`.pt`) or ONNX exports with embedded task a
 ## Classify images and video frames
 
 In **Labels**, select a classification model such as **YOLO11n (ImageNet)**. Use **Detect Labels** for all enabled sources. The classifier scores a center crop of each photo or sampled frame. The highest-scoring class becomes a searchable label. A video can have several labels from different frames. Classification applies to the image as a whole and does not locate individual objects.
+
+## Filter from the preview
+
+Right-click an identity, label, pose or color in the preview to isolate, include or exclude it. Highlighted rows show active filters.
 
 ## Filter by pose
 
