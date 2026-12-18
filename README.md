@@ -39,7 +39,7 @@ Both actions include new files in all source folders and reuse completed work. *
 
 ## Filter by folder
 
-Open **View > Path filters** below **Source folders**. Check a folder name to show files directly inside it. Check **Recursive** on that row to include deeper folders. Selecting several names shows files from any of them. Clear all folder checks to remove the path filter.
+Open **View > Path filters** below **Source folders**. Folder names start checked. Uncheck a name to hide files directly inside every matching folder. Enable **Recursive** on that row to hide files in its subfolders too. Check the name again to remove that exclusion. Files outside the excluded paths stay visible.
 
 **Pack to Folder** adds destinations to history when files are moved or copied. **Include source folders** adds the source roots to the list. **Include subfolder dirs** adds their immediate children. Folders named `B-Roll` share one row across all three lists. Hover over the name to see the full paths.
 

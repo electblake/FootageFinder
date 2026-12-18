@@ -200,28 +200,34 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(set(dock.groups), {"first", "second", "third", "b-roll", "b-roll-old"})
         item = dock.tree.topLevelItem(0)
         self.assertEqual(item.text(0), "B-Roll")
-        item.setCheckState(0, Qt.Checked)
-        self.wait_for(lambda: w.grid.cards.rowCount() == 3)
+        for row in range(dock.tree.topLevelItemCount()):
+            self.assertEqual(dock.tree.topLevelItem(row).checkState(0), Qt.Checked)
+        item.setCheckState(0, Qt.Unchecked)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 6)
         self.assertEqual(
             {Path(i["path"]).parent for i in w.grid.cards.items},
-            {root / "B-Roll" for root in roots},
+            set(roots) | {root / "B-Roll" / "Extras" for root in roots},
         )
         item.setCheckState(1, Qt.Checked)
-        self.wait_for(lambda: w.grid.cards.rowCount() == 6)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 3)
+        item.setCheckState(0, Qt.Checked)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 9)
+        item.setCheckState(0, Qt.Unchecked)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 3)
         dock.tree.setCurrentItem(item, 1)
         w.sources.refresh_media.click()
         self.wait_for(lambda: not w.scanning and not dock.poll.isActive())
         self.assertIs(dock.tree.currentItem(), item)
         self.assertEqual(dock.tree.currentColumn(), 1)
-        dock.tree.topLevelItem(2).setCheckState(0, Qt.Checked)
-        self.wait_for(lambda: w.grid.cards.rowCount() == 7)
+        dock.tree.topLevelItem(2).setCheckState(0, Qt.Unchecked)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 2)
         w.close()
 
         reopened = self.open_window([])
         self.addCleanup(reopened.close)
-        self.wait_for(lambda: reopened.grid.cards.rowCount() == 7)
+        self.wait_for(lambda: reopened.grid.cards.rowCount() == 2)
         reopened.path_filters.subfolders.click()
-        self.wait_for(lambda: reopened.grid.cards.rowCount() == 1)
+        self.wait_for(lambda: reopened.grid.cards.rowCount() == 8)
         reopened.path_filters.sources.click()
         self.wait_for(lambda: reopened.grid.cards.rowCount() == 9)
 
@@ -457,14 +463,19 @@ class SessionTest(unittest.TestCase):
             dialog.accept()
             self.wait_for(lambda: not w.packing)
         self.assertEqual(w.path_filters.history, {first / "Picks"})
-        w.path_filters.tree.topLevelItem(0).setCheckState(0, Qt.Checked)
-        self.wait_for(lambda: w.grid.cards.rowCount() == 1)
+        picks = w.path_filters.tree.topLevelItem(0)
+        self.assertEqual(picks.checkState(0), Qt.Checked)
+        picks.setCheckState(0, Qt.Unchecked)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 2)
         w.close()
         reopened = self.open_window([])
         self.addCleanup(reopened.close)
-        self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 1)
-        self.assertEqual(reopened.path_filters.tree.topLevelItem(0).checkState(0), Qt.Checked)
-        self.assertEqual(Path(reopened.grid.cards.items[0]["path"]).parent, first / "Picks")
+        self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 4)
+        self.assertEqual(reopened.path_filters.tree.topLevelItem(0).checkState(0), Qt.Unchecked)
+        self.assertEqual(
+            {Path(i["path"]).parent for i in reopened.grid.cards.items},
+            {skipped, cancelled, skipped / "Picks", cancelled / "Picks"},
+        )
 
     def test_pack_media(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
@@ -568,9 +579,14 @@ class SessionTest(unittest.TestCase):
             reopened.path_filters.history,
             {base / name for base in (root, interviews) for name in ("B-Roll", "Copies")},
         )
-        reopened.path_filters.tree.topLevelItem(1).setCheckState(0, Qt.Checked)
+        reopened.path_filters.tree.topLevelItem(0).setCheckState(0, Qt.Unchecked)
         self.wait_for(lambda: reopened.grid.cards.rowCount() == 3)
         self.assertEqual({Path(i["path"]).parent.name for i in reopened.grid.cards.items}, {"Copies"})
+        reopened.path_filters.tree.topLevelItem(1).setCheckState(0, Qt.Unchecked)
+        self.wait_for(lambda: reopened.grid.cards.rowCount() == 0)
+        reopened.path_filters.tree.topLevelItem(0).setCheckState(0, Qt.Checked)
+        self.wait_for(lambda: reopened.grid.cards.rowCount() == 3)
+        self.assertEqual({Path(i["path"]).parent.name for i in reopened.grid.cards.items}, {"B-Roll"})
 
     def test_original_preview_video_and_grid_actions(self):
         folder = self.enterContext(TemporaryDirectory())

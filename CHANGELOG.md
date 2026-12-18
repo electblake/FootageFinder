@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Made **Path filters** start with all folders checked. Unchecking a name hides files in matching folders and, with **Recursive** enabled, their subfolders.
+
 ## [0.11.0] - 2026-12-17
 
 ### Added

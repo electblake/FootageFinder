@@ -485,7 +485,7 @@ class Window(QMainWindow):
             self.sources.roots.topLevelItem(s.value("session/folderRow", type=int))
         )
         self.search.setText(s.value("session/search", type=str))
-        self.path_filters.selected = set(self.preference("session/pathFilters", []))
+        self.path_filters.excluded = set(self.preference("session/excludedFolders", []))
         self.kind.setCurrentText(s.value("session/kind", type=str))
         self.orientation.setCurrentText(s.value("session/orientation", "All", type=str))
         self.invert_all.setChecked(s.value("session/invertFilters", False, type=bool))
@@ -543,7 +543,7 @@ class Window(QMainWindow):
             s.setValue("session/allIdentities", self.all_identities)
         s.setValue("session/folderRow", self.sources.roots.indexOfTopLevelItem(self.sources.roots.currentItem()))
         s.setValue("session/search", self.search.text())
-        s.setValue("session/pathFilters", sorted(self.path_filters.selected))
+        s.setValue("session/excludedFolders", sorted(self.path_filters.excluded))
         s.setValue("session/kind", self.kind.currentText())
         s.setValue("session/orientation", self.orientation.currentText())
         s.setValue("session/invertFilters", self.invert_all.isChecked())
@@ -753,7 +753,7 @@ class Window(QMainWindow):
             )
 
     def refresh(self):
-        if self.ready and not (self.restoring and self.path_filters.pending_selection()):
+        if self.ready and not (self.restoring and self.path_filters.pending_exclusions()):
             self.update_filter_tabs()
             folders, recursive_folders = self.path_filters.filters()
             query = Query(
@@ -781,8 +781,8 @@ class Window(QMainWindow):
                 isolated=self.isolated,
                 reverse_match=self.reverse_match,
                 orientation=self.orientation.currentText(),
-                folders=folders,
-                recursive_folders=recursive_folders,
+                excluded_folders=folders,
+                excluded_trees=recursive_folders,
             )
             self.queryRequested.emit(self.active, query)
             return query

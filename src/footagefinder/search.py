@@ -47,15 +47,15 @@ class Query:
     excluded_groups: frozenset[str] = frozenset()
     group_names: tuple = ()
     quality: QualityFilter = field(default_factory=QualityFilter)
-    folders: frozenset[Path] = frozenset()
-    recursive_folders: frozenset[Path] = frozenset()
+    excluded_folders: frozenset[Path] = frozenset()
+    excluded_trees: frozenset[Path] = frozenset()
 
     def matches_path(self, path):
-        if not self.folders and not self.recursive_folders:
+        if not self.excluded_folders and not self.excluded_trees:
             return True
         file = Path(path)
-        return file.parent in self.folders or (
-            bool(self.recursive_folders) and not self.recursive_folders.isdisjoint(file.parents)
+        return file.parent not in self.excluded_folders and (
+            not self.excluded_trees or self.excluded_trees.isdisjoint(file.parents)
         )
 
 

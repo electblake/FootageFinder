@@ -37,7 +37,7 @@ class PathFilters(QDockWidget):
         self.setObjectName("PathFilters")
         self.history = set(map(Path, parent.preference("paths/history", [])))
         self.recursive = set(parent.preference("paths/recursive", []))
-        self.selected = set()
+        self.excluded = set()
         self.groups = {}
         self.roots = set()
         self.children_paths = set()
@@ -111,7 +111,7 @@ class PathFilters(QDockWidget):
         for path in sorted(paths):
             groups[folder_name(path).casefold()].append(path)
         if not self.poll.isActive():
-            self.selected.intersection_update(groups)
+            self.excluded.intersection_update(groups)
         if groups == self.groups:
             return
         self.groups = groups
@@ -120,17 +120,18 @@ class PathFilters(QDockWidget):
             for key, folders in sorted(self.groups.items()):
                 item = QTreeWidgetItem([folder_name(folders[0]), ""])
                 item.setToolTip(0, "\n".join(map(str, folders)))
-                item.setCheckState(0, Qt.Checked if key in self.selected else Qt.Unchecked)
+                item.setCheckState(0, Qt.Unchecked if key in self.excluded else Qt.Checked)
                 item.setCheckState(1, Qt.Checked if key in self.recursive else Qt.Unchecked)
                 self.tree.addTopLevelItem(item)
 
-    def pending_selection(self):
-        return self.poll.isActive() and bool(self.selected)
+    def pending_exclusions(self):
+        return self.poll.isActive() and bool(self.excluded)
 
     def toggle(self, item, column):
-        names = self.selected if column == 0 else self.recursive
         key = item.text(0).casefold()
-        if item.checkState(column) == Qt.Checked:
+        names = self.excluded if column == 0 else self.recursive
+        active = Qt.Unchecked if column == 0 else Qt.Checked
+        if item.checkState(column) == active:
             names.add(key)
         else:
             names.discard(key)
@@ -138,7 +139,7 @@ class PathFilters(QDockWidget):
 
     def filters(self):
         direct, recursive = set(), set()
-        for key in self.selected & self.groups.keys():
+        for key in self.excluded & self.groups.keys():
             paths = recursive if key in self.recursive else direct
             paths.update(self.groups[key])
         return frozenset(direct), frozenset(recursive)
