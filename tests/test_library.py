@@ -62,6 +62,30 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(process({"faces"}, 3), (3, 3))
         self.assertEqual(process({"objects"}, 1), (3, 3))
 
+    def test_auto_detection_skips_completed_samples_after_settings_change(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        write_clip(root / "clip.mp4")
+        Image.new("RGB", (96, 96), "red").save(root / "still.png")
+        catalog = Catalog(root / "data")
+        self.addCleanup(catalog.db.close)
+        catalog.models = Mock()
+        catalog.models.faces.return_value = ()
+        catalog.models.objects.return_value = ()
+
+        def scan(frames):
+            catalog.scan([root], lambda *_: None, Event(), frames)
+            return catalog.models.faces.call_count, catalog.models.objects.call_count
+
+        self.assertEqual(scan(1), (2, 2))
+        catalog.missing_only = True
+        catalog.object_model = "yolo11n.onnx"
+        catalog.face_confidence = 0.2
+        self.assertEqual(scan(1), (2, 2))
+        self.assertEqual(scan(3), (4, 4))
+        self.assertEqual(scan(3), (4, 4))
+        catalog.missing_only = False
+        self.assertEqual(scan(3), (6, 6))
+
     def test_face_confidence_across_scans(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         write_clip(root / "clip.mp4")

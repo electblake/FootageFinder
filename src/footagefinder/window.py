@@ -84,7 +84,7 @@ class Window(QMainWindow):
     deleteRequested = Signal(object, object, object)
     regroupRequested = Signal(int)
     nameRequested = Signal(object, str)
-    scanRequested = Signal(object, object, int, int, str, float, int, int, object)
+    scanRequested = Signal(object, object, int, int, str, float, int, int, object, bool)
     queryRequested = Signal(object, object)
     closing = Signal()
 
@@ -183,6 +183,8 @@ class Window(QMainWindow):
         view.addAction(self.path_filters.toggleViewAction())
         self.add_source = file_menu.addAction("Add folder...", self.sources.add_folder)
         self.sources.changed.connect(self.sources_changed)
+        self.sources.auto_faces.setChecked(self.preference("autoDetectFaces", False))
+        self.sources.auto_labels.setChecked(self.preference("autoDetectLabels", False))
         self.sources.refresh_media.clicked.connect(self.load_media)
         self.activity.cancel.clicked.connect(self.stop_scan)
         self.sources.stop.clicked.connect(self.stop_scan)
@@ -262,6 +264,10 @@ class Window(QMainWindow):
         )
         if self.settings is not None:
             self.labels.models_changed.connect(self.save_models)
+        self.sources.auto_labels.setEnabled(bool(self.labels.enabled))
+        self.labels.models_changed.connect(
+            lambda: self.sources.auto_labels.setEnabled(bool(self.labels.enabled))
+        )
         self.tabs.addTab(self.labels, "Labels")
         self.labels.run_all.clicked.connect(self.run_labels)
         self.labels.requested.connect(self.indexer.relabel)
@@ -616,7 +622,12 @@ class Window(QMainWindow):
             self.display_items(items, preserve=True)
 
     def load_media(self):
-        self.scan("Media refresh", "Loading media", set())
+        processors = set()
+        if self.sources.auto_faces.isChecked():
+            processors.add("faces")
+        if self.labels.enabled and self.sources.auto_labels.isChecked():
+            processors.add("objects")
+        self.scan("Media refresh", "Loading media", processors, missing_only=True)
 
     def run_faces(self):
         self.applied_confidence = self.face_confidence.value()
@@ -635,7 +646,7 @@ class Window(QMainWindow):
             control.setEnabled(not active)
         self.labels.run_all.setEnabled(not active and bool(self.labels.enabled))
 
-    def scan(self, task, action, processors):
+    def scan(self, task, action, processors, *, missing_only=False):
         if self.scanning:
             self.scan_trace(f"superseded by={task!r}")
         self.scan_trace = Trace(self.activity, task)
@@ -673,6 +684,7 @@ class Window(QMainWindow):
             self.face_threads.value(),
             self.sources.scan_threads.value(),
             processors,
+            missing_only,
         )
 
     def stop_scan(self):
@@ -1306,6 +1318,8 @@ class Window(QMainWindow):
         self.settings.setValue("faceDistance", self.distance.value())
         self.settings.setValue("framesPerVideo", self.sources.frame_count.value())
         self.settings.setValue("scanThreads", self.sources.scan_threads.value())
+        self.settings.setValue("autoDetectFaces", self.sources.auto_faces.isChecked())
+        self.settings.setValue("autoDetectLabels", self.sources.auto_labels.isChecked())
         self.settings.setValue("panel", self.tabs.currentIndex())
         self.settings.setValue("casting/mode", self.mode.currentIndex())
         self.save_models()

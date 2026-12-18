@@ -8,9 +8,23 @@ from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import QEventLoop, QMimeData, QPoint, QPointF, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import (
+    QEventLoop,
+    QMimeData,
+    QPoint,
+    QPointF,
+    QSize,
+    Qt,
+    QTimer,
+    QUrl,
+)
 from PySide6.QtGui import (
-    QContextMenuEvent, QDragEnterEvent, QDragMoveEvent, QDropEvent, QIcon, QPalette,
+    QContextMenuEvent,
+    QDragEnterEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QIcon,
+    QPalette,
 )
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import (
@@ -27,11 +41,11 @@ from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview
 from footagefinder.grid import MediaGrid
 from footagefinder.labels import Colors
 from footagefinder.models import DETECTORS, OBJECT_MODEL
-from footagefinder.yolo import ManageYolo, hugging_face_url
 from footagefinder.pack import PACK_MERGE, PackToFolderDialog, pack_files, pack_groups
 from footagefinder.preview import PreviewDetails
 from footagefinder.themes import ThemeDialog
 from footagefinder.window import Window
+from footagefinder.yolo import ManageYolo, hugging_face_url
 
 
 class SessionTest(unittest.TestCase):
@@ -351,7 +365,7 @@ class SessionTest(unittest.TestCase):
             return self.app.activePopupWidget()
 
         menu = show_menu(1)
-        reveal, copy, remove = menu.actions()
+        reveal, copy, _ = menu.actions()
         with patch("footagefinder.sources.QDesktopServices.openUrl") as open_url:
             reveal.trigger()
             self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), packed)
@@ -1108,6 +1122,48 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(w.groups.caption("1"), "Sunsets (2)")
         self.assertEqual(len(w.grid.cards.items), 2)
 
+    def test_auto_detection_only_fills_missing_runs(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "photos"
+        source.mkdir()
+        Image.new("RGB", (96, 96), "red").save(source / "red.png")
+        with patch("footagefinder.catalog.Models") as models:
+            detector = models.return_value
+            detector.faces.return_value = ()
+            detector.objects.return_value = ()
+            w = self.open_window([str(source)])
+            self.addCleanup(w.close)
+            self.wait_for(lambda: not w.scanning)
+            layout = w.sources.widget().layout()
+            faces, labels = w.sources.auto_faces, w.sources.auto_labels
+            self.assertEqual((faces.text(), labels.text()), ("Auto Detect Faces", "Auto Detect Labels"))
+            self.assertEqual(layout.indexOf(faces), layout.indexOf(w.sources.refresh_media) - 2)
+            self.assertEqual(layout.indexOf(labels), layout.indexOf(faces) + 1)
+            self.assertFalse(faces.isChecked())
+            self.assertFalse(labels.isChecked())
+
+            def refresh():
+                w.sources.refresh_media.click()
+                self.wait_for(lambda: not w.scanning)
+                return detector.faces.call_count, detector.objects.call_count
+
+            faces.click()
+            self.assertEqual(refresh(), (1, 0))
+            faces.click()
+            labels.click()
+            self.assertEqual(refresh(), (1, 1))
+            faces.click()
+            Image.new("RGB", (96, 96), "blue").save(source / "blue.png")
+            self.assertEqual(refresh(), (2, 2))
+            self.assertEqual(refresh(), (2, 2))
+            w.close()
+            w = self.open_window([str(source)])
+            self.addCleanup(w.close)
+            self.wait_for(lambda: not w.scanning)
+            self.assertTrue(w.sources.auto_faces.isChecked())
+            self.assertTrue(w.sources.auto_labels.isChecked())
+            self.assertEqual(refresh(), (2, 2))
+
     def test_source_folder_processors(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "photos"
@@ -1211,6 +1267,7 @@ class SessionTest(unittest.TestCase):
                 QTimer.singleShot(0, dialog.accept)
                 panel.manage.click()
             self.assertEqual(panel.detector.count(), 0)
+            self.assertFalse(w.sources.auto_labels.isEnabled())
             self.assertFalse(panel.run_all.isEnabled())
             self.assertFalse(panel.run.isEnabled())
         w.close()

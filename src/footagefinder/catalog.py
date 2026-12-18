@@ -248,6 +248,7 @@ class Catalog:
             data.mkdir(parents=True, exist_ok=True)
         self.data = data
         self.processors = {"faces", "objects"}
+        self.missing_only = False
         self.object_model = OBJECT_MODEL
         self.face_confidence = DEFAULT_FACE_CONFIDENCE
         self.db = sqlite3.connect(":memory:" if in_memory else data / "library.sqlite3")
@@ -360,8 +361,8 @@ class Catalog:
                 UNION SELECT media,seconds FROM video_samples WHERE media=?
             )
             SELECT seconds,threshold FROM frames LEFT JOIN face_runs USING(media,seconds)
-            WHERE threshold IS NULL OR threshold>?""",
-            (media, media, self.face_confidence),
+            WHERE threshold IS NULL OR (NOT ? AND threshold>?)""",
+            (media, media, self.missing_only, self.face_confidence),
         ).fetchall()
 
     def analyze_image(self, media, preview):
@@ -438,9 +439,9 @@ class Catalog:
         with self.db:
             return self.label_missing(media, path, kind, model)
 
-    def label_missing(self, media, path, kind, model, stop=None):
+    def label_missing(self, media, path, kind, model, stop=None, *, missing_only=False):
         if kind == "Image":
-            if self.labeled(media, False, model):
+            if self.labeled(media, False, model, missing_only):
                 return False
             self.detect_objects(media, 0, np.asarray(still_image(path)), model)
             return True
@@ -450,8 +451,8 @@ class Catalog:
             JOIN media m ON m.id=v.media WHERE v.media=?
             AND v.seconds IN (SELECT seconds FROM video_samples WHERE media=v.media)
             AND NOT EXISTS (SELECT 1 FROM object_runs r
-              WHERE r.media=v.media AND r.model=? AND r.seconds=v.seconds)""",
-            (media, model),
+              WHERE r.media=v.media AND (? OR r.model=?) AND r.seconds=v.seconds)""",
+            (media, missing_only, model),
         )
         for seconds, blob, width, height in rows:
             if stop is not None and stop.is_set():
@@ -561,7 +562,9 @@ class Catalog:
                     "INSERT OR REPLACE INTO files VALUES(?,?,?,?)", (*file.key, media)
                 )
             if known and "objects" in self.processors:
-                changed = self.label_missing(media, path, kind, self.object_model, stop) or changed
+                changed |= self.label_missing(
+                    media, path, kind, self.object_model, stop, missing_only=self.missing_only
+                )
         if "faces" in self.processors:
             for seconds, previous in self.pending_faces(media):
                 if stop.is_set():
@@ -582,18 +585,18 @@ class Catalog:
                 changed |= faces.submit(media, seconds, rgb, scale, previous)
         return changed
 
-    def labeled(self, media, video, model):
+    def labeled(self, media, video, model, missing_only):
         if video:
             return not self.db.execute(
                 """SELECT 1 FROM video_samples v WHERE v.media=? AND NOT EXISTS
-                (SELECT 1 FROM object_runs r WHERE r.media=v.media AND r.model=?
+                (SELECT 1 FROM object_runs r WHERE r.media=v.media AND (? OR r.model=?)
                  AND r.seconds=v.seconds)""",
-                (media, model),
+                (media, missing_only, model),
             ).fetchone()
         return (
             self.db.execute(
-                "SELECT 1 FROM object_runs WHERE media=? AND model=? AND seconds=0",
-                (media, model),
+                "SELECT 1 FROM object_runs WHERE media=? AND (? OR model=?) AND seconds=0",
+                (media, missing_only, model),
             ).fetchone()
             is not None
         )
@@ -629,7 +632,9 @@ class Catalog:
                 and ("faces" not in self.processors or not self.pending_faces(hit["media"]))
                 and (
                     "objects" not in self.processors
-                    or self.labeled(hit["media"], path.suffix.lower() in VIDEOS, self.object_model)
+                    or self.labeled(
+                        hit["media"], path.suffix.lower() in VIDEOS, self.object_model, self.missing_only
+                    )
                 )
             ):
                 cached.append(path)

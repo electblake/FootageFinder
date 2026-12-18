@@ -32,7 +32,7 @@ When you open FootageFinder or add a folder, the grid shows cached media from th
 
 **Scan threads** sets how many files can be hashed, prepared for image previews or read for video bitrate in parallel. It defaults to one and takes effect on the next scan. Higher values can increase memory and disk usage.
 
-Opening folders or clicking **Refresh Media** loads photos, video samples, previews, colors and visual similarity data. Saved faces and labels appear automatically. Run detection from the bottom of the corresponding tab.
+Opening folders or clicking **Refresh Media** loads photos, video samples, previews, colors and visual similarity data. Saved faces and labels appear automatically. Check **Auto Detect Faces**, **Auto Detect Labels** or both in **Source folders** to process missing detections during scans. Both start off and are saved between sessions. Automatic detection skips completed runs even if they found nothing. To apply a lower face confidence or another label model to previously processed media, use the corresponding tab.
 
 - **Detect Faces** uses the confidence set in **Casting**.
 - **Detect Labels** uses the model selected in **Labels**.

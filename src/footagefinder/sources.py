@@ -4,6 +4,7 @@ from PySide6.QtCore import QItemSelectionModel, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QDockWidget,
     QFileDialog,
     QFormLayout,
@@ -99,10 +100,14 @@ class SourceFolders(QDockWidget):
         self.scan_threads.setValue(scan_threads)
         form.addRow("Scan threads", self.scan_threads)
         layout.addLayout(form)
+        self.auto_faces = QCheckBox("Auto Detect Faces")
+        self.auto_labels = QCheckBox("Auto Detect Labels")
+        layout.addWidget(self.auto_faces)
+        layout.addWidget(self.auto_labels)
         self.refresh_media = QPushButton("Refresh Media")
         self.refresh_media.setToolTip(
             "Load photos and videos, previews, colors and visual similarity data. "
-            "Reuse saved faces and labels without running either detector."
+            "Automatic detection skips previously processed photos and video frames."
         )
         layout.addWidget(self.refresh_media)
         self.stop = QPushButton("Stop")
