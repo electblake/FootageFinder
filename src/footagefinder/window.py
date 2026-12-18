@@ -314,10 +314,12 @@ class Window(QMainWindow):
         self.distance.setRange(0, 100)
         self.distance.setValue(distance)
         self.distance.setAccessibleName("Face distance")
-        self.distance.setToolTip("Average cosine distance between face groups")
+        self.distance.setToolTip(
+            "Average cosine distance between face groups. "
+            "Lower for stricter matching. Raise to merge more groups."
+        )
         self.distance_value = QLabel(f"{distance / 100:.2f}")
         row(cast, QLabel("Face distance"), self.distance, self.distance_value)
-        row(cast, QLabel("Stricter"), QLabel("Merge more →"))
         self.group_timer = QTimer(self, interval=120, singleShot=True)
         self.group_timer.timeout.connect(
             lambda: self.regroupRequested.emit(self.distance.value())

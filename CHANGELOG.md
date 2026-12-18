@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Made **Source folders** columns sortable, resizable and draggable. Saved the column layout, source choices and subfolder filters between sessions.
+- Moved the guidance below the **Face distance** slider into its tooltip.
 
 ### Removed
 
