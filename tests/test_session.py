@@ -231,6 +231,41 @@ class SessionTest(unittest.TestCase):
         reopened.path_filters.sources.click()
         self.wait_for(lambda: reopened.grid.cards.rowCount() == 9)
 
+    def test_removing_source_prunes_only_its_path_filters(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        first, second = self.config / "First", self.config / "Second"
+        for root in (first, second):
+            (root / "Shared").mkdir(parents=True)
+            Image.new("RGB", (96, 96), "red").save(root / "photo.png")
+        (first / "Unique").mkdir()
+        packed = first / "Packed"
+        packed.mkdir()
+        w = self.open_window([str(first), str(second)])
+        self.addCleanup(w.close)
+        dock = w.path_filters
+        dock.record({packed}, w.settings)
+        dock.sources.click()
+        dock.subfolders.click()
+        self.wait_for(lambda: not dock.poll.isActive() and not w.scanning)
+        for name in ("First", "Unique", "Shared"):
+            item, = dock.tree.findItems(name, Qt.MatchExactly)
+            item.setCheckState(0, Qt.Unchecked)
+            item.setCheckState(1, Qt.Checked)
+        w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
+        w.sources.remove_folder()
+        self.assertEqual(dock.groups, {
+            "packed": [packed], "second": [second], "shared": [second / "Shared"],
+        })
+        self.assertEqual(dock.excluded, {"shared"})
+        self.assertEqual(dock.recursive, {"shared"})
+        self.wait_for(lambda: not dock.poll.isActive() and not w.scanning)
+        self.assertEqual(dock.filters(), (set(), {second / "Shared"}))
+        w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
+        w.sources.remove_folder()
+        self.assertEqual(dock.groups, {"packed": [packed]})
+        self.assertFalse(dock.excluded)
+        self.assertFalse(dock.recursive)
+
     def test_drop_source_folders(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         first, second, third = (self.config / name for name in ("first", "second folder", "third"))

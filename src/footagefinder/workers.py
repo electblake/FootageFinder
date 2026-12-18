@@ -220,6 +220,7 @@ class Indexer(QObject):
 
     @Slot()
     def close(self):
+        self.stop = None
         if self.catalog is not None:
             self.catalog.db.close()
         QThread.currentThread().quit()

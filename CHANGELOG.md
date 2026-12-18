@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Made **Path filters** start with all folders checked. Unchecking a name hides files in matching folders and, with **Recursive** enabled, their subfolders.
 
+### Fixed
+
+- Cleared exclusions and recursive settings when removing the last source for a filter name. Kept paths from other sources and packed folder history.
+- Prevented a pending source refresh from reading the catalog after shutdown.
+
 ## [0.11.0] - 2026-12-17
 
 ### Added

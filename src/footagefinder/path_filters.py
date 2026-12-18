@@ -78,9 +78,14 @@ class PathFilters(QDockWidget):
         self.populate()
 
     def set_roots(self, roots):
+        previous = self.groups.keys()
         self.roots = set(roots)
         self.children_paths = {p for p in self.children_paths if p.parent in self.roots}
         self.scan_children()
+        # Drop orphaned names immediately, even while the remaining roots are scanned.
+        removed = previous - self.groups.keys()
+        self.excluded.difference_update(removed)
+        self.recursive.difference_update(removed)
 
     def scan_children(self):
         self.poll.stop()
