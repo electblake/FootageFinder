@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-17
+
+### Removed
+
+- Removed **Label selected media** and **Detect poses in selected media**. **Detect Labels** and **Detect Poses** process all enabled source folders.
+
 ## [0.16.0] - 2026-12-17
 
 ### Added
