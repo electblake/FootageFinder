@@ -162,8 +162,6 @@ class Batch:
             WHERE faces.score > face_confidence() ORDER BY faces.id""")
         ]
         self.items = []
-        self.palettes = Counter()
-        self.quality_counts = Counter()
         self.features = {}
         face_media = {face["media"] for face in self.raw_faces}
         sample_times = defaultdict(list)
@@ -178,7 +176,6 @@ class Batch:
             item = dict(row)
             media = item["media"]
             item["quality"] = video_keys(item) if item["codec"] is not None else ()
-            self.quality_counts.update(item["quality"])
             item["has_faces"] = media in face_media
             item["sample_times"] = sample_times[media]
             item["frame_count"] = len(item["sample_times"])
@@ -188,13 +185,11 @@ class Batch:
             item["color_keys"] = tuple(
                 dict.fromkeys(f"#{r:02X}{g:02X}{b:02X}" for r, g, b in item["colors"])
             )
-            self.palettes[item["color_keys"]] += 1
             self.items.append(item)
         self.items.sort(key=lambda i: i["title"].casefold())
         self.load_labels(db)
 
     def load_labels(self, db):
-        self.label_index = {}
         detections = defaultdict(dict)
         hits = defaultdict(dict)
         models = defaultdict(dict)
@@ -228,6 +223,15 @@ class Batch:
             }
             item["detections"] = detections[item["media"]]
             item["label_hits"] = hits[item["media"]]
+        self.summarize()
+
+    def summarize(self):
+        self.palettes = Counter()
+        self.quality_counts = Counter()
+        self.label_index = {}
+        for item in self.items:
+            self.palettes[item["color_keys"]] += 1
+            self.quality_counts.update(item["quality"])
             for label, score in item["detections"].items():
                 entry = self.label_index.setdefault(
                     label, {"count": 0, "score": score, "thumb": item["thumb"]}
@@ -249,12 +253,29 @@ class Library(Batch):
         self.group_params = None
         self.group_index = None
         self.tree = face_tree(self.raw_faces)
+        self.by_path = {item["path"]: item for item in self.items}
         self.regroup(distance)
 
-    def append(self, batch):
+    def merge(self, batch):
+        replaced = [
+            (self.by_path[item["path"]], item)
+            for item in batch.items if item["path"] in self.by_path
+        ]
+        self.by_path.update((item["path"], item) for item in batch.items)
+        self.features.update(batch.features)
+        self.update_tags(batch.items)
+        if replaced:
+            self.items = sorted(self.by_path.values(), key=lambda i: i["title"].casefold())
+            if any(
+                old["media"] != new["media"] or old["sample_times"] != new["sample_times"]
+                for old, new in replaced
+            ):
+                self.features = {i["media"]: self.features[i["media"]] for i in self.items}
+                self.group_params = None
+            self.summarize()
+            return
         self.items.extend(batch.items)
         self.items.sort(key=lambda i: i["title"].casefold())
-        self.features.update(batch.features)
         self.palettes.update(batch.palettes)
         self.quality_counts.update(batch.quality_counts)
         for label, entry in batch.label_index.items():
@@ -265,7 +286,6 @@ class Library(Batch):
                     count=previous["count"] + entry["count"],
                 )
             self.label_index[label] = entry
-        self.update_tags(batch.items)
 
     def regroup(self, distance):
         self.distance = distance

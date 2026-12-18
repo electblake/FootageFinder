@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Kept loaded media visible and searchable during refresh, face detection and label detection. Updated existing grid entries in place as processing finished.
 - Cleared exclusions and recursive settings when removing the last source for a filter name. Kept paths from other sources and packed folder history.
 - Prevented a pending source refresh from reading the catalog after shutdown.
 

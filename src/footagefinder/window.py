@@ -1262,6 +1262,8 @@ class Window(QMainWindow):
         if self.update_dialog is not None:
             self.update_dialog.close()
         self.stop.set()
+        # Ignore results already queued for delivery before the workers shut down.
+        self.stop = Event()
         self.preview.display(None)
         self.preview.image.pool.waitForDone()
         self.closing.emit()

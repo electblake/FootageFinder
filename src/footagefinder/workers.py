@@ -51,8 +51,9 @@ class Indexer(QObject):
         self.updated = set()
         self.completed = []
         self.pending = deque()
+        self.waiting = set()
         self.paths = []
-        if not processors and not stop.is_set():
+        if not stop.is_set():
             self.paths = self.known_paths()
             self.scan_detail.emit(stop, f"catalog known_paths={len(self.paths)}")
             if self.paths:
@@ -82,7 +83,9 @@ class Indexer(QObject):
                 )
             for path in missing:
                 self.scan_detail.emit(stop, f"catalog removed reason=missing path={path}")
-        reuse_snapshot = bool(self.paths) and set(self.paths) == set(cached)
+        # Pending analysis doesn't invalidate a file's existing preview.
+        self.waiting = set(self.paths).intersection(pending)
+        reuse_snapshot = bool(self.paths) and not missing
         self.paths = cached
         self.total = len(cached) + len(pending)
         self.pending = deque(pending)
@@ -104,7 +107,7 @@ class Indexer(QObject):
         self.snapshot()
 
     def snapshot(self):
-        self.catalog.set_scope(self.paths)
+        self.catalog.set_scope([*self.paths, *self.waiting])
         self.batch.emit(self.stop, Library(self.catalog.db, self.distance))
         self.completed.clear()
 
@@ -126,6 +129,7 @@ class Indexer(QObject):
             if stop.is_set() and not changed:
                 break
             self.pending.popleft()
+            self.waiting.discard(path)
             self.paths.append(path)
             self.completed.append(path)
             if changed:
@@ -135,13 +139,9 @@ class Indexer(QObject):
         faces.finish()
         processed = len(self.paths)
         if stop.is_set() and self.pending:
-            # A file waiting for more samples or detections may already have a preview.
-            self.catalog.set_scope(self.pending)
-            rows = self.catalog.db.execute("SELECT path FROM scope JOIN files USING(path)")
-            known = [Path(row[0]) for row in rows]
+            self.paths.extend(self.waiting)
+            self.waiting.clear()
             self.pending.clear()
-            self.paths.extend(known)
-            self.completed.extend(known)
         if self.completed:
             self.catalog.set_scope(self.completed)
             self.batch.emit(stop, Batch(self.catalog.db))
@@ -199,6 +199,7 @@ class Indexer(QObject):
                 "DELETE FROM files WHERE path=?", ((p,) for p in paths)
             )
         removed = set(paths)
+        self.waiting.difference_update(map(Path, removed))
         self.paths = [p for p in self.paths if str(p) not in removed]
         pending = [p for p in self.pending if str(p) not in removed]
         self.pending = deque(pending)
@@ -259,9 +260,17 @@ class Worker(QObject):
             if self.distance != batch.distance:
                 batch.regroup(self.distance)
         else:
-            self.library.append(batch)
-            if batch.raw_faces:
-                self.raw.update((f["id"], f) for f in batch.raw_faces)
+            self.library.merge(batch)
+            incoming = {face["id"]: face for face in batch.raw_faces}
+            obsolete = [
+                key for key, face in self.raw.items()
+                if face["media"] not in self.library.features
+                or (face["media"] in batch.features and key not in incoming)
+            ]
+            if obsolete or incoming.keys() - self.raw.keys():
+                for key in obsolete:
+                    del self.raw[key]
+                self.raw.update(incoming)
                 self.dirty = True
                 if not self.timer.isActive():
                     self.timer.start()

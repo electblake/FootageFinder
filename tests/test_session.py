@@ -792,6 +792,35 @@ class SessionTest(unittest.TestCase):
         self.assertIn("1 reused", w.activity.status.text())
         release.set()
 
+    def test_reprocessing_keeps_grid_and_selection(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "images"
+        source.mkdir()
+        for color in ("red", "blue"):
+            Image.new("RGB", (96, 96), color).save(source / f"{color}.png")
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
+        w.grid.setCurrentIndex(w.grid.cards.index(1))
+        resets = QSignalSpy(w.grid.cards.modelReset)
+        with patch("footagefinder.catalog.Models") as models:
+            models.return_value.objects.return_value = [("Person", 0.9, [0, 0, 1, 1])]
+            models.return_value.faces.return_value = []
+            for button in (w.labels.run_all, w.run_casting, w.sources.refresh_media):
+                if button is w.sources.refresh_media:
+                    for path in source.iterdir():
+                        path.touch()
+                button.click()
+                self.wait_for(lambda: not w.scanning and w.active is w.stop)
+                self.wait_for(lambda: (
+                    w.grid.cards.rowCount() == 2
+                    and all(i["objects"] == {"Person"} for i in w.grid.cards.items)
+                ))
+                self.assertEqual(resets.count(), 0)
+                self.assertEqual(w.grid.current()["title"], "red.png")
+                self.assertEqual(w.labels.index["Person"]["count"], 2)
+                self.assertEqual(sum(w.worker.library.palettes.values()), 2)
+
     def test_stop_detection_keeps_known_media(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "images"
@@ -814,6 +843,12 @@ class SessionTest(unittest.TestCase):
             detector.side_effect = detect
             w.labels.run_all.click()
             self.wait_for(started.is_set)
+            self.wait_for(lambda: w.active is w.stop)
+            w.search.setText("blue.png")
+            self.wait_for(lambda: w.grid.cards.rowCount() == 1)
+            self.assertEqual(w.grid.cards.items[0]["title"], "blue.png")
+            w.search.clear()
+            self.wait_for(lambda: w.grid.cards.rowCount() == 2)
             w.activity.cancel.click()
             release.set()
             self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
