@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QStyleOptionViewItem,
 )
-from test_library import write_clip
+from test_library import raised_arm, standing_pose, write_clip
 
 from footagefinder import APP_ICON
 from footagefinder.activity import LoadRate
@@ -170,7 +170,7 @@ class SessionTest(unittest.TestCase):
         w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
         w.sources.remove_folder()
         self.assertEqual(titles(), {"blue.png", "green.png"})
-        w.show_results(old_stop, old_query, old_items, None, None)
+        w.show_results(old_stop, old_query, old_items, None, None, None)
         self.assertEqual(titles(), {"blue.png", "green.png"})
         w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
         w.sources.remove_folder()
@@ -1280,6 +1280,70 @@ class SessionTest(unittest.TestCase):
             models.return_value.objects.assert_called_once()
             models.return_value.faces.assert_called_once()
 
+    def test_pose_models_and_filters(self):
+        source = self.sample_library()
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning)
+        panel = w.poses
+        w.tabs.setCurrentWidget(panel)
+        self.assertEqual(panel.detector.count(), 15)
+        self.assertEqual(panel.detector.currentData(), "yolo11n-pose.onnx")
+        self.assertGreaterEqual(w.labels.detector.findData("yolo11n-cls.onnx"), 0)
+        w.labels.manage.click()
+        manager = w.labels.manager
+        for family in ("yolov8", "yolo11", "yolo26"):
+            for size in "nsmlx":
+                name = f"{family}{size}-pose.onnx"
+                row = manager.checks[name].row()
+                self.assertEqual(manager.table.item(row, 4).text(), "Pose")
+                self.assertFalse(manager.table.cellWidget(row, 3).icon().isNull())
+                self.assertEqual(w.labels.detector.findData(name), -1)
+                self.assertFalse((self.config / name).exists())
+        manager.reject()
+        w.grid.setCurrentIndex(w.grid.cards.index(0))
+        joints = standing_pose()
+        with patch("footagefinder.catalog.Models") as models:
+            poses = models.return_value.poses
+            poses.return_value = [(0.9, [0, 0, 80, 80], joints)]
+            panel.run.click()
+            self.wait_for(lambda: len(panel.index) == 1 and not panel.run.isEnabled())
+            self.assertEqual(poses.call_args.args[1], "yolo11n-pose.onnx")
+            similar = joints.copy()
+            similar[9, 0] -= 5
+            poses.side_effect = [[(0.9, [0, 0, 80, 80], similar)],
+                                 [(0.9, [0, 0, 80, 80], raised_arm())]]
+            panel.run_all.click()
+            self.wait_for(lambda: not w.scanning and len(panel.index) == 2)
+            self.assertEqual(poses.call_count, 3)
+        self.assertFalse(w.labels.index)
+        self.assertEqual(len(panel.model.keys), 2)
+        key = panel.model.keys[0]
+        self.assertEqual(panel.caption(key), "2 files")
+        self.assertFalse(panel.decoration(key).isNull())
+        point = panel.list.visualRect(panel.model.index(0)).center()
+        QTest.mouseClick(panel.list.viewport(), Qt.LeftButton, Qt.NoModifier, point)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 2)
+        panel.distance.setValue(2)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 1)
+        self.assertEqual(len(panel.index), 3)
+        panel.distance.setValue(100)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 3)
+        self.assertEqual(len(panel.index), 1)
+        panel.distance.setValue(2)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 1)
+        w.invert_all.click()
+        self.wait_for(lambda: w.grid.cards.rowCount() == 2)
+        self.assertEqual(panel.excluded, {key})
+        w.close()
+        reopened = self.open_window([])
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.poses.excluded, {key})
+        self.assertEqual(reopened.poses.distance.value(), 2)
+        self.assertEqual(reopened.grid.cards.rowCount(), 2)
+        reopened.poses.clear.click()
+        self.wait_for(lambda: reopened.grid.cards.rowCount() == 3)
+
     def test_manage_yolo(self):
         source = self.sample_library()
         w = self.open_window([str(source)])
@@ -1310,7 +1374,7 @@ class SessionTest(unittest.TestCase):
             patch("footagefinder.yolo.session") as session,
         ):
             session.return_value.get_modelmeta.return_value.custom_metadata_map = {
-                "names": "{0: 'cat', 1: 'dog'}"
+                "names": "{0: 'cat', 1: 'dog'}", "task": "detect"
             }
             table.cellWidget(item.row(), 3).click()
             self.wait_for(lambda: dialog.job is None)
@@ -1389,7 +1453,9 @@ class SessionTest(unittest.TestCase):
             patch("footagefinder.yolo.export_detector", export),
             patch("footagefinder.yolo.session") as session,
         ):
-            session.return_value.get_modelmeta.return_value.custom_metadata_map = {"names": "{0: 'hat'}"}
+            session.return_value.get_modelmeta.return_value.custom_metadata_map = {
+                "names": "{0: 'hat'}", "task": "segment"
+            }
             dialog.downloads[dialog.hub].click()
             self.wait_for(lambda: dialog.status.text() == "Preparing model")
             download.assert_called_once_with(url.replace("/blob/", "/resolve/"))
@@ -1613,6 +1679,20 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(len(reopened.faces), 3)
             self.assertEqual(models.return_value.faces.call_count, 3)
 
+    def test_filter_tab_order(self):
+        w = self.open_window([str(self.sample_library())])
+        self.assertTrue(w.tabs.isMovable())
+        w.tabs.setCurrentWidget(w.labels)
+        w.tabs.tabBar().moveTab(1, 3)
+        self.assertIs(w.tabs.currentWidget(), w.labels)
+        w.close()
+
+        w = self.open_window([])
+        self.addCleanup(w.close)
+        self.assertIs(w.tabs.widget(3), w.labels)
+        self.assertIs(w.tabs.currentWidget(), w.labels)
+        self.assertIs(w.tabs.widget(1), w.color_filters)
+
     def test_preview_isolate_identity(self):
         source = self.sample_library()
         db = Catalog(self.config).db
@@ -1626,6 +1706,7 @@ class SessionTest(unittest.TestCase):
         db.close()
         w = self.open_window([str(source)])
         self.addCleanup(w.close)
+        w.tabs.tabBar().moveTab(0, 2)
         w.tabs.setCurrentWidget(w.labels)
         w.mode.setCurrentIndex(2)
         w.grid.setCurrentIndex(w.grid.cards.index(1))
@@ -1637,7 +1718,9 @@ class SessionTest(unittest.TestCase):
         self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == [1])
         self.assertTrue(w.isolated)
         self.assertEqual(w.included_faces, {3})
-        self.assertEqual(w.tabs.currentIndex(), 0)
+        self.assertIs(w.tabs.currentWidget(), w.casting_panel)
+        self.assertEqual(w.tabs.tabText(2), "Casting (2)")
+        self.assertEqual(w.tabs.tabText(0), "Labels")
         self.assertEqual(w.mode.currentText(), "Identities")
         self.assertEqual(len(w.cast.selectedIndexes()), 1)
 

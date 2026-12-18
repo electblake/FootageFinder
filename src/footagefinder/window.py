@@ -45,7 +45,8 @@ from .activity import Activity, LoadRate, Trace
 from .catalog import DATA, in_sources
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
-from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL
+from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL, POSE_MODELS
+from .poses import Poses
 from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog
 from .preview import PreviewDetails
 from .quality_panel import Quality
@@ -206,7 +207,7 @@ class Window(QMainWindow):
         self.sort.setCurrentText(self.preference("sort", "Name"))
         self.invert_all = QCheckBox("Invert filters")
         self.invert_all.setToolTip(
-            "Swap included and excluded subdirs, identities, labels, colors, groups and quality filters"
+            "Swap included and excluded subdirs, identities, labels, poses, colors, groups and quality filters"
         )
         self.grid = MediaGrid(184, 180)
         self.select_mode = QCheckBox("Select")
@@ -258,39 +259,53 @@ class Window(QMainWindow):
         self.colors.setAccessibleName("Dominant colors")
         row(middle, self.count, self.details, self.colors).setStretch(1, 1)
         self.tabs = QTabWidget()
+        self.tabs.setMovable(True)
         self.split.addWidget(self.tabs)
-        right = QWidget()
-        self.tabs.addTab(right, "Casting")
+        self.casting_panel = QWidget()
         self.labels = Labels(
             data,
             self.preference("labels/enabled", list(DETECTORS)),
             self.preference("labels/detector", OBJECT_MODEL),
             self.settings,
         )
-        if self.settings is not None:
-            self.labels.models_changed.connect(self.save_models)
-        self.sources.auto_labels.setEnabled(bool(self.labels.enabled))
+        self.sources.auto_labels.setEnabled(bool(self.labels.label_models))
         self.labels.models_changed.connect(
-            lambda: self.sources.auto_labels.setEnabled(bool(self.labels.enabled))
+            lambda: self.sources.auto_labels.setEnabled(bool(self.labels.label_models))
         )
-        self.tabs.addTab(self.labels, "Labels")
         self.labels.run_all.clicked.connect(self.run_labels)
         self.labels.requested.connect(self.indexer.relabel)
         self.labels.changed.connect(self.refresh)
         self.color_filters = Colors(self.preference("colors/distance", 12))
-        self.tabs.addTab(self.color_filters, "Colors")
         self.color_filters.changed.connect(self.refresh)
         self.preview.isolate_color.connect(self.isolate_color)
         self.groups = Groups(self.settings)
         self.setup_group_controls()
-        self.tabs.addTab(self.groups, "Groups")
         self.groups.changed.connect(self.refresh)
         self.quality = Quality()
-        self.tabs.addTab(self.quality, "Quality")
+        self.poses = Poses(
+            self.labels, self.preference("poses/model", "yolo11n-pose.onnx"),
+            self.preference("poses/distance", 12),
+        )
+        panels = {
+            "Casting": self.casting_panel,
+            "Labels": self.labels,
+            "Colors": self.color_filters,
+            "Groups": self.groups,
+            "Quality": self.quality,
+            "Poses": self.poses,
+        }
+        for name in self.preference("panelOrder", list(panels)):
+            index = self.tabs.addTab(panels[name], name)
+            self.tabs.tabBar().setTabData(index, name)
+        self.poses.requested.connect(self.indexer.pose_selected)
+        self.poses.run_all.clicked.connect(self.run_poses)
+        self.poses.changed.connect(self.refresh)
+        if self.settings is not None:
+            self.labels.models_changed.connect(self.save_models)
         self.tabs.setMinimumWidth(self.tabs.tabBar().sizeHint().width() + 32)
         self.quality.changed.connect(self.refresh)
         self.tabs.setCurrentIndex(self.preference("panel", 0))
-        cast = QVBoxLayout(right)
+        cast = QVBoxLayout(self.casting_panel)
         self.casting = QLabel()
         self.mode = combo(["Identities", "All faces", "Selected media"])
         row(cast, self.casting, self.mode).setStretch(1, 1)
@@ -487,7 +502,7 @@ class Window(QMainWindow):
         )
 
     def tab_changed(self):
-        if self.tabs.currentWidget() is self.groups:
+        if self.tabs.currentWidget() in (self.groups, self.poses):
             self.refresh()
 
     def restore_filters(self):
@@ -504,6 +519,8 @@ class Window(QMainWindow):
         self.orientation.setCurrentText(s.value("session/orientation", "All", type=str))
         self.invert_all.setChecked(s.value("session/invertFilters", False, type=bool))
         self.labels.search.setText(s.value("session/labelSearch", type=str))
+        self.poses.included = set(self.preference("session/includedPoses", []))
+        self.poses.excluded = set(self.preference("session/excludedPoses", []))
         self.color_filters.search.setText(s.value("session/colorSearch", type=str))
         self.color_filters.included = set(s.value("session/includedColors", type=list))
         self.color_filters.excluded = set(s.value("session/excludedColors", type=list))
@@ -542,6 +559,7 @@ class Window(QMainWindow):
             "media": self.grid,
             "casting": self.cast,
             "labels": self.labels.list,
+            "poses": self.poses.list,
             "colors": self.color_filters.list,
             "groups": self.groups.list,
             "quality": self.quality.scroll,
@@ -563,6 +581,8 @@ class Window(QMainWindow):
         s.setValue("session/isolated", self.isolated)
         s.setValue("session/reverseMatch", self.reverse_match)
         s.setValue("session/labelSearch", self.labels.search.text())
+        s.setValue("session/includedPoses", sorted(self.poses.included))
+        s.setValue("session/excludedPoses", sorted(self.poses.excluded))
         s.setValue("session/colorSearch", self.color_filters.search.text())
         s.setValue("session/includedColors", sorted(self.color_filters.included))
         s.setValue("session/excludedColors", sorted(self.color_filters.excluded))
@@ -630,7 +650,7 @@ class Window(QMainWindow):
         processors = set()
         if self.sources.auto_faces.isChecked():
             processors.add("faces")
-        if self.labels.enabled and self.sources.auto_labels.isChecked():
+        if self.labels.label_models and self.sources.auto_labels.isChecked():
             processors.add("objects")
         self.scan("Media refresh", "Loading media", processors, missing_only=True)
 
@@ -642,6 +662,9 @@ class Window(QMainWindow):
     def run_labels(self):
         self.scan("Label detection", "Detecting labels", {"objects"})
 
+    def run_poses(self):
+        self.scan("Pose detection", "Detecting poses", {"poses"})
+
     def set_processing(self, active):
         self.scanning = active
         self.sources.stop.setEnabled(active)
@@ -651,6 +674,7 @@ class Window(QMainWindow):
             control.setEnabled(not active)
         self.labels.processing = active
         self.labels.update_run()
+        self.poses.update_run()
 
     def scan(self, task, action, processors, *, missing_only=False):
         if self.sort_trace:
@@ -670,11 +694,12 @@ class Window(QMainWindow):
         self.load_rate = LoadRate() if action == "Loading media" else None
         self.pack_action.setEnabled(False)
         self.scan_roots = self.sources.enabled_roots()
+        model = self.poses.detector.currentData() if "poses" in processors else self.labels.detector.currentData()
         self.update_subdirs()
         self.scan_trace(
             f"start sources={len(self.scan_roots)} frames={self.sources.frame_count.value()} "
             f"scan_threads={self.sources.scan_threads.value()} "
-            f"processors={sorted(processors)} model={self.labels.detector.currentData()!r} "
+            f"processors={sorted(processors)} model={model!r} "
             f"face_confidence={self.applied_confidence} face_threads={self.face_threads.value()} "
             f"distance={self.distance.value()} in_memory={self.indexer.in_memory}"
         )
@@ -685,7 +710,7 @@ class Window(QMainWindow):
             self.stop,
             self.distance.value(),
             self.sources.frame_count.value(),
-            self.labels.detector.currentData(),
+            model,
             self.applied_confidence,
             self.face_threads.value(),
             self.sources.scan_threads.value(),
@@ -769,11 +794,14 @@ class Window(QMainWindow):
     def update_filter_tabs(self):
         for name, panel in (
             ("Labels", self.labels),
+            ("Poses", self.poses),
             ("Colors", self.color_filters),
             ("Groups", self.groups),
             ("Quality", self.quality),
         ):
             active = len(panel.included) + len(panel.excluded)
+            if panel is self.poses and panel.groups is not None:
+                active = len(panel.groups.resolve(panel.included | panel.excluded))
             if panel is self.quality:
                 active += panel.has_range()
             self.tabs.setTabText(
@@ -796,6 +824,10 @@ class Window(QMainWindow):
                 self.threshold.value(),
                 included_labels=frozenset(self.labels.included),
                 excluded_labels=frozenset(self.labels.excluded),
+                included_poses=frozenset(self.poses.included),
+                excluded_poses=frozenset(self.poses.excluded),
+                pose_distance=self.poses.distance.value() / 100,
+                show_poses=self.tabs.currentWidget() is self.poses,
                 included_colors=self.color_filters.shades(self.color_filters.included),
                 excluded_colors=self.color_filters.shades(self.color_filters.excluded),
                 show_groups=self.tabs.currentWidget() is self.groups,
@@ -816,7 +848,7 @@ class Window(QMainWindow):
             self.queryRequested.emit(self.active, query)
             return query
 
-    def show_results(self, stop, query, items, group_index, groups):
+    def show_results(self, stop, query, items, group_index, groups, pose_groups):
         if stop is not self.stop:
             return
         if self.sort_trace and query is not self.sort_query:
@@ -828,6 +860,9 @@ class Window(QMainWindow):
             moved = self.moved
             self.pack_query = None
             self.set_packing(False)
+        if pose_groups is not None and pose_groups is not self.poses.groups:
+            self.poses.set_groups(pose_groups)
+            self.update_filter_tabs()
         if group_index is not None:
             self.groups.set_groups(group_index, groups)
             self.update_filter_tabs()
@@ -881,6 +916,7 @@ class Window(QMainWindow):
         item = self.grid.current()
         self.preview.display(item)
         self.labels.selected(item)
+        self.poses.selected(item)
         self.color_filters.selected(item)
         self.groups.selected(item)
         self.similar.setEnabled(bool(item))
@@ -913,6 +949,7 @@ class Window(QMainWindow):
         return {self.face_by_id[i]["person"] for i in anchors}
 
     def sync_cast(self):
+        tab = self.tabs.indexOf(self.casting_panel)
         if self.all_identities is not None:
             selection = QItemSelection()
             cards = self.cast.cards
@@ -929,7 +966,7 @@ class Window(QMainWindow):
                 selection, QItemSelectionModel.ClearAndSelect
             )
             self.cast.viewport().update()
-            self.tabs.setTabText(0, "Casting (all)")
+            self.tabs.setTabText(tab, "Casting (all)")
             self.invert_cast.setEnabled(True)
             self.clear_cast.setEnabled(True)
             self.near_face.setEnabled(False)
@@ -965,7 +1002,7 @@ class Window(QMainWindow):
         self.cast.selectionModel().select(selection, QItemSelectionModel.ClearAndSelect)
         self.cast.viewport().update()
         total = len(included) + len(excluded)
-        self.tabs.setTabText(0, f"Casting ({total})" if total else "Casting")
+        self.tabs.setTabText(tab, f"Casting ({total})" if total else "Casting")
         self.match.setVisible(bool(total))
         self.match.setText(
             f"Exclude similar to face #{self.face}, {len(included)} included"
@@ -1029,10 +1066,11 @@ class Window(QMainWindow):
         self.split.widget(0).setEnabled(not active)
         for i in range(self.tabs.count()):
             panel = self.tabs.widget(i)
-            if panel is not self.labels:
+            if panel not in (self.labels, self.poses):
                 panel.setEnabled(not active)
         self.labels.packing = active
         self.labels.update_run()
+        self.poses.update_run()
         self.sources.setEnabled(not active)
         self.add_source.setEnabled(not active)
         self.menuBar().setEnabled(not active)
@@ -1158,7 +1196,7 @@ class Window(QMainWindow):
         menu.popup(global_position)
 
     def isolate_identity(self, face_id):
-        self.tabs.setCurrentIndex(0)
+        self.tabs.setCurrentWidget(self.casting_panel)
         # Isolation can remove the current file when other people appear in it.
         if self.mode.currentIndex() == 2:
             self.mode.setCurrentIndex(0)
@@ -1222,12 +1260,14 @@ class Window(QMainWindow):
         with (
             QSignalBlocker(self.subdirs),
             QSignalBlocker(self.labels),
+            QSignalBlocker(self.poses),
             QSignalBlocker(self.color_filters),
             QSignalBlocker(self.groups),
             QSignalBlocker(self.quality),
         ):
             self.subdirs.swap()
             self.labels.swap()
+            self.poses.swap()
             self.color_filters.swap()
             self.groups.swap()
             self.quality.swap()
@@ -1340,6 +1380,9 @@ class Window(QMainWindow):
         super().closeEvent(event)
 
     def save_models(self):
+        self.settings.setValue("poses/customModels", sorted(self.labels.pose_models - POSE_MODELS))
+        self.settings.setValue("poses/model", self.poses.detector.currentData())
+        self.settings.setValue("poses/distance", self.poses.distance.value())
         self.settings.setValue("labels/enabled", self.labels.enabled)
         self.settings.setValue("labels/detector", self.labels.detector.currentData())
         for name, (included, excluded) in self.labels.filters.items():
@@ -1376,6 +1419,10 @@ class Window(QMainWindow):
         self.settings.setValue("autoDetectFaces", self.sources.auto_faces.isChecked())
         self.settings.setValue("autoDetectLabels", self.sources.auto_labels.isChecked())
         self.settings.setValue("panel", self.tabs.currentIndex())
+        self.settings.setValue(
+            "panelOrder",
+            [self.tabs.tabBar().tabData(i) for i in range(self.tabs.count())],
+        )
         self.settings.setValue("casting/mode", self.mode.currentIndex())
         self.save_models()
         self.settings.setValue("colors/mode", self.color_filters.mode.currentIndex())

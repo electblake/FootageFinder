@@ -49,6 +49,10 @@ class Query:
     quality: QualityFilter = field(default_factory=QualityFilter)
     included_subdirs: frozenset[Path] = frozenset()
     excluded_subdirs: frozenset[Path] = frozenset()
+    included_poses: frozenset[str] = frozenset()
+    excluded_poses: frozenset[str] = frozenset()
+    pose_distance: float = 0.12
+    show_poses: bool = field(default=False, compare=False)
 
     def matches_subdirs(self, path):
         if not self.included_subdirs and not self.excluded_subdirs:
@@ -187,7 +191,31 @@ class Batch:
             )
             self.items.append(item)
         self.items.sort(key=lambda i: i["title"].casefold())
+        self.load_poses(db)
         self.load_labels(db)
+
+    def load_poses(self, db):
+        poses = defaultdict(dict)
+        runs = defaultdict(Counter)
+        for media, model, seconds, people in db.execute("""
+                SELECT media,model,seconds,people FROM pose_frames
+                JOIN active_frames USING(media,seconds) ORDER BY media,seconds,model"""):
+            runs[media][model] += 1
+            for number, person in enumerate(json.loads(people), 1):
+                key = f"{media}:{seconds}:{number}:{model}"
+                x, y, w, h = person["box"]
+                points = np.asarray(person["points"], dtype="f")
+                points[:, :2] -= (x + w / 2, y + h / 2)
+                points[:, :2] /= max(w, h)
+                poses[media][key] = dict(media=media, model=model, seconds=seconds,
+                                         number=number, points=points.tolist(), score=person["score"])
+        for item in self.items:
+            media = item["media"]
+            item["poses"] = poses[media]
+            item["complete_poses"] = {
+                model for model, count in runs[media].items()
+                if count == (len(set(item["sample_times"])) if item["kind"] == "Video" else 1)
+            }
 
     def load_labels(self, db):
         detections = defaultdict(dict)
@@ -229,7 +257,9 @@ class Batch:
         self.palettes = Counter()
         self.quality_counts = Counter()
         self.label_index = {}
+        self.pose_index = {}
         for item in self.items:
+            self.pose_index.update(item["poses"])
             self.palettes[item["color_keys"]] += 1
             self.quality_counts.update(item["quality"])
             for label, score in item["detections"].items():
@@ -247,11 +277,85 @@ def face_tree(faces):
         return linkage(vectors, method="average", metric="cosine")
 
 
+class PoseTree:
+    """One leaf per distinct configuration of COCO body segments."""
+
+    # Shoulder and hip lines, torso sides, upper/lower arms and legs.
+    bones = ((5, 6), (11, 12), (5, 11), (6, 12),
+             (5, 7), (7, 9), (6, 8), (8, 10),
+             (11, 13), (13, 15), (12, 14), (14, 16))
+
+    def __init__(self, index, items):
+        self.files = Counter(item["media"] for item in items)
+        self.index = index
+        self.keys = []
+        if not index:
+            return
+        points = np.asarray([p["points"] for p in index.values()], dtype="f")
+        a, b = zip(*self.bones)
+        vectors = points[:, b, :2] - points[:, a, :2]
+        lengths = np.linalg.norm(vectors, axis=2)
+        visible = (points[:, a, 2] >= .5) & (points[:, b, 2] >= .5) & (lengths > 0)
+        vectors[~visible] = 0
+        vectors[visible] /= lengths[visible, None]
+        usable = visible.sum(axis=1) >= 3
+        self.keys = [key for key, keep in zip(index, usable) if keep]
+        # RMS chord distance, scaled so opposite directions are one unit apart.
+        descriptors = vectors[usable].reshape(len(self.keys), 2 * len(self.bones))
+        self.vectors, self.leaves = np.unique(
+            descriptors.round(5), axis=0, return_inverse=True
+        )
+        self.vectors /= 2 * np.sqrt(len(self.bones))
+        if len(self.vectors) > 1:
+            self.tree = linkage(self.vectors, method="average")
+
+    def cut(self, distance):
+        groups = PoseGroups(distance)
+        if not self.keys:
+            return groups
+        labels = (fcluster(self.tree, distance, criterion="distance")
+                  if len(self.vectors) > 1 else np.ones(1, dtype=int))
+        members = defaultdict(list)
+        for key, leaf in zip(self.keys, self.leaves):
+            members[labels[leaf]].append((key, leaf))
+        for cluster in members.values():
+            # Use an actual skeleton nearest the center, without weighting duplicate frames.
+            leaves = sorted({leaf for _, leaf in cluster})
+            nearest = leaves[0]
+            if len(leaves) > 1:
+                vectors = self.vectors[leaves]
+                center = vectors.mean(axis=0)
+                nearest = leaves[np.linalg.norm(vectors - center, axis=1).argmin()]
+            example = max((key for key, leaf in cluster if leaf == nearest),
+                          key=lambda key: self.index[key]["score"])
+            media = {self.index[key]["media"] for key, _ in cluster}
+            groups.by_pose.update((key, example) for key, _ in cluster)
+            groups.entries[example] = dict(
+                points=self.index[example]["points"], media=media,
+                count=sum(self.files[m] for m in media),
+            )
+        return groups
+
+
+class PoseGroups:
+    def __init__(self, distance):
+        self.distance = distance
+        self.by_pose = {}
+        self.entries = {}
+
+    def resolve(self, anchors):
+        return {self.by_pose[key] for key in anchors if key in self.by_pose}
+
+    def media(self, groups):
+        return {media for key in groups for media in self.entries[key]["media"]}
+
+
 class Library(Batch):
     def __init__(self, db, distance=DEFAULT_DISTANCE):
         super().__init__(db)
         self.group_params = None
         self.group_index = None
+        self.pose_tree = self.pose_groups = None
         self.tree = face_tree(self.raw_faces)
         self.by_path = {item["path"]: item for item in self.items}
         self.regroup(distance)
@@ -264,6 +368,8 @@ class Library(Batch):
         self.by_path.update((item["path"], item) for item in batch.items)
         self.features.update(batch.features)
         self.update_tags(batch.items)
+        if batch.pose_index or any(old["poses"] for old, _ in replaced):
+            self.pose_tree = self.pose_groups = None
         if replaced:
             self.items = sorted(self.by_path.values(), key=lambda i: i["title"].casefold())
             if any(
@@ -274,6 +380,7 @@ class Library(Batch):
                 self.group_params = None
             self.summarize()
             return
+        self.pose_index.update(batch.pose_index)
         self.items.extend(batch.items)
         self.items.sort(key=lambda i: i["title"].casefold())
         self.palettes.update(batch.palettes)
@@ -349,6 +456,16 @@ class Library(Batch):
             included_groups = self.groups.resolve(q.included_groups) - excluded_groups
             allowed = (included_groups or self.group_index.keys()) - excluded_groups
         terms = q.text.casefold().split()
+        included_poses, excluded_poses = set(), set()
+        if q.show_poses or q.included_poses or q.excluded_poses:
+            if self.pose_tree is None:
+                self.pose_tree = PoseTree(self.pose_index, self.items)
+            if self.pose_groups is None or self.pose_groups.distance != q.pose_distance:
+                self.pose_groups = self.pose_tree.cut(q.pose_distance)
+            excluded = self.pose_groups.resolve(q.excluded_poses)
+            included = self.pose_groups.resolve(q.included_poses) - excluded
+            included_poses = self.pose_groups.media(included)
+            excluded_poses = self.pose_groups.media(excluded)
         included_media = self.media_for_faces(q.included_faces)
         excluded_media = self.media_for_faces(q.excluded_faces)
         require_included = bool(q.included_faces)
@@ -385,6 +502,8 @@ class Library(Batch):
                 not q.included_labels or not q.included_labels.isdisjoint(i["objects"])
             )
             and q.excluded_labels.isdisjoint(i["objects"])
+            and (not included_poses or i["media"] in included_poses)
+            and i["media"] not in excluded_poses
             and (
                 not q.included_colors
                 or not q.included_colors.isdisjoint(i["color_keys"])

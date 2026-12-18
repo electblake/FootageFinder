@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .models import DETECTORS, detector_names, export_detector, export_lock, session
+from .models import BUILTINS, DETECTORS, detector_names, export_detector, export_lock, session
 
 
 def download_icon(color):
@@ -105,7 +105,7 @@ def install(data, source, value, progress):
 
 
 class ModelJob(QThread):
-    ready = Signal(str, int, int)
+    ready = Signal(str, int, int, str)
     progress = Signal(str)
 
     def __init__(self, operation, parent):
@@ -115,8 +115,10 @@ class ModelJob(QThread):
     def run(self):
         for path in self.operation(self.progress.emit):
             with export_lock:
-                count = len(detector_names(session(path)))
-            self.ready.emit(path.name, path.stat().st_size, count)
+                model = session(path)
+                count = len(detector_names(model))
+                task = model.get_modelmeta().custom_metadata_map["task"]
+            self.ready.emit(path.name, path.stat().st_size, count, task)
 
 
 class ModelItem(QTableWidgetItem):
@@ -133,10 +135,10 @@ class ManageYolo(QDialog):
         super().__init__(parent)
         self.data = data
         self.setWindowTitle("Manage YOLO")
-        self.resize(760, 610)
+        self.resize(880, 610)
         layout = QVBoxLayout(self)
-        self.table = table = QTableWidget(0, 4)
-        table.setHorizontalHeaderLabels(["Enabled", "Model", "Labels", "Download"])
+        self.table = table = QTableWidget(0, 5)
+        table.setHorizontalHeaderLabels(["Enabled", "Model", "Labels", "Download", "Task"])
         table.verticalHeader().hide()
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -145,6 +147,7 @@ class ManageYolo(QDialog):
             table.setColumnWidth(column, width)
         layout.addWidget(table)
         self.checks = {}
+        self.pose_models = parent.pose_models.copy()
         self.download_icon = download_icon(table.palette().buttonText().color())
         installed = []
         for name, title in detectors(data).items():
@@ -226,11 +229,19 @@ class ManageYolo(QDialog):
         for button in self.table.findChildren(QToolButton):
             button.setEnabled(available)
 
-    def read_labels(self, name, size, count):
+    def read_labels(self, name, size, count, task):
         self.table.setSortingEnabled(False)
         row = self.checks[name].row()
         self.set_details(row, size, count)
+        self.set_task(name, task)
         self.table.setSortingEnabled(True)
+
+    def set_task(self, name, task):
+        if task == "pose":
+            self.pose_models.add(name)
+        else:
+            self.pose_models.discard(name)
+        self.table.setItem(self.checks[name].row(), 4, QTableWidgetItem(task.capitalize()))
 
     def add_model(self, name, title, enabled, size, count=None):
         row = self.table.rowCount()
@@ -242,6 +253,8 @@ class ManageYolo(QDialog):
         item = QTableWidgetItem(title)
         item.setToolTip(name)
         self.table.setItem(row, 1, item)
+        if name in BUILTINS:
+            self.set_task(name, BUILTINS[name][1])
         self.set_details(row, size, count)
         if not size:
             button = QToolButton()
@@ -305,7 +318,7 @@ class ManageYolo(QDialog):
             item.setCheckState(Qt.Checked if name in self.parent().enabled else Qt.Unchecked)
         super().reject()
 
-    def installed(self, name, size, count):
+    def installed(self, name, size, count, task):
         self.table.setSortingEnabled(False)
         if name in self.checks:
             row = self.checks[name].row()
@@ -313,5 +326,6 @@ class ManageYolo(QDialog):
             self.set_details(row, size, count)
         else:
             self.add_model(name, Path(name).stem, True, size, count)
+        self.set_task(name, task)
         self.table.setSortingEnabled(True)
         self.table.scrollToItem(self.checks[name])

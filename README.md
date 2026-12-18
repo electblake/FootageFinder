@@ -49,7 +49,7 @@ Both actions include new files in enabled source folders and reuse completed wor
 
 ## Manage YOLO models
 
-Open **Labels > Manage YOLO**, check the models you want in the dropdown, then click **Save**. Disabling every model turns off both label detection buttons. Existing labels stay in the library.
+Open **Manage YOLO** from **Labels** or **Poses**, check the models you want and click **Save**. The **Task** column identifies the model type. Detection, segmentation and classification models appear in **Labels**. Pose models appear in **Poses**. The built-in list includes YOLOv8, YOLO11 and YOLO26 models in sizes n, s, m, l and x. Weights download only when you click the download icon or first run a model.
 
 You can manage models while scanning, detecting labels or faces, or packing files. A running detection keeps its original model. Downloads continue when you close the manager. Reopen it to check progress or enable the installed model.
 
@@ -57,7 +57,19 @@ Each YOLO model remembers its included and excluded labels across scans, source 
 
 Click a download icon to install a model. Once installed, **Download** shows the ONNX file size and **Labels** shows the number of trained classes. You can also enter an Ultralytics name such as `yolo11n.pt`, paste a public Hugging Face file URL or `owner/repo/path/model.pt`, or browse for a local file.
 
-Use trusted Ultralytics checkpoints (`.pt`) or compatible 640 × 640 ONNX exports with embedded class names and raw predictions. FootageFinder uses the boxes and class scores from segmentation models and ignores the masks. It exports checkpoints to ONNX and keeps the files in its user data folder. **Cancel** discards checkbox changes and keeps downloaded or imported files.
+Use trusted Ultralytics checkpoints (`.pt`) or ONNX exports with embedded task and class names. Detection, segmentation and pose models use raw 640 × 640 predictions. FootageFinder ignores segmentation masks. It exports checkpoints to ONNX and keeps the files in its user data folder. **Cancel** discards checkbox changes and keeps downloaded or imported files.
+
+## Classify images and video frames
+
+In **Labels**, select a classification model such as **YOLO11n (ImageNet)**. Use **Label selected media** for one file or **Detect Labels** for all enabled sources. The classifier scores a center crop of each photo or sampled frame. The highest-scoring class becomes a searchable label. A video can have several labels from different frames. Classification applies to the image as a whole and does not locate individual objects.
+
+## Filter by pose
+
+In **Poses**, choose a COCO model with 17 human joints. Use **Detect poses in selected media** or **Detect Poses** for all enabled sources. Each group shows a representative skeleton and the number of matching files. Multiple people or sampled frames in the same group count once per file. One file can appear in several groups.
+
+Drag **Pose distance** left to split groups or right to merge them. The slider cuts a cached hierarchy without running detection again. FootageFinder compares the directions of 12 arm, leg and torso segments, so moving or resizing the person in the image preserves the pose. It keeps left and right distinct. A segment needs both joints at 50% confidence or higher. Poses with fewer than three usable segments remain in preview details only.
+
+Click a group to include its files or Ctrl+click to exclude them. Files can match any included group. Exclusion wins when groups overlap. Selections follow their original representative as groups merge and split. **Clear filters** removes the pose selections.
 
 ## Detect more or fewer faces
 

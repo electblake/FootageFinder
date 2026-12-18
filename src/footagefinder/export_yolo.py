@@ -13,9 +13,10 @@ if __name__ == "__main__":
     from ultralytics import YOLO, settings
 
     settings.update({"weights_dir": str(checkpoint.parent)})
-    YOLO(checkpoint).export(
+    model = YOLO(checkpoint)
+    model.export(
         format="onnx",
-        imgsz=640,
+        imgsz=224 if model.task == "classify" else 640,
         opset=17,
         simplify=False,
         device="cpu" if torch.version.cuda is None else 0,

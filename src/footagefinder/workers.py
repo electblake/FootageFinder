@@ -225,6 +225,11 @@ class Indexer(QObject):
         self.catalog.relabel(media, path, kind, model)
         self.snapshot()
 
+    @Slot(int, str, str, str)
+    def pose_selected(self, media, path, kind, model):
+        self.catalog.relabel(media, path, kind, model, poses=True)
+        self.snapshot()
+
     @Slot()
     def close(self):
         self.stop = None
@@ -243,7 +248,7 @@ class Grouper(QObject):
 
 class Worker(QObject):
     loaded = Signal(object, object, object, object, object, object, object)
-    results = Signal(object, object, object, object, object)
+    results = Signal(object, object, object, object, object, object)
     cluster = Signal(object, object)
 
     def __init__(self, distance):
@@ -330,7 +335,8 @@ class Worker(QObject):
             items = self.library.search(query)
             index = self.library.group_index
             self.results.emit(
-                stop, query, items, index, self.library.groups if index is not None else None
+                stop, query, items, index, self.library.groups if index is not None else None,
+                self.library.pose_groups,
             )
 
     @Slot()

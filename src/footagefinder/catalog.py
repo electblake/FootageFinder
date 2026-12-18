@@ -75,6 +75,9 @@ CREATE TABLE IF NOT EXISTS faces(
  seconds REAL, score REAL, box TEXT, crop BLOB, embedding BLOB);
 CREATE INDEX IF NOT EXISTS face_media ON faces(media);
 CREATE INDEX IF NOT EXISTS face_person ON faces(person);
+CREATE TABLE IF NOT EXISTS pose_frames(
+ media INTEGER REFERENCES media, model TEXT NOT NULL, seconds REAL NOT NULL, people TEXT NOT NULL,
+ PRIMARY KEY(media,model,seconds)) WITHOUT ROWID;
 """
 OBJECT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS objects(
@@ -329,9 +332,11 @@ class Catalog:
             )
 
     def analyze_frame(self, media, image, seconds, width, height):
+        scale = width / image.width, height / image.height
         if "objects" in self.processors:
-            scale = width / image.width, height / image.height
             self.detect_objects(media, seconds, np.asarray(image), self.object_model, scale)
+        if "poses" in self.processors:
+            self.detect_poses(media, seconds, np.asarray(image), self.object_model, scale)
 
     def save_faces(self, media, seconds, scale, faces):
         sx, sy = scale
@@ -369,6 +374,8 @@ class Catalog:
         image, size, vector, rgb = preview
         if "objects" in self.processors:
             self.detect_objects(media, 0, rgb, self.object_model)
+        if "poses" in self.processors:
+            self.detect_poses(media, 0, rgb, self.object_model)
         self.update_preview(media, image, size, 0, vector)
         return rgb
 
@@ -435,22 +442,24 @@ class Catalog:
             )
         return True
 
-    def relabel(self, media, path, kind, model=OBJECT_MODEL):
+    def relabel(self, media, path, kind, model=OBJECT_MODEL, poses=False):
         with self.db:
-            return self.label_missing(media, path, kind, model)
+            return self.label_missing(media, path, kind, model, poses=poses)
 
-    def label_missing(self, media, path, kind, model, stop=None, *, missing_only=False):
+    def label_missing(self, media, path, kind, model, stop=None, *, missing_only=False, poses=False):
+        detect = self.detect_poses if poses else self.detect_objects
+        runs = "pose_frames" if poses else "object_runs"
         if kind == "Image":
-            if self.labeled(media, False, model, missing_only):
+            if self.labeled(media, False, model, missing_only, poses):
                 return False
-            self.detect_objects(media, 0, np.asarray(still_image(path)), model)
+            detect(media, 0, np.asarray(still_image(path)), model)
             return True
         changed = False
         rows = self.db.execute(
-            """SELECT v.seconds,v.image,m.width,m.height FROM video_frames v
+            f"""SELECT v.seconds,v.image,m.width,m.height FROM video_frames v
             JOIN media m ON m.id=v.media WHERE v.media=?
             AND v.seconds IN (SELECT seconds FROM video_samples WHERE media=v.media)
-            AND NOT EXISTS (SELECT 1 FROM object_runs r
+            AND NOT EXISTS (SELECT 1 FROM {runs} r
               WHERE r.media=v.media AND (? OR r.model=?) AND r.seconds=v.seconds)""",
             (media, missing_only, model),
         )
@@ -458,7 +467,7 @@ class Catalog:
             if stop is not None and stop.is_set():
                 break
             with Image.open(BytesIO(blob)) as image:
-                self.detect_objects(
+                detect(
                     media,
                     seconds,
                     np.asarray(image),
@@ -468,10 +477,24 @@ class Catalog:
             changed = True
         return changed
 
+    def detect_poses(self, media, seconds, rgb, model, scale=(1, 1)):
+        people = []
+        sx, sy = scale
+        for score, (x, y, w, h), points in self.models.poses(rgb, model):
+            people.append(dict(
+                score=score, box=[x * sx, y * sy, w * sx, h * sy],
+                points=(points * [sx, sy, 1]).tolist(),
+            ))
+        self.db.execute(
+            "INSERT INTO pose_frames VALUES(?,?,?,?)", (media, model, seconds, json.dumps(people))
+        )
+
     def detect_objects(self, media, seconds, rgb, model, scale=(1, 1)):
         for label, score, box in self.models.objects(rgb, model):
-            x, y, w, h = box
-            sx, sy = scale
+            if box is not None:
+                x, y, w, h = box
+                sx, sy = scale
+                box = json.dumps([x * sx, y * sy, w * sx, h * sy])
             self.db.execute(
                 "INSERT INTO objects VALUES(?,?,?,?,?,?)",
                 (
@@ -479,7 +502,7 @@ class Catalog:
                     seconds,
                     label,
                     score,
-                    json.dumps([x * sx, y * sy, w * sx, h * sy]),
+                    box,
                     model,
                 ),
             )
@@ -565,6 +588,8 @@ class Catalog:
                 changed |= self.label_missing(
                     media, path, kind, self.object_model, stop, missing_only=self.missing_only
                 )
+            if known and "poses" in self.processors:
+                changed |= self.label_missing(media, path, kind, self.object_model, stop, poses=True)
         if "faces" in self.processors:
             for seconds, previous in self.pending_faces(media):
                 if stop.is_set():
@@ -585,17 +610,18 @@ class Catalog:
                 changed |= faces.submit(media, seconds, rgb, scale, previous)
         return changed
 
-    def labeled(self, media, video, model, missing_only):
+    def labeled(self, media, video, model, missing_only, poses=False):
+        runs = "pose_frames" if poses else "object_runs"
         if video:
             return not self.db.execute(
-                """SELECT 1 FROM video_samples v WHERE v.media=? AND NOT EXISTS
-                (SELECT 1 FROM object_runs r WHERE r.media=v.media AND (? OR r.model=?)
+                f"""SELECT 1 FROM video_samples v WHERE v.media=? AND NOT EXISTS
+                (SELECT 1 FROM {runs} r WHERE r.media=v.media AND (? OR r.model=?)
                  AND r.seconds=v.seconds)""",
                 (media, missing_only, model),
             ).fetchone()
         return (
             self.db.execute(
-                "SELECT 1 FROM object_runs WHERE media=? AND (? OR model=?) AND seconds=0",
+                f"SELECT 1 FROM {runs} WHERE media=? AND (? OR model=?) AND seconds=0",
                 (media, missing_only, model),
             ).fetchone()
             is not None
@@ -630,6 +656,9 @@ class Catalog:
             if (
                 hit
                 and ("faces" not in self.processors or not self.pending_faces(hit["media"]))
+                and ("poses" not in self.processors or self.labeled(
+                    hit["media"], path.suffix.lower() in VIDEOS, self.object_model, False, poses=True
+                ))
                 and (
                     "objects" not in self.processors
                     or self.labeled(

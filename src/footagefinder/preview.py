@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from .grid import thumbnail
+from .poses import skeleton
 from .quality import quality_label
 
 
@@ -247,6 +248,11 @@ class PreviewDetails(QDockWidget):
             cell.setData(Qt.UserRole, face["id"])
         for model in item["object_models"]:
             self.add("YOLO model", model)
+        for pose in item["poses"].values():
+            text = f"{pose['model']} ({pose['score']:.1%})"
+            if video:
+                text += f" at {pose['seconds']:.3f} s"
+            self.add(f"Pose {pose['number']}", text, skeleton(pose["points"]))
         self.add("Labels", str(len(item["detections"])))
         for label, score in sorted(
             item["detections"].items(), key=lambda pair: -pair[1]

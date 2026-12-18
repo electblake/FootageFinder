@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from scipy.spatial import cKDTree
 
 from .grid import exclusion_brush, thumbnail
+from .models import POSE_MODELS
 from .yolo import ManageYolo, detectors
 
 
@@ -394,8 +395,10 @@ class Labels(FilterPanel):
         self.manager = None
         self.processing = False
         self.packing = False
+        self.pose_models = POSE_MODELS.copy()
         self.filters = {}
         if settings is not None:
+            self.pose_models.update(settings.value("poses/customModels", [], type=list))
             settings.beginGroup("labels/filters")
             for name in settings.childGroups():
                 self.filters[name] = (
@@ -404,7 +407,7 @@ class Labels(FilterPanel):
                 )
             settings.endGroup()
         self.detector = QComboBox()
-        self.detector.setAccessibleName("YOLO detection model")
+        self.detector.setAccessibleName("YOLO label model")
         self.detector.setToolTip(
             "Used for label detection in all folders or on the selected file. New models download on first use. Labels from earlier models are kept."
         )
@@ -427,14 +430,15 @@ class Labels(FilterPanel):
 
     def set_models(self, enabled, current):
         self.enabled = enabled
+        self.label_models = [name for name in enabled if name not in self.pose_models]
         with QSignalBlocker(self.detector):
             self.detector.clear()
             for name, title in detectors(self.data).items():
-                if name in enabled:
+                if name in self.label_models:
                     self.detector.addItem(title, name)
-            if enabled:
-                self.detector.setCurrentIndex(self.detector.findData(current) if current in enabled else 0)
-        self.detector.setEnabled(bool(enabled))
+            if self.label_models:
+                self.detector.setCurrentIndex(self.detector.findData(current) if current in self.label_models else 0)
+        self.detector.setEnabled(bool(self.label_models))
         self.detector.setPlaceholderText("No models enabled")
         self.select_model()
 
@@ -459,6 +463,7 @@ class Labels(FilterPanel):
         self.manager.activateWindow()
 
     def save_manager(self):
+        self.pose_models = self.manager.pose_models.copy()
         self.set_models(self.manager.enabled_models(), self.detector.currentData())
         self.models_changed.emit()
 
@@ -489,7 +494,7 @@ class Labels(FilterPanel):
         self.update_run()
 
     def update_run(self):
-        self.run_all.setEnabled(bool(self.enabled) and not self.processing and not self.packing)
+        self.run_all.setEnabled(bool(self.label_models) and not self.processing and not self.packing)
         done = (
             self.media is not None
             and self.detector.currentData() in self.media["complete_models"]
@@ -497,7 +502,7 @@ class Labels(FilterPanel):
         self.run.setText(
             "Already labeled with this model" if done else "Label selected media"
         )
-        self.run.setEnabled(bool(self.enabled) and self.media is not None and not done and not self.packing)
+        self.run.setEnabled(bool(self.label_models) and self.media is not None and not done and not self.packing)
 
     def caption(self, key):
         count = self.index[key]["count"] if key in self.index else 0

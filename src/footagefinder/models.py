@@ -11,20 +11,26 @@ from threading import Lock
 import cv2
 import numpy as np
 import onnxruntime as ort
+from PIL import Image, ImageOps
 
 DEFAULT_FACE_CONFIDENCE = 0.55
 FACE_MODELS = Path.home() / ".insightface/models/buffalo_l"
 OBJECT_MODEL = "yolov8n-oiv7.onnx"
-DETECTORS = {
-    f"{family.lower()}{size}{suffix}.onnx": f"{family}{size} ({dataset})"
-    for family, suffix, dataset in (
-        ("YOLOv8", "-oiv7", "Open Images V7"),
-        ("YOLOv8", "", "COCO"),
-        ("YOLO11", "", "COCO"),
-        ("YOLO26", "", "COCO"),
-    )
+FAMILIES = ("YOLOv8", "YOLO11", "YOLO26")
+MODEL_SETS = (
+    (("YOLOv8",), "-oiv7", "Open Images V7", "detect"),
+    (FAMILIES, "", "COCO", "detect"),
+    (FAMILIES, "-cls", "ImageNet", "classify"),
+    (FAMILIES, "-pose", "COCO Pose", "pose"),
+)
+BUILTINS = {
+    f"{family.lower()}{size}{suffix}.onnx": (f"{family}{size} ({dataset})", task)
+    for families, suffix, dataset, task in MODEL_SETS
+    for family in families
     for size in "nsmlx"
 }
+DETECTORS = {name: title for name, (title, task) in BUILTINS.items()}
+POSE_MODELS = {name for name, (title, task) in BUILTINS.items() if task == "pose"}
 TEMPLATE = np.float32(
     [
         [38.2946, 51.6963],
@@ -133,17 +139,36 @@ class Models:
     def objects(self, rgb, model):
         if model != self.active_model:
             self.load_detector(model)
+        if self.yolo.get_modelmeta().custom_metadata_map["task"] == "classify":
+            _, _, height, width = self.yolo.get_inputs()[0].shape
+            crop = ImageOps.fit(Image.fromarray(rgb), (width, height), method=Image.Resampling.BILINEAR)
+            scores = infer(self.yolo, np.asarray(crop, dtype=np.float32) / 255)[0][0]
+            index = int(scores.argmax())
+            yield self.labels[index], float(scores[index]), None
+            return
+        for label, score, box, _ in self.detections(rgb):
+            yield label, score, box
+
+    def poses(self, rgb, model):
+        if model != self.active_model:
+            self.load_detector(model)
+        for _, score, box, (raw, scale, offset) in self.detections(rgb):
+            points = raw.reshape(17, 3).copy()
+            points[:, :2] = (points[:, :2] - offset) / scale
+            yield score, box, points
+
+    def detections(self, rgb):
         image, scale, offset = letterbox(rgb, True)
-        # Segmentation heads append mask coefficients after the class scores.
-        rows = infer(self.yolo, image / 255)[0][0, :4 + len(self.labels)].T
-        rows = rows[rows[:, 4:].max(axis=1) > 0.35]
-        labels = rows[:, 4:].argmax(axis=1).tolist()
-        scores = rows[:, 4:].max(axis=1).tolist()
+        rows = infer(self.yolo, image / 255)[0][0].T
+        end = 4 + len(self.labels)
+        rows = rows[rows[:, 4:end].max(axis=1) > 0.35]
+        labels = rows[:, 4:end].argmax(axis=1).tolist()
+        scores = rows[:, 4:end].max(axis=1).tolist()
         rows[:, :2] -= rows[:, 2:4] / 2 + offset
         boxes = (rows[:, :4] / scale).tolist()
         for j in cv2.dnn.NMSBoxesBatched(boxes, scores, labels, 0.35, 0.45):
             label = self.labels[labels[j]]
-            yield label[:1].upper() + label[1:], scores[j], boxes[j]
+            yield label[:1].upper() + label[1:], scores[j], boxes[j], (rows[j, end:], scale, offset)
 
 
 class FaceModels:

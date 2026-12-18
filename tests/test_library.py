@@ -13,7 +13,21 @@ from PIL import Image
 
 from footagefinder.catalog import DATA, Catalog, discover, features, segment_frame
 from footagefinder.models import Models, OBJECT_MODEL
-from footagefinder.search import Library, Query
+from footagefinder.search import Library, PoseTree, Query
+
+
+def standing_pose():
+    xy = [(40, 8), (38, 7), (42, 7), (36, 8), (44, 8),
+          (32, 18), (48, 18), (30, 30), (50, 30), (29, 42), (51, 42),
+          (34, 40), (46, 40), (33, 56), (47, 56), (32, 73), (48, 73)]
+    return np.array([(x, y, .95) for x, y in xy], dtype="f")
+
+
+def raised_arm():
+    pose = standing_pose()
+    pose[8, :2] = (55, 10)
+    pose[10, :2] = (55, 1)
+    return pose
 
 
 def write_clip(path):
@@ -31,11 +45,103 @@ def write_clip(path):
 
 
 class LibraryTest(unittest.TestCase):
+    def test_pose_tree_separates_posture_from_position_and_duplicates(self):
+        standing = standing_pose()
+        shifted = standing * [2, 2, 1] + [70, 14, 0]
+        similar = standing.copy()
+        similar[9, 0] -= 5
+        seated = standing.copy()
+        seated[13:, :2] = [(49, 43), (61, 43), (48, 60), (62, 60)]
+        partial = standing.copy()
+        partial[7:, 2] = 0
+        rows = [(1, standing), (1, standing), (2, shifted), (3, similar),
+                (4, raised_arm()), (5, seated), (6, partial)]
+        index = {str(i): dict(media=media, points=points, score=.9)
+                 for i, (media, points) in enumerate(rows)}
+        tree = PoseTree(index, [{"media": i} for i in range(1, 7)])
+        exact = tree.cut(0)
+        self.assertEqual(len(exact.entries), 4)
+        self.assertEqual(exact.entries[exact.by_pose["0"]]["count"], 2)
+        self.assertNotIn("6", exact.by_pose)
+        typical = tree.cut(.12)
+        self.assertEqual(len(typical.entries), 3)
+        self.assertEqual(typical.media(typical.resolve({"0"})), {1, 2, 3})
+        self.assertEqual(len(tree.cut(1).entries), 1)
+
+    def test_classification_crop_and_label(self):
+        models = Models(Path("."))
+        models.active_model = "custom.onnx"
+        models.labels = {0: "forest", 1: "lake"}
+        models.yolo = Mock()
+        models.yolo.get_modelmeta.return_value.custom_metadata_map = {"task": "classify"}
+        models.yolo.get_inputs.return_value = [Mock(shape=[1, 3, 224, 224])]
+        models.yolo.run.return_value = [np.array([[0.1, 0.9]])]
+        image = np.zeros((224, 448, 3), "uint8")
+        image[:, 112:336, 1] = 255
+        self.assertEqual(list(models.objects(image, models.active_model)), [("lake", 0.9, None)])
+        tensor, = models.yolo.run.call_args.args[1].values()
+        self.assertEqual(tensor.shape, (1, 3, 224, 224))
+        self.assertTrue((tensor[0, 1] == 1).all())
+
+    def test_pose_keypoints_and_suppression(self):
+        models = Models(Path("."))
+        models.active_model = "test-pose.onnx"
+        models.labels = {0: "person"}
+        points = [320, 320, 0.8] * 17
+        rows = np.array([[320, 320, 100, 200, confidence, *points]
+                         for confidence in (0.3, 0.9, 0.7)], "f")
+        models.yolo = Mock()
+        with patch("footagefinder.models.infer", return_value=[rows.T[None]]):
+            pose, = models.poses(np.zeros((160, 320, 3), "uint8"), models.active_model)
+        score, box, joints = pose
+        self.assertAlmostEqual(score, 0.9)
+        self.assertEqual(box, [135, 30, 50, 100])
+        self.assertEqual(joints.shape, (17, 3))
+        np.testing.assert_allclose(joints[0], [160, 80, 0.8])
+
+    def test_pose_and_classification_samples(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        write_clip(root / "clip.mp4")
+        Image.new("RGB", (96, 96), "blue").save(root / "image.png")
+        catalog = Catalog(root / "data")
+        self.addCleanup(catalog.db.close)
+        catalog.models = Mock()
+        joints = standing_pose()
+        catalog.models.poses.return_value = [(0.8, [0, 0, 80, 80], joints)]
+        catalog.models.objects.return_value = [("lake", 0.8, None)]
+        catalog.processors = {"poses"}
+        catalog.object_model = "yolo11n-pose.onnx"
+        catalog.scan([root], lambda *_: None, Event(), 3)
+        self.assertEqual(catalog.models.poses.call_count, 4)
+        self.assertEqual(catalog.scan([root], lambda *_: None, Event(), 3), 0)
+        catalog.processors = {"objects"}
+        catalog.object_model = "custom-cls.onnx"
+        catalog.missing_only = True
+        catalog.scan([root], lambda *_: None, Event(), 3)
+        self.assertEqual(catalog.models.objects.call_count, 4)
+        library = Library(catalog.db)
+        self.assertEqual(len(library.pose_index), 4)
+        library.search(Query(show_poses=True))
+        group, = library.pose_groups.entries.values()
+        self.assertEqual(group["count"], 2)
+        tree = library.pose_tree
+        library.search(Query(show_poses=True, pose_distance=.35))
+        self.assertIs(tree, library.pose_tree)
+        self.assertEqual(set(library.label_index), {"lake"})
+        self.assertEqual(library.label_index["lake"]["count"], 2)
+        video, = library.search(Query(kind="Video"))
+        self.assertEqual(len(video["poses"]), 3)
+        self.assertEqual(video["complete_poses"], {"yolo11n-pose.onnx"})
+        self.assertEqual(video["label_hits"]["lake"][0], 3)
+        catalog.scan([root], lambda *_: None, Event(), 1)
+        self.assertEqual(len(Library(catalog.db).pose_index), 2)
+
     def test_segmentation_coefficients_are_not_label_scores(self):
         models = Models(Path("."))
         models.active_model = "parse.onnx"
         models.labels = {0: "hat", 1: "shirt"}
         models.yolo = Mock()
+        models.yolo.get_modelmeta.return_value.custom_metadata_map = {"task": "segment"}
         rows = np.array([[320, 320, 40, 40, 0.1, 0.9, 4], [100, 100, 20, 20, 0.1, 0.1, 5]], "f")
         with patch("footagefinder.models.infer", return_value=[rows.T[None]]):
             results = list(models.objects(np.zeros((640, 640, 3), "uint8"), models.active_model))
