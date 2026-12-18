@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-18
+
+### Added
+
+- Added **Help → Install GPU support…** to switch from CPU to CUDA after installation. The dialog shows the same runtime choices as Windows Setup and tracks download and installation progress.
+
 ## [0.24.0] - 2026-12-18
 
 ### Added

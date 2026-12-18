@@ -47,6 +47,7 @@ from . import explorer
 from .activity import Activity, LoadRate, Trace
 from .audio_panel import Audio
 from .catalog import DATA, in_sources
+from .gpu import GpuDialog
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
 from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL, POSE_MODEL, POSE_MODELS, cuda_available
@@ -146,6 +147,7 @@ class Window(QMainWindow):
         help_menu = self.menuBar().addMenu("&Help")
         self.update_dialog = None
         help_menu.addAction("Check for updates…", self.show_updates)
+        self.gpu_action = help_menu.addAction("Install GPU support…", self.install_gpu)
         help_menu.addAction("Install in File Explorer", self.install_explorer)
         self.stop = Event()
         self.face = self.reference = None
@@ -734,6 +736,7 @@ class Window(QMainWindow):
 
     def set_processing(self, active):
         self.scanning = active
+        self.gpu_action.setEnabled(not active)
         self.sources.stop.setEnabled(active)
         self.activity.cancel.setEnabled(active)
         self.activity.cancel.setVisible(active)
@@ -1123,6 +1126,11 @@ class Window(QMainWindow):
     def update_closed(self):
         self.update_dialog = None
 
+    def install_gpu(self):
+        dialog = GpuDialog(self)
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.open()
+
     def install_explorer(self):
         title = "Install in File Explorer"
         answer = QMessageBox.question(
@@ -1474,6 +1482,10 @@ class Window(QMainWindow):
             QApplication.quit()
 
     def closeEvent(self, event):
+        gpu = self.findChild(GpuDialog)
+        if gpu is not None and gpu.busy():
+            event.ignore()
+            return
         if self.labels.manager is not None and self.labels.manager.busy():
             self.labels.manage_models()
             event.ignore()

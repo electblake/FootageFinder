@@ -69,12 +69,13 @@ def install(folder, step, title, *locks):
     return pip
 
 
-app_pip = install("venv", 1, "application dependencies", "requirements.txt")
-print("@step 3 Installing FootageFinder", flush=True)
-wheel = stage / (stage / "app-wheel.txt").read_text(encoding="utf-8")
-subprocess.run(
-    [*app_pip, "install", "--no-index", "--no-deps", "--force-reinstall", wheel], check=True
-)
+if "--model-only" not in sys.argv[3:]:
+    app_pip = install("venv", 1, "application dependencies", "requirements.txt")
+    print("@step 3 Installing FootageFinder", flush=True)
+    wheel = stage / (stage / "app-wheel.txt").read_text(encoding="utf-8")
+    subprocess.run(
+        [*app_pip, "install", "--no-index", "--no-deps", "--force-reinstall", wheel], check=True
+    )
 install(
     "model-runtime",
     4,

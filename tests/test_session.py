@@ -45,6 +45,7 @@ from test_library import raised_arm, standing_pose, write_clip
 from footagefinder import APP_ICON
 from footagefinder.activity import LoadRate
 from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview, jpeg, segment_frame
+from footagefinder.gpu import GpuDialog
 from footagefinder.grid import MediaGrid
 from footagefinder.instance import Instance
 from footagefinder.labels import Colors
@@ -268,6 +269,38 @@ class SessionTest(unittest.TestCase):
         self.assertIsNone(w.update_dialog)
         action.trigger()
         self.assertTrue(w.update_dialog.check_button.isEnabled())
+
+    def test_install_gpu_from_help(self):
+        w = Window([], no_profile=True)
+        self.addCleanup(w.close)
+        menu = next(a.menu() for a in w.menuBar().actions() if a.text() == "&Help")
+        action = next(a for a in menu.actions() if a.text() == "Install GPU support…")
+        action.trigger()
+        dialog = w.findChild(GpuDialog)
+        self.assertEqual(
+            [dialog.backend.itemData(i) for i in range(dialog.backend.count())],
+            ["cpu", "cu118", "cu126", "cu128", "cu130"],
+        )
+        self.assertEqual(dialog.backend.currentData(), "cu130")
+        dialog.backend.setCurrentIndex(2)
+        with (
+            patch("footagefinder.gpu.winreg") as registry,
+            patch("footagefinder.gpu.subprocess.Popen") as popen,
+        ):
+            registry.QueryValueEx.return_value = (r"C:\FootageFinder", 1)
+            process = popen.return_value.__enter__.return_value
+            process.stdout = ["Progress 2500000000 of 5000000000\n"]
+            process.wait.return_value = 0
+            values = QSignalSpy(dialog.progress.valueChanged)
+            dialog.install.click()
+            self.assertFalse(dialog.install.isEnabled())
+            self.wait_for(dialog.close_button.isEnabled)
+            self.assertIn([50], [values.at(i) for i in range(values.count())])
+            self.assertEqual(dialog.progress.value(), 100)
+            self.assertIn("Restart FootageFinder", dialog.status.text())
+            self.assertEqual(popen.call_args.args[0][-2:], ["cu126", "--model-only"])
+            self.assertEqual(registry.SetValueEx.call_args.args[-1], "cu126")
+        dialog.close()
 
     def test_install_explorer_from_help(self):
         w = Window([], no_profile=True)
