@@ -10,6 +10,8 @@ from sklearn.cluster import DBSCAN
 
 from .quality import QualityFilter, video_keys
 
+NO_IDENTITY = -1
+
 WEIGHTS = {
     "RGB": 2.0,
     "HSV": 1.5,
@@ -438,6 +440,9 @@ class Library(Batch):
         self.update_tags(self.items)
 
     def update_tags(self, items):
+        self.people[NO_IDENTITY] = {
+            i["media"] for i in self.by_path.values() if not i["has_faces"]
+        }
         for item in items:
             item["faces"] = self.media_faces[item["media"]]
             item["objects"] = set(item["detections"])
@@ -446,9 +451,12 @@ class Library(Batch):
             )
             item["search"] = (item["path"] + " " + item["tags"]).casefold()
 
+    def person_for(self, anchor):
+        return NO_IDENTITY if anchor == NO_IDENTITY else self.faces[anchor]["person"]
+
     def media_for_faces(self, anchors):
         media = set()
-        for person in {self.faces[face_id]["person"] for face_id in anchors}:
+        for person in {self.person_for(a) for a in anchors}:
             media.update(self.people[person])
         return media
 
@@ -473,7 +481,7 @@ class Library(Batch):
         require_included = bool(q.included_faces)
         if q.isolated:
             (anchor,) = q.included_faces
-            selected = self.faces[anchor]["person"]
+            selected = self.person_for(anchor)
             for person, media in self.people.items():
                 if person != selected:
                     excluded_media.update(media)

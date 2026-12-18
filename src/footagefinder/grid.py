@@ -12,8 +12,23 @@ from PySide6.QtCore import (
     QUrl,
     Signal,
 )
-from PySide6.QtGui import QBrush, QIcon, QPalette, QPixmap, qGray
+from PySide6.QtGui import QBrush, QIcon, QPainter, QPalette, QPen, QPixmap, qGray
 from PySide6.QtWidgets import QListView
+
+from .search import NO_IDENTITY
+
+
+@lru_cache(maxsize=1)
+def no_identity_icon():
+    image = QPixmap(92, 92)
+    image.fill(Qt.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(QPen(Qt.gray, 4))
+    painter.drawEllipse(16, 16, 60, 60)
+    painter.drawLine(25, 67, 67, 25)
+    painter.end()
+    return QIcon(image)
 
 
 @lru_cache(maxsize=384)
@@ -78,11 +93,13 @@ class Cards(QAbstractListModel):
         if not index.isValid():
             return None
         item = self.items[index.row()]
-        face = "crop" in item
+        face = "person" in item
         excluded = face and item["person"] in self.excluded
         if role == Qt.UserRole:
             return item
         if role == Qt.DecorationRole:
+            if face and item["person"] == NO_IDENTITY:
+                return no_identity_icon()
             return thumbnail(item["crop" if face else "thumb"])
         if excluded and role in (Qt.BackgroundRole, Qt.ForegroundRole):
             return exclusion_brush(role)
@@ -102,6 +119,8 @@ class Cards(QAbstractListModel):
         if role == Qt.ToolTipRole:
             if not face:
                 return item["path"] + "\n" + item["tags"]
+            if item["person"] == NO_IDENTITY:
+                return None
             return f"ID {item['person']} / Face {item['id']} at {item['seconds']:.1f}s"
 
 

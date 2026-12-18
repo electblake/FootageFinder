@@ -13,7 +13,7 @@ from send2trash import send2trash
 from .catalog import Catalog, FaceQueue, in_sources
 from .pack import pack_files
 from .scan_process import ScanManager
-from .search import Batch, Library, face_tree
+from .search import NO_IDENTITY, Batch, Library, face_tree
 
 
 class Indexer(QObject):
@@ -316,7 +316,7 @@ class Grouper(QObject):
 
 
 class Worker(QObject):
-    loaded = Signal(object, object, object, object, object, object, object, object)
+    loaded = Signal(object, object, object, object, object, object, object, object, int)
     results = Signal(object, object, object, object, object, object)
     cluster = Signal(object, object)
 
@@ -397,6 +397,7 @@ class Worker(QObject):
             self.library.quality_counts.copy(),
             set(self.library.features),
             [(i["media"], i["audio"]) for i in self.library.items if i["audio"]],
+            len(self.library.people[NO_IDENTITY]),
         )
 
     @Slot(object, object)

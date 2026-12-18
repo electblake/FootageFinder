@@ -2137,6 +2137,54 @@ os._exit(9)
         self.assertEqual(w.groups.model.keys, ["ungrouped"])
         self.assertEqual(w.color_filters.model.keys, ["#FF0000", "#0000FF"])
 
+    def test_casting_without_any_faces(self):
+        w = self.open_window([str(self.sample_library())])
+        self.addCleanup(w.close)
+        index = w.cast.cards.index(0)
+        self.assertEqual(index.data(), "No Identity\n3")
+        w.toggle_exclusion(index.data(Qt.UserRole))
+        self.wait_for(lambda: not w.grid.cards.items)
+        w.invert_cast.click()
+        self.wait_for(lambda: len(w.grid.cards.items) == 3)
+
+    def test_no_identity_casting(self):
+        source = self.sample_library()
+        db = Catalog(self.config).db
+        db.execute(
+            """INSERT INTO faces(media,score,seconds,crop,embedding)
+            SELECT id,1,0,thumb,? FROM media WHERE id=1""",
+            (np.ones(2, dtype="f").tobytes(),),
+        )
+        db.commit()
+        db.close()
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        index = w.cast.cards.index(1)
+        self.assertEqual(index.data(), "No Identity\n2")
+        self.assertFalse(index.data(Qt.DecorationRole).isNull())
+        item = index.data(Qt.UserRole)
+        w.isolate_identity(item["id"])
+        self.wait_for(lambda: {i["media"] for i in w.grid.cards.items} == {2, 3})
+        self.assertFalse(w.rename.isEnabled())
+        self.assertFalse(w.near_face.isEnabled())
+        w.close()
+        w = self.open_window([])
+        self.addCleanup(w.close)
+        self.assertEqual({i["media"] for i in w.grid.cards.items}, {2, 3})
+        w.invert_cast.click()
+        self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == [1])
+        w.clear_cast.click()
+        self.wait_for(lambda: len(w.grid.cards.items) == 3)
+        w.toggle_exclusion(item)
+        self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == [1])
+        w.select_person(w.cast.cards.index(1))
+        self.wait_for(lambda: len(w.grid.cards.items) == 2)
+        w.select_person(w.cast.cards.index(0))
+        self.wait_for(lambda: len(w.grid.cards.items) == 3)
+        w.include_all.click()
+        self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == [1])
+        self.assertEqual(w.cast.selectedIndexes(), [w.cast.cards.index(0)])
+
     def test_preview_isolate_identity(self):
         source = self.sample_library()
         db = Catalog(self.config).db

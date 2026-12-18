@@ -54,7 +54,7 @@ from .poses import Poses
 from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog
 from .preview import PreviewDetails
 from .quality_panel import Quality
-from .search import DEFAULT_DISTANCE, SORTS, WEIGHTS, Query
+from .search import DEFAULT_DISTANCE, NO_IDENTITY, SORTS, WEIGHTS, Query
 from .sources import SourceFolders
 from .subdirs import Subdirs
 from .themes import ThemeDialog
@@ -839,7 +839,10 @@ class Window(QMainWindow):
             f"{state} ({updated} updated, {done - updated} reused)"
         )
 
-    def loaded(self, stop, identities, faces, objects, colors, quality_counts, media_ids, audio_scores):
+    def loaded(
+        self, stop, identities, faces, objects, colors, quality_counts, media_ids,
+        audio_scores, no_identity_count,
+    ):
         if stop is not self.stop:
             return
         self.active = stop
@@ -850,6 +853,9 @@ class Window(QMainWindow):
         self.quality.populate()
         self.identities, self.faces = identities, faces
         self.face_by_id = {f["id"]: f for f in faces}
+        self.face_by_id[NO_IDENTITY] = dict(
+            id=NO_IDENTITY, person=NO_IDENTITY, title="No Identity", count=no_identity_count,
+        )
         if self.restoring:
             self.restore_anchors(media_ids)
         self.included_faces.intersection_update(self.face_by_id)
@@ -1006,8 +1012,13 @@ class Window(QMainWindow):
             self.details.clear()
 
     def show_cast(self):
-        if self.cast.cards.items != self.identities:
-            self.cast.cards.replace(self.identities)
+        cards = self.identities
+        if NO_IDENTITY in self.face_by_id:
+            empty = self.face_by_id[NO_IDENTITY]
+            if empty["count"] or NO_IDENTITY in self.included_faces | self.excluded_faces:
+                cards = [*cards, empty]
+        if self.cast.cards.items != cards:
+            self.cast.cards.replace(cards)
         count = len(self.identities)
         self.casting.setText("1 identity" if count == 1 else f"{count} identities")
         self.sync_cast()
@@ -1023,8 +1034,8 @@ class Window(QMainWindow):
             cards.excluded = set()
             self.match.show()
             if self.all_identities:
-                if cards.items:
-                    selection.select(cards.index(0), cards.index(len(cards.items) - 1))
+                if self.identities:
+                    selection.select(cards.index(0), cards.index(len(self.identities) - 1))
                 self.match.setText("With faces")
             else:
                 cards.excluded = {i["person"] for i in self.identities}
@@ -1043,7 +1054,7 @@ class Window(QMainWindow):
             self.isolated = False
         excluded = self.people_for(self.excluded_faces)
         if self.isolated:
-            excluded = {i["person"] for i in self.identities} - self.people_for(
+            excluded = {i["person"] for i in self.cast.cards.items} - self.people_for(
                 self.included_faces
             )
         # When the distance slider joins opposite filters, exclusion wins.
@@ -1080,7 +1091,7 @@ class Window(QMainWindow):
         )
         self.invert_cast.setEnabled(bool(total))
         self.clear_cast.setEnabled(bool(total))
-        single = len(included) == 1 and not self.reverse_match
+        single = len(included) == 1 and NO_IDENTITY not in included and not self.reverse_match
         self.near_face.setEnabled(single)
         self.rename.setEnabled(single)
         if single:
@@ -1278,7 +1289,7 @@ class Window(QMainWindow):
         if self.isolated:
             selected = self.people_for(self.included_faces)
             self.excluded_faces = {
-                i["id"] for i in self.identities if i["person"] not in selected
+                i["id"] for i in self.cast.cards.items if i["person"] not in selected
             }
             self.isolated = False
         if self.reverse_match:
