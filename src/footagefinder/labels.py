@@ -399,7 +399,7 @@ class Labels(FilterPanel):
         self.manage.clicked.connect(self.manage_models)
         self.layout().insertWidget(1, self.manage)
         self.run_all = QPushButton("Detect Labels")
-        self.run_all.setToolTip("Detect labels in all source folders using the selected model.")
+        self.run_all.setToolTip("Detect labels in enabled source folders using the selected model.")
         self.run = QPushButton("Label selected media")
         self.run.setToolTip(
             "Run YOLO on the selected image or all sampled video frames"

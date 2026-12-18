@@ -26,7 +26,15 @@ Select **Install in File Explorer** during Windows setup or choose **Help → In
 
 Open **View > Source folders** to show the dock. Drag one or more folders from File Explorer or another app onto the list. Right-click a folder to reveal it in File Explorer or copy its full path. Select one or more folders and choose **Remove** to take them out of the source list.
 
-**File > Add folder** scans only files directly in the folder. Check **Recursive** to include all its subfolders. To include just a few subfolders, leave the parent unchecked and add those subfolders as separate rows. Changes refresh the grid immediately, and each setting is saved with your sources.
+New folders start enabled. Uncheck **Enabled** to hide a source from the grid and skip it during scans. Check it again to bring it back. Right-click anywhere in the list and choose **Enable All** or **Disable All** to change every source at once. FootageFinder remembers your choices between sessions.
+
+**File > Add folder** scans only files directly in the folder. Check **Recursive** to include all its subfolders. To include just a few subfolders, leave **Recursive** unchecked on the parent and add those subfolders as separate rows. A disabled subfolder still appears if an enabled parent includes it recursively.
+
+Click a column heading to sort, drag its edge to resize it, or drag the heading to move the column. FootageFinder saves the layout.
+
+Check **Subdirs** on an enabled source to show its immediate subfolder names below the search box. Matching names across participating sources share one filter. Hover over a name to see its paths. **Subdirs** leaves scanning unchanged, so check **Recursive** to load media inside those folders.
+
+The **Subdirs** grid wraps to three rows, then scrolls vertically. Click a name to include it (+) or Ctrl+click to exclude it (−). Repeat the same action to turn it off, or use **Clear** to reset the grid. Files can match any included folder or its descendants. Exclusions take priority. **Invert filters** swaps included and excluded folders along with the other filters.
 
 When you open FootageFinder or add a folder, the grid shows cached media from the current sources while discovery runs. Once discovery finishes, the grid drops missing files and adds new media as it is processed. Use **Stop** in **Source folders** or **Activity** to stop a scan or detection run. Use **Refresh Media** to check the folders again.
 
@@ -37,7 +45,7 @@ Opening folders or clicking **Refresh Media** loads photos, video samples, previ
 - **Detect Faces** uses the confidence set in **Casting**.
 - **Detect Labels** uses the model selected in **Labels**.
 
-Both actions include new files in all source folders and reuse completed work. **Label selected media** in Labels processes only the current file.
+Both actions include new files in enabled source folders and reuse completed work. **Label selected media** in Labels processes only the current file.
 
 ## Manage YOLO models
 
@@ -46,16 +54,6 @@ Open **Labels > Manage YOLO**, check the models you want in the dropdown, then c
 Click a download icon to install a model. Once installed, **Download** shows the ONNX file size and **Labels** shows the number of trained classes. You can also enter an Ultralytics name such as `yolo11n.pt`, paste a public Hugging Face file URL or `owner/repo/path/model.pt`, or browse for a local file.
 
 Use trusted Ultralytics detection checkpoints (`.pt`) or compatible 640 × 640 ONNX detection exports with embedded class names and raw predictions. FootageFinder exports checkpoints to ONNX and keeps the files in its user data folder. **Cancel** discards checkbox changes and keeps downloaded or imported files.
-
-## Filter by folder
-
-Open **View > Path filters** below **Source folders**. Folder names start checked. Uncheck a name to hide files directly inside every matching folder. Enable **Recursive** on that row to hide files in its subfolders too. Check the name again to remove that exclusion. Files outside the excluded paths stay visible.
-
-**Pack to Folder** adds destinations to history when files are moved or copied. **Include source folders** adds the source roots to the list. **Include subfolder dirs** adds their immediate children. Folders named `B-Roll` share one row across all three lists. Hover over the name to see the full paths.
-
-Right-click a single path to reveal it in File Explorer or copy its full path. For grouped names or multiple selected rows, only **Remove** is available. Removing filters clears their exclusions and removes the paths from destination history. It leaves files and sources intact. Automatically listed folders return when you turn their inclusion option off and back on or restart the app.
-
-Path filters apply to loaded media. To load files below a source root, enable **Recursive** in **Source folders** or add the subfolder as a source.
 
 ## Detect more or fewer faces
 

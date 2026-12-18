@@ -47,16 +47,16 @@ class Query:
     excluded_groups: frozenset[str] = frozenset()
     group_names: tuple = ()
     quality: QualityFilter = field(default_factory=QualityFilter)
-    excluded_folders: frozenset[Path] = frozenset()
-    excluded_trees: frozenset[Path] = frozenset()
+    included_subdirs: frozenset[Path] = frozenset()
+    excluded_subdirs: frozenset[Path] = frozenset()
 
-    def matches_path(self, path):
-        if not self.excluded_folders and not self.excluded_trees:
+    def matches_subdirs(self, path):
+        if not self.included_subdirs and not self.excluded_subdirs:
             return True
-        file = Path(path)
-        return file.parent not in self.excluded_folders and (
-            not self.excluded_trees or self.excluded_trees.isdisjoint(file.parents)
-        )
+        parents = Path(path).parents
+        return (
+            not self.included_subdirs or not self.included_subdirs.isdisjoint(parents)
+        ) and self.excluded_subdirs.isdisjoint(parents)
 
 
 def walk(matrix):
@@ -371,7 +371,7 @@ class Library(Batch):
             dict(i, caption="")
             for i in self.items
             if (q.kind == "All media" or q.kind == i["kind"])
-            and q.matches_path(i["path"])
+            and q.matches_subdirs(i["path"])
             and q.quality.matches(i)
             and (not grouped or self.groups.by_media[str(i["media"])] in allowed)
             and (

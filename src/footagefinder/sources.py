@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from PySide6.QtCore import QItemSelectionModel, Qt, QUrl, Signal
+from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -36,6 +36,16 @@ class FolderList(QTreeWidget):
     def __init__(self):
         super().__init__()
         self.setDragDropMode(QTreeWidget.DropOnly)
+        self.fit_columns = True
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.fit_columns:
+            header = self.header()
+            folder = SourceFolders.FOLDER
+            space = self.viewport().width() - header.length() + header.sectionSize(folder)
+            header.resizeSection(folder, max(header.sectionSizeHint(folder), space))
+            self.fit_columns = False
 
     def dragEnterEvent(self, event):
         if event.possibleActions() & Qt.CopyAction and any(
@@ -60,10 +70,20 @@ class FolderList(QTreeWidget):
             self.foldersDropped.emit(folders)
 
 
-class SourceFolders(QDockWidget):
-    changed = Signal()
+class FolderItem(QTreeWidgetItem):
+    def __lt__(self, other):
+        column = self.treeWidget().sortColumn()
+        if column == SourceFolders.FOLDER:
+            return self.text(column).casefold() < other.text(column).casefold()
+        return self.checkState(column).value < other.checkState(column).value
 
-    def __init__(self, parent, folders, direct_only, frames, scan_threads):
+
+class SourceFolders(QDockWidget):
+    ENABLED, FOLDER, RECURSIVE, SUBDIRS = range(4)
+    changed = Signal()
+    subdirs_changed = Signal()
+
+    def __init__(self, parent, folders, direct_only, disabled, frames, scan_threads):
         super().__init__("Source folders", parent)
         self.setObjectName("SourceFolders")
         body = QWidget()
@@ -73,19 +93,29 @@ class SourceFolders(QDockWidget):
         self.roots.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.roots.foldersDropped.connect(self.add_folders)
         self.roots.setRootIsDecorated(False)
-        self.roots.setHeaderLabels(["Folder", "Recursive"])
+        self.roots.setHeaderLabels(["Enabled", "Folder", "Recursive", "Subdirs"])
         header = self.roots.header()
         header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(QHeaderView.Interactive)
+        header.setSectionsMovable(True)
+        header.setFirstSectionMovable(True)
+        header.setSortIndicator(-1, Qt.AscendingOrder)
+        self.roots.setSortingEnabled(True)
+        for column in (self.ENABLED, self.RECURSIVE, self.SUBDIRS):
+            header.resizeSection(column, header.sectionSizeHint(column))
+        if parent.settings is not None and parent.settings.contains("sources/header"):
+            header.restoreState(parent.settings.value("sources/header"))
+            self.roots.fit_columns = False
         self.roots.setMinimumHeight(110)
         self.roots.setTextElideMode(Qt.ElideLeft)
         self.roots.setContextMenuPolicy(Qt.CustomContextMenu)
         self.roots.customContextMenuRequested.connect(self.folder_menu)
+        subdirs = set(map(Path, parent.preference("sources/subdirs", [])))
         for folder in folders:
-            self.insert_folder(folder, Path(folder) not in direct_only)
-        self.roots.itemChanged.connect(lambda: self.changed.emit())
-        self.roots.itemDoubleClicked.connect(lambda item: open_folder(Path(item.text(0))))
+            path = Path(folder)
+            self.insert_folder(folder, path not in direct_only, path not in disabled, path in subdirs)
+        self.roots.itemChanged.connect(self.source_changed)
+        self.roots.itemDoubleClicked.connect(self.open_source)
         layout.addWidget(self.roots, 1)
         self.frame_count = QSpinBox()
         self.frame_count.setRange(1, 2_147_483_647)
@@ -114,11 +144,25 @@ class SourceFolders(QDockWidget):
         self.stop.setEnabled(False)
         layout.addWidget(self.stop)
 
-    def insert_folder(self, path, recursive):
-        item = QTreeWidgetItem([path, ""])
-        item.setToolTip(0, path)
-        item.setToolTip(1, "Include media in all subfolders")
-        item.setCheckState(1, Qt.Checked if recursive else Qt.Unchecked)
+    def open_source(self, item, column):
+        if column == self.FOLDER:
+            open_folder(Path(item.text(self.FOLDER)))
+
+    def source_changed(self, item, column):
+        if column == self.SUBDIRS:
+            self.subdirs_changed.emit()
+        else:
+            self.changed.emit()
+
+    def insert_folder(self, path, recursive, enabled=True, subdirs=False):
+        item = FolderItem(["", path, "", ""])
+        item.setToolTip(self.ENABLED, "Include this source in the grid and scans")
+        item.setCheckState(self.ENABLED, Qt.Checked if enabled else Qt.Unchecked)
+        item.setToolTip(self.FOLDER, path)
+        item.setToolTip(self.RECURSIVE, "Include media in all subfolders")
+        item.setCheckState(self.RECURSIVE, Qt.Checked if recursive else Qt.Unchecked)
+        item.setToolTip(self.SUBDIRS, "Show immediate subfolders as filters below search")
+        item.setCheckState(self.SUBDIRS, Qt.Checked if subdirs else Qt.Unchecked)
         self.roots.addTopLevelItem(item)
 
     def source_items(self):
@@ -126,7 +170,25 @@ class SourceFolders(QDockWidget):
             yield self.roots.topLevelItem(i)
 
     def folders(self):
-        return [item.text(0) for item in self.source_items()]
+        return [item.text(self.FOLDER) for item in self.source_items()]
+
+    def folders_with_state(self, column, state):
+        return [
+            item.text(self.FOLDER) for item in self.source_items()
+            if item.checkState(column) == state
+        ]
+
+    def enabled_roots(self):
+        return {
+            Path(item.text(self.FOLDER)).resolve(): item.checkState(self.RECURSIVE) == Qt.Checked
+            for item in self.source_items() if item.checkState(self.ENABLED) == Qt.Checked
+        }
+
+    def subdir_roots(self):
+        return [
+            Path(item.text(self.FOLDER)).resolve() for item in self.source_items()
+            if item.checkState(self.ENABLED) == Qt.Checked and item.checkState(self.SUBDIRS) == Qt.Checked
+        ]
 
     def add_folder(self):
         path = QFileDialog.getExistingDirectory(self, "Add folder")
@@ -148,14 +210,25 @@ class SourceFolders(QDockWidget):
         if selected:
             self.changed.emit()
 
+    def set_all_sources(self, state):
+        with QSignalBlocker(self.roots):
+            for item in list(self.source_items()):
+                item.setCheckState(self.ENABLED, state)
+        self.changed.emit()
+
     def folder_menu(self, position):
         item = self.roots.itemAt(position)
         menu = QMenu(self.roots)
         menu.addAction("Add folder...", self.add_folder)
+        states = {row.checkState(self.ENABLED) for row in self.source_items()}
+        enable = menu.addAction("Enable All", lambda: self.set_all_sources(Qt.Checked))
+        disable = menu.addAction("Disable All", lambda: self.set_all_sources(Qt.Unchecked))
+        enable.setEnabled(Qt.Unchecked in states)
+        disable.setEnabled(Qt.Checked in states)
         if item is not None:
             if not item.isSelected():
-                self.roots.setCurrentItem(item, 0, QItemSelectionModel.ClearAndSelect)
-            add_folder_actions(menu, [Path(row.text(0)) for row in self.roots.selectedItems()])
+                self.roots.setCurrentItem(item, self.FOLDER, QItemSelectionModel.ClearAndSelect)
+            add_folder_actions(menu, [Path(row.text(self.FOLDER)) for row in self.roots.selectedItems()])
             menu.addAction("Remove", self.remove_folder)
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.roots.viewport().mapToGlobal(position))

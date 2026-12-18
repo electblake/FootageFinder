@@ -47,11 +47,11 @@ from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
 from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL
 from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog
-from .path_filters import PathFilters
 from .preview import PreviewDetails
 from .quality_panel import Quality
 from .search import DEFAULT_DISTANCE, SORTS, WEIGHTS, Query
 from .sources import SourceFolders
+from .subdirs import Subdirs
 from .themes import ThemeDialog
 from .updates import UpdateDialog
 from .workers import Grouper, Indexer, Worker
@@ -171,16 +171,14 @@ class Window(QMainWindow):
         self.setCentralWidget(self.split)
         saved_folders = self.preference("folders", [])
         direct_only = {Path(p) for p in self.preference("nonRecursiveFolders", [])}
+        disabled = {Path(p) for p in self.preference("disabledFolders", [])}
         self.sources = SourceFolders(
-            self, roots or saved_folders, direct_only, self.preference("framesPerVideo", 1),
+            self, roots or saved_folders, direct_only, disabled, self.preference("framesPerVideo", 1),
             self.preference("scanThreads", 1),
         )
         self.addDockWidget(Qt.LeftDockWidgetArea, self.sources)
-        self.resizeDocks([self.sources], [252], Qt.Horizontal)
+        self.resizeDocks([self.sources], [380], Qt.Horizontal)
         view.addAction(self.sources.toggleViewAction())
-        self.path_filters = PathFilters(self)
-        self.splitDockWidget(self.sources, self.path_filters, Qt.Vertical)
-        view.addAction(self.path_filters.toggleViewAction())
         self.add_source = file_menu.addAction("Add folder...", self.sources.add_folder)
         self.sources.changed.connect(self.sources_changed)
         self.sources.auto_faces.setChecked(self.preference("autoDetectFaces", False))
@@ -206,7 +204,7 @@ class Window(QMainWindow):
         self.sort.setCurrentText(self.preference("sort", "Name"))
         self.invert_all = QCheckBox("Invert filters")
         self.invert_all.setToolTip(
-            "Swap included and excluded identities, labels, colors, groups and quality filters"
+            "Swap included and excluded subdirs, identities, labels, colors, groups and quality filters"
         )
         self.grid = MediaGrid(184, 180)
         self.select_mode = QCheckBox("Select")
@@ -241,6 +239,10 @@ class Window(QMainWindow):
             button("Invert selection", self.grid.invert_selection),
             pack_button,
         ).setStretch(0, 1)
+        self.subdirs = Subdirs()
+        middle.addWidget(self.subdirs)
+        self.sources.subdirs_changed.connect(self.update_subdirs)
+        self.subdirs.changed.connect(self.refresh)
         self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self.media_menu)
         middle.addWidget(self.grid, 1)
@@ -367,7 +369,7 @@ class Window(QMainWindow):
         )
         row(cast, QLabel("Face detection threads"), self.face_threads)
         self.run_casting = button("Detect Faces", self.run_faces)
-        self.run_casting.setToolTip("Find faces in all source folders using the chosen confidence.")
+        self.run_casting.setToolTip("Find faces in enabled source folders using the chosen confidence.")
         cast.addWidget(self.run_casting)
         self.split.setSizes([780, 368])
         self.split.setStretchFactor(0, 1)
@@ -383,7 +385,6 @@ class Window(QMainWindow):
         self.groups.mode.setCurrentIndex(self.preference("groups/mode", 0))
         if same_session:
             self.restore_filters()
-        self.path_filters.changed.connect(self.refresh)
         self.timer = QTimer(self, interval=200, singleShot=True)
         self.timer.timeout.connect(self.refresh)
         self.tabs.currentChanged.connect(self.tab_changed)
@@ -409,8 +410,6 @@ class Window(QMainWindow):
         self.show_cast()
         if self.sources.roots.topLevelItemCount():
             self.load_media()
-        else:
-            self.path_filters.populate()
 
     def setup_group_controls(self):
         layout = self.groups.layout()
@@ -494,7 +493,8 @@ class Window(QMainWindow):
             self.sources.roots.topLevelItem(s.value("session/folderRow", type=int))
         )
         self.search.setText(s.value("session/search", type=str))
-        self.path_filters.excluded = set(self.preference("session/excludedFolders", []))
+        self.subdirs.included = set(self.preference("session/includedSubdirs", []))
+        self.subdirs.excluded = set(self.preference("session/excludedSubdirs", []))
         self.kind.setCurrentText(s.value("session/kind", type=str))
         self.orientation.setCurrentText(s.value("session/orientation", "All", type=str))
         self.invert_all.setChecked(s.value("session/invertFilters", False, type=bool))
@@ -552,7 +552,8 @@ class Window(QMainWindow):
             s.setValue("session/allIdentities", self.all_identities)
         s.setValue("session/folderRow", self.sources.roots.indexOfTopLevelItem(self.sources.roots.currentItem()))
         s.setValue("session/search", self.search.text())
-        s.setValue("session/excludedFolders", sorted(self.path_filters.excluded))
+        s.setValue("session/includedSubdirs", sorted(self.subdirs.included))
+        s.setValue("session/excludedSubdirs", sorted(self.subdirs.excluded))
         s.setValue("session/kind", self.kind.currentText())
         s.setValue("session/orientation", self.orientation.currentText())
         s.setValue("session/invertFilters", self.invert_all.isChecked())
@@ -611,6 +612,9 @@ class Window(QMainWindow):
         self.distance_value.setText(f"{value / 100:.2f}")
         self.group_timer.start()
 
+    def update_subdirs(self):
+        self.subdirs.scan(self.sources.subdir_roots())
+
     def sources_changed(self):
         self.load_media()
         # Hide removed paths immediately, while discovery runs in the indexer.
@@ -660,11 +664,8 @@ class Window(QMainWindow):
         self.activity.bar.setRange(0, 0)
         self.scan_counts = None
         self.pack_action.setEnabled(False)
-        self.scan_roots = {
-            Path(item.text(0)).resolve(): item.checkState(1) == Qt.Checked
-            for item in self.sources.source_items()
-        }
-        self.path_filters.set_roots(self.scan_roots)
+        self.scan_roots = self.sources.enabled_roots()
+        self.update_subdirs()
         self.scan_trace(
             f"start sources={len(self.scan_roots)} frames={self.sources.frame_count.value()} "
             f"scan_threads={self.sources.scan_threads.value()} "
@@ -774,9 +775,8 @@ class Window(QMainWindow):
             )
 
     def refresh(self):
-        if self.ready and not (self.restoring and self.path_filters.pending_exclusions()):
+        if self.ready and not (self.restoring and self.subdirs.poll.isActive()):
             self.update_filter_tabs()
-            folders, recursive_folders = self.path_filters.filters()
             query = Query(
                 self.search.text(),
                 self.kind.currentText(),
@@ -797,13 +797,13 @@ class Window(QMainWindow):
                 excluded_groups=frozenset(self.groups.excluded),
                 group_names=tuple(self.groups.names.items()),
                 quality=self.quality.query(),
+                included_subdirs=self.subdirs.paths(self.subdirs.included),
+                excluded_subdirs=self.subdirs.paths(self.subdirs.excluded),
                 excluded_faces=tuple(self.excluded_faces),
                 has_faces=self.all_identities,
                 isolated=self.isolated,
                 reverse_match=self.reverse_match,
                 orientation=self.orientation.currentText(),
-                excluded_folders=folders,
-                excluded_trees=recursive_folders,
             )
             self.queryRequested.emit(self.active, query)
             return query
@@ -820,7 +820,6 @@ class Window(QMainWindow):
             self.packing = False
             self.split.setEnabled(True)
             self.sources.setEnabled(True)
-            self.path_filters.setEnabled(True)
             self.add_source.setEnabled(True)
             self.menuBar().setEnabled(True)
         if group_index is not None:
@@ -1028,7 +1027,6 @@ class Window(QMainWindow):
             self.moved = None
             self.split.setEnabled(False)
             self.sources.setEnabled(False)
-            self.path_filters.setEnabled(False)
             self.add_source.setEnabled(False)
             self.menuBar().setEnabled(False)
             self.pack_total = len(paths)
@@ -1063,9 +1061,9 @@ class Window(QMainWindow):
         self.activity.status.setText(f"Packing {self.pack_done} / {self.pack_total} files")
         self.pack_trace(f"file={self.pack_done}/{self.pack_total} {message}")
 
-    def pack_finished(self, moved, complete, destinations):
+    def pack_finished(self, moved, complete):
         self.moved = moved
-        self.path_filters.record(destinations, self.settings)
+        self.update_subdirs()
         state = "" if complete else "Cancelled. "
         self.pack_trace(
             f"result={'complete' if complete else 'cancelled'} action={self.pack_verb} "
@@ -1203,11 +1201,13 @@ class Window(QMainWindow):
     def invert_filters(self):
         # Only publish the combined query.
         with (
+            QSignalBlocker(self.subdirs),
             QSignalBlocker(self.labels),
             QSignalBlocker(self.color_filters),
             QSignalBlocker(self.groups),
             QSignalBlocker(self.quality),
         ):
+            self.subdirs.swap()
             self.labels.swap()
             self.color_filters.swap()
             self.groups.swap()
@@ -1305,10 +1305,16 @@ class Window(QMainWindow):
         self.settings.setValue("preview/split", self.preview.split.saveState())
         self.settings.setValue("media/split", self.split.saveState())
         self.settings.setValue("folders", self.sources.folders())
-        self.path_filters.save(self.settings)
+        self.settings.setValue("sources/header", self.sources.roots.header().saveState())
+        self.settings.setValue(
+            "sources/subdirs", self.sources.folders_with_state(SourceFolders.SUBDIRS, Qt.Checked),
+        )
         self.settings.setValue(
             "nonRecursiveFolders",
-            [item.text(0) for item in self.sources.source_items() if item.checkState(1) == Qt.Unchecked],
+            self.sources.folders_with_state(SourceFolders.RECURSIVE, Qt.Unchecked),
+        )
+        self.settings.setValue(
+            "disabledFolders", self.sources.folders_with_state(SourceFolders.ENABLED, Qt.Unchecked),
         )
         self.settings.setValue("sort", self.sort.currentText())
         self.settings.setValue("interaction/select_mode", self.select_mode.isChecked())

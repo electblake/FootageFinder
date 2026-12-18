@@ -21,7 +21,7 @@ class Indexer(QObject):
     scan_detail = Signal(object, str)
     deleted = Signal(object, int, int)
     pack_progress = Signal(bool, str)
-    packed = Signal(object, bool, object)
+    packed = Signal(object, bool)
 
     def __init__(self, data, *, in_memory=False):
         super().__init__()
@@ -166,7 +166,6 @@ class Indexer(QObject):
         preview_pool.waitForDone()
         paths = {p: p for p in self.paths}
         moved = {}
-        destinations = set()
         db = self.catalog.db
 
         def record(source, target):
@@ -183,7 +182,6 @@ class Indexer(QObject):
                     del paths[source]
                     moved[str(source)] = str(target)
             paths[target] = target
-            destinations.add(target.parent)
             if source in self.updated:
                 self.updated.add(target)
             if not copy_mode:
@@ -194,7 +192,7 @@ class Indexer(QObject):
         )
         self.paths = [path for path in paths.values() if in_sources(path, self.roots)]
         self.total = len(self.paths)
-        self.packed.emit(moved, complete, destinations)
+        self.packed.emit(moved, complete)
         self.snapshot()
 
     @Slot(object, object, object)

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added **Enabled** checkboxes and **Enable All** and **Disable All** actions to **Source folders**. Disabled folders stay in the list and are skipped during scans.
+- Added **Subdirs** to each source. Matching subfolder names share a filter below search. Click to include or Ctrl+click to exclude. The grid wraps to three rows before scrolling.
+
+### Changed
+
+- Made **Source folders** columns sortable, resizable and draggable. Saved the column layout, source choices and subfolder filters between sessions.
+
+### Removed
+
+- Removed the **Path filters** dock and its history of **Pack to Folder** destinations.
+
 ## [0.13.0] - 2026-12-17
 
 ### Added

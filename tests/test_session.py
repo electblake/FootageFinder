@@ -43,6 +43,7 @@ from footagefinder.labels import Colors
 from footagefinder.models import DETECTORS, OBJECT_MODEL
 from footagefinder.pack import PACK_MERGE, PackToFolderDialog, pack_files, pack_groups
 from footagefinder.preview import PreviewDetails
+from footagefinder.subdirs import Subdirs
 from footagefinder.themes import ThemeDialog
 from footagefinder.window import Window
 from footagefinder.yolo import ManageYolo, hugging_face_url
@@ -178,108 +179,161 @@ class SessionTest(unittest.TestCase):
         add(source)
         self.wait_for(lambda: not w.scanning and titles() == {"red.png"})
         item = w.sources.roots.topLevelItem(0)
-        self.assertEqual(item.checkState(1), Qt.Unchecked)
-        item.setCheckState(1, Qt.Checked)
+        self.assertEqual(item.checkState(0), Qt.Checked)
+        self.assertEqual(item.checkState(2), Qt.Unchecked)
+        item.setCheckState(2, Qt.Checked)
         self.wait_for(lambda: not w.scanning and titles() == {"red.png", "blue.png"})
         self.assertIn("2 reused", w.activity.status.text())
-        item.setCheckState(1, Qt.Unchecked)
+        item.setCheckState(2, Qt.Unchecked)
         self.assertEqual(titles(), {"red.png"})
         self.wait_for(lambda: not w.scanning and w.active is w.stop)
         w.close()
 
         reopened = self.open_window([])
         self.addCleanup(reopened.close)
-        self.assertEqual(reopened.sources.roots.topLevelItem(0).checkState(1), Qt.Unchecked)
+        self.assertEqual(reopened.sources.roots.topLevelItem(0).checkState(2), Qt.Unchecked)
         self.assertEqual([i["title"] for i in reopened.grid.cards.items], ["red.png"])
 
-    def test_path_filters(self):
+    def test_enabled_sources(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
-        roots = [self.config / name for name in ("First", "Second", "Third")]
-        for root in roots:
-            nested = root / "B-Roll" / "Extras"
-            nested.mkdir(parents=True)
-            for directory in (root, nested.parent, nested):
-                Image.new("RGB", (96, 96), "red").save(directory / f"{root.name}.png")
-        (roots[0] / "B-Roll-old").mkdir()
-        w = self.open_window(list(map(str, roots)))
+        folders = [self.config / name for name in ("First", "Second")]
+        for folder in folders:
+            folder.mkdir()
+            Image.new("RGB", (96, 96), "blue").save(folder / f"{folder.name}.png")
+
+        paths = list(map(str, folders))
+        w = self.open_window(paths)
         self.addCleanup(w.close)
-        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 9)
-        dock = w.path_filters
-        self.assertEqual(w.dockWidgetArea(dock), Qt.LeftDockWidgetArea)
-        self.assertGreater(dock.y(), w.sources.y())
-        self.assertEqual(dock.tree.topLevelItemCount(), 0)
-        dock.sources.click()
-        self.assertEqual(set(dock.groups), {"first", "second", "third"})
-        dock.subfolders.click()
-        self.wait_for(lambda: not dock.poll.isActive())
-        self.assertEqual(set(dock.groups), {"first", "second", "third", "b-roll", "b-roll-old"})
-        item = dock.tree.topLevelItem(0)
-        self.assertEqual(item.text(0), "B-Roll")
-        for row in range(dock.tree.topLevelItemCount()):
-            self.assertEqual(dock.tree.topLevelItem(row).checkState(0), Qt.Checked)
-        item.setCheckState(0, Qt.Unchecked)
-        self.wait_for(lambda: w.grid.cards.rowCount() == 6)
-        self.assertEqual(
-            {Path(i["path"]).parent for i in w.grid.cards.items},
-            set(roots) | {root / "B-Roll" / "Extras" for root in roots},
-        )
-        item.setCheckState(1, Qt.Checked)
-        self.wait_for(lambda: w.grid.cards.rowCount() == 3)
-        item.setCheckState(0, Qt.Checked)
-        self.wait_for(lambda: w.grid.cards.rowCount() == 9)
-        item.setCheckState(0, Qt.Unchecked)
-        self.wait_for(lambda: w.grid.cards.rowCount() == 3)
-        dock.tree.setCurrentItem(item, 1)
-        w.sources.refresh_media.click()
-        self.wait_for(lambda: not w.scanning and not dock.poll.isActive())
-        self.assertIs(dock.tree.currentItem(), item)
-        self.assertEqual(dock.tree.currentColumn(), 1)
-        dock.tree.topLevelItem(2).setCheckState(0, Qt.Unchecked)
-        self.wait_for(lambda: w.grid.cards.rowCount() == 2)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
+        first = w.sources.roots.topLevelItem(0)
+        first.setCheckState(0, Qt.Unchecked)
+        self.assertEqual([i["title"] for i in w.grid.cards.items], ["Second.png"])
+        self.wait_for(lambda: not w.scanning and w.active is w.stop)
+        self.assertEqual(w.scan_roots, {folders[1]: True})
         w.close()
 
         reopened = self.open_window([])
         self.addCleanup(reopened.close)
-        self.wait_for(lambda: reopened.grid.cards.rowCount() == 2)
-        reopened.path_filters.subfolders.click()
-        self.wait_for(lambda: reopened.grid.cards.rowCount() == 8)
-        reopened.path_filters.sources.click()
-        self.wait_for(lambda: reopened.grid.cards.rowCount() == 9)
+        self.assertEqual(reopened.sources.folders(), paths)
+        first, second = reopened.sources.source_items()
+        self.assertEqual(first.checkState(0), Qt.Unchecked)
+        self.assertEqual(first.checkState(2), Qt.Checked)
+        second.setCheckState(0, Qt.Unchecked)
+        self.assertEqual(reopened.grid.cards.rowCount(), 0)
+        first.setCheckState(0, Qt.Checked)
+        self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 1)
+        self.assertEqual(reopened.grid.cards.items[0]["title"], "First.png")
 
-    def test_removing_source_prunes_only_its_path_filters(self):
+        roots = reopened.sources.roots
+        changes = QSignalSpy(reopened.sources.changed)
+        for name, count in (("Enable All", 2), ("Disable All", 0), ("Enable All", 2)):
+            roots.customContextMenuRequested.emit(roots.visualItemRect(first).center())
+            menu = self.app.activePopupWidget()
+            next(action for action in menu.actions() if action.text() == name).trigger()
+            menu.close()
+            self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == count)
+        self.assertEqual(changes.count(), 3)
+        self.assertEqual(reopened.sources.folders(), paths)
+
+    def test_subdir_grid_wraps_and_scrolls(self):
+        panel = Subdirs()
+        self.addCleanup(panel.close)
+        panel.setAttribute(Qt.WA_DontShowOnScreen)
+        panel.set_groups({str(i): [Path(f"Folder {i:02}")] for i in range(12)})
+        view = panel.list
+        for columns, rows, scrolls in ((12, 1, False), (6, 2, False), (4, 3, False),
+                                       (3, 3, True), (4, 3, False)):
+            panel.resize(columns * panel.cell_width + 2 * view.frameWidth() + 1, panel.height())
+            self.app.processEvents()
+            view.doItemsLayout()
+            self.app.processEvents()
+            self.assertEqual(view.viewport().height(), rows * view.gridSize().height())
+            self.assertEqual(view.verticalScrollBar().isVisible(), scrolls)
+            self.assertEqual(view.horizontalScrollBar().maximum(), 0)
+            last = panel.model.index(11)
+            view.scrollTo(last)
+            self.assertTrue(view.viewport().rect().contains(view.visualRect(last)))
+
+    def test_subdir_filters(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
-        first, second = self.config / "First", self.config / "Second"
-        for root in (first, second):
-            (root / "Shared").mkdir(parents=True)
-            Image.new("RGB", (96, 96), "red").save(root / "photo.png")
-        (first / "Unique").mkdir()
-        packed = first / "Packed"
-        packed.mkdir()
-        w = self.open_window([str(first), str(second)])
+        a, b = self.config / "First", self.config / "Second"
+        for folder, name in ((a / "Rushes", "one"), (b / "rushes" / "Day", "two"),
+                             (b / "Other", "three"), (a, "root")):
+            folder.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (96, 96), "blue").save(folder / f"{name}.png")
+        w = self.open_window([str(a), str(b)])
         self.addCleanup(w.close)
-        dock = w.path_filters
-        dock.record({packed}, w.settings)
-        dock.sources.click()
-        dock.subfolders.click()
-        self.wait_for(lambda: not dock.poll.isActive() and not w.scanning)
-        for name in ("First", "Unique", "Shared"):
-            item, = dock.tree.findItems(name, Qt.MatchExactly)
-            item.setCheckState(0, Qt.Unchecked)
-            item.setCheckState(1, Qt.Checked)
-        w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
-        w.sources.remove_folder()
-        self.assertEqual(dock.groups, {
-            "packed": [packed], "second": [second], "shared": [second / "Shared"],
-        })
-        self.assertEqual(dock.excluded, {"shared"})
-        self.assertEqual(dock.recursive, {"shared"})
-        self.wait_for(lambda: not dock.poll.isActive() and not w.scanning)
-        self.assertEqual(dock.filters(), (set(), {second / "Shared"}))
-        w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
-        w.sources.remove_folder()
-        self.assertEqual(dock.groups, {"packed": [packed]})
-        self.assertFalse(dock.excluded)
-        self.assertFalse(dock.recursive)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
+        first, second = w.sources.source_items()
+        panel = w.subdirs
+        self.assertTrue(panel.isHidden())
+        scan = w.stop
+        first.setCheckState(3, Qt.Checked)
+        self.wait_for(lambda: panel.model.keys == ["rushes"])
+        self.assertIs(w.stop, scan)
+
+        def click(key, modifier=Qt.NoModifier):
+            index = panel.model.index(panel.model.keys.index(key))
+            point = panel.list.visualRect(index).center()
+            QTest.mouseClick(panel.list.viewport(), Qt.LeftButton, modifier, point)
+
+        def expect(*names):
+            self.wait_for(lambda: {Path(i["path"]).stem for i in w.grid.cards.items} == set(names))
+
+        click("rushes")
+        expect("one")
+        second.setCheckState(3, Qt.Checked)
+        expect("one", "two")
+        self.assertEqual(panel.model.keys, ["other", "rushes"])
+        click("other")
+        expect("one", "two", "three")
+        click("rushes", Qt.ControlModifier)
+        expect("three")
+        click("other")
+        expect("root", "three")
+        w.invert_all.click()
+        expect("one", "two")
+        w.close()
+        w = self.open_window([])
+        self.addCleanup(w.close)
+        panel = w.subdirs
+        self.assertEqual(panel.included, {"rushes"})
+        expect("one", "two")
+        panel.clear.click()
+        expect("one", "two", "three", "root")
+        first, second = w.sources.source_items()
+        second.setCheckState(0, Qt.Unchecked)
+        self.wait_for(lambda: panel.model.keys == ["rushes"])
+        first.setCheckState(3, Qt.Unchecked)
+        self.assertTrue(panel.isHidden())
+
+    def test_source_columns(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        folders = [self.config / name for name in ("Zulu", "Alpha")]
+        for folder in folders:
+            folder.mkdir()
+        w = self.open_window(list(map(str, folders)))
+        self.addCleanup(w.close)
+        tree = w.sources.roots
+        header = tree.header()
+        self.assertTrue(header.sectionsMovable())
+        self.assertTrue(header.isFirstSectionMovable())
+        first = tree.topLevelItem(0)
+        first.setCheckState(3, Qt.Checked)
+        tree.sortItems(1, Qt.AscendingOrder)
+        self.assertIs(tree.topLevelItem(1), first)
+        tree.sortItems(3, Qt.DescendingOrder)
+        self.assertIs(tree.topLevelItem(0), first)
+        header.moveSection(0, 2)
+        header.resizeSection(1, 218)
+        w.close()
+        reopened = self.open_window([])
+        self.addCleanup(reopened.close)
+        header = reopened.sources.roots.header()
+        self.assertEqual(header.visualIndex(0), 2)
+        self.assertEqual(header.sectionSize(1), 218)
+        self.assertEqual(header.sortIndicatorSection(), 3)
+        self.assertEqual(header.sortIndicatorOrder(), Qt.DescendingOrder)
 
     def test_drop_source_folders(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
@@ -321,12 +375,14 @@ class SessionTest(unittest.TestCase):
         w.sources.insert_folder(str(root / "other folder"), recursive=False)
         w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
         with patch("footagefinder.window.QDesktopServices.openUrl") as open_url:
-            w.sources.roots.itemDoubleClicked.emit(w.sources.roots.currentItem(), 0)
+            w.sources.roots.itemDoubleClicked.emit(w.sources.roots.currentItem(), 1)
             self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), root)
             point = w.sources.roots.visualItemRect(w.sources.roots.topLevelItem(1)).center()
             w.sources.roots.customContextMenuRequested.emit(point)
             menu = self.app.activePopupWidget()
-            add, action, copy, remove = menu.actions()
+            add, enable, disable, action, copy, remove = menu.actions()
+            self.assertFalse(enable.isEnabled())
+            self.assertTrue(disable.isEnabled())
             self.assertEqual(copy.text(), "Copy path")
             with patch("footagefinder.sources.QApplication") as app:
                 copy.trigger()
@@ -342,58 +398,12 @@ class SessionTest(unittest.TestCase):
         w.sources.roots.topLevelItem(0).setSelected(True)
         w.sources.roots.customContextMenuRequested.emit(point)
         menu = self.app.activePopupWidget()
-        self.assertEqual([a.text() for a in menu.actions()], ["Add folder...", "Remove"])
+        self.assertEqual(
+            [a.text() for a in menu.actions()], ["Add folder...", "Enable All", "Disable All", "Remove"]
+        )
         menu.actions()[-1].trigger()
         menu.close()
         self.assertEqual(w.sources.folders(), [])
-
-    def test_path_filter_menu(self):
-        root = Path(self.enterContext(TemporaryDirectory()))
-        w = Window([], data=root, config=root)
-        self.addCleanup(w.close)
-        w.setAttribute(Qt.WA_DontShowOnScreen)
-        w.show()
-        dock = w.path_filters
-        dock.set_roots([root / "First"])
-        dock.sources.click()
-        packed = root / "Packed"
-        dock.record({packed, root / "Shared", root / "other" / "Shared"}, w.settings)
-
-        def show_menu(row):
-            point = dock.tree.visualItemRect(dock.tree.topLevelItem(row)).center()
-            dock.tree.customContextMenuRequested.emit(point)
-            return self.app.activePopupWidget()
-
-        menu = show_menu(1)
-        reveal, copy, _ = menu.actions()
-        with patch("footagefinder.sources.QDesktopServices.openUrl") as open_url:
-            reveal.trigger()
-            self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), packed)
-        with patch("footagefinder.sources.QApplication") as app:
-            copy.trigger()
-            app.clipboard().setText.assert_called_once_with(str(packed))
-        menu.close()
-        menu = show_menu(2)
-        self.assertEqual([a.text() for a in menu.actions()], ["Remove"])
-        menu.actions()[0].trigger()
-        menu.close()
-        self.assertEqual(dock.history, {packed})
-        first = dock.tree.topLevelItem(0)
-        first.setCheckState(0, Qt.Unchecked)
-        first.setCheckState(1, Qt.Checked)
-        dock.tree.selectAll()
-        menu = show_menu(0)
-        self.assertEqual([a.text() for a in menu.actions()], ["Remove"])
-        menu.actions()[0].trigger()
-        menu.close()
-        dock.populate()
-        self.assertFalse(dock.groups)
-        self.assertFalse(dock.excluded)
-        self.assertFalse(dock.recursive)
-        self.assertEqual(w.preference("paths/history", []), [])
-        dock.sources.click()
-        dock.sources.click()
-        self.assertEqual(dock.groups, {"first": [root / "First"]})
 
     def test_light_icon(self):
         original = Path(__file__).resolve().parents[1] / "assets" / APP_ICON.name
@@ -549,7 +559,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual((root / "Packed" / "clip.mp4").read_text(), "c")
         self.assertEqual([p.exists() for p in paths], [False, True, False, True, True])
 
-    def test_partial_pack_history(self):
+    def test_partial_pack(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         roots = [self.config / name for name in ("A", "B", "C")]
         for root in roots:
@@ -570,19 +580,17 @@ class SessionTest(unittest.TestCase):
         with patch.object(w.folder_merge, "ask_pack", side_effect=["merge", "skip", "cancel"]):
             dialog.accept()
             self.wait_for(lambda: not w.packing)
-        self.assertEqual(w.path_filters.history, {first / "Picks"})
-        picks = w.path_filters.tree.topLevelItem(0)
-        self.assertEqual(picks.checkState(0), Qt.Checked)
-        picks.setCheckState(0, Qt.Unchecked)
-        self.wait_for(lambda: w.grid.cards.rowCount() == 2)
+        self.assertEqual(
+            {Path(i["path"]).parent for i in w.grid.cards.items},
+            {first / "Picks", skipped, cancelled},
+        )
         w.close()
         reopened = self.open_window([])
         self.addCleanup(reopened.close)
-        self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 4)
-        self.assertEqual(reopened.path_filters.tree.topLevelItem(0).checkState(0), Qt.Unchecked)
+        self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 5)
         self.assertEqual(
             {Path(i["path"]).parent for i in reopened.grid.cards.items},
-            {skipped, cancelled, skipped / "Picks", cancelled / "Picks"},
+            {first / "Picks", skipped, cancelled, skipped / "Picks", cancelled / "Picks"},
         )
 
     def test_pack_media(self):
@@ -679,22 +687,14 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(w.activity.bar.value(), 3)
         self.wait_for(lambda: not w.preview.image.source.isNull())
         self.assertTrue(all(Path(i["path"]).is_file() for i in w.grid.cards.items))
-        self.assertEqual(w.path_filters.tree.topLevelItemCount(), 2)
         w.close()
         reopened = self.open_window([])
         self.addCleanup(reopened.close)
+        self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 6)
         self.assertEqual(
-            reopened.path_filters.history,
+            {Path(i["path"]).parent for i in reopened.grid.cards.items},
             {base / name for base in (root, interviews) for name in ("B-Roll", "Copies")},
         )
-        reopened.path_filters.tree.topLevelItem(0).setCheckState(0, Qt.Unchecked)
-        self.wait_for(lambda: reopened.grid.cards.rowCount() == 3)
-        self.assertEqual({Path(i["path"]).parent.name for i in reopened.grid.cards.items}, {"Copies"})
-        reopened.path_filters.tree.topLevelItem(1).setCheckState(0, Qt.Unchecked)
-        self.wait_for(lambda: reopened.grid.cards.rowCount() == 0)
-        reopened.path_filters.tree.topLevelItem(0).setCheckState(0, Qt.Checked)
-        self.wait_for(lambda: reopened.grid.cards.rowCount() == 3)
-        self.assertEqual({Path(i["path"]).parent.name for i in reopened.grid.cards.items}, {"B-Roll"})
 
     def test_original_preview_video_and_grid_actions(self):
         folder = self.enterContext(TemporaryDirectory())

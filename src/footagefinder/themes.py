@@ -2,6 +2,22 @@ import qt_themes
 from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFormLayout
 
 
+COMPACT_STYLE = """
+.compact {
+    font-size: 8pt;
+}
+QPushButton[class~="compact"] {
+    padding: 1px 6px;
+}
+"""
+
+
+def compact(widget):
+    widget.setProperty("class", "compact")
+    widget.setStyleSheet(COMPACT_STYLE)
+    return widget
+
+
 class ThemeDialog(QDialog):
     def __init__(self, themes, settings, parent=None):
         super().__init__(parent)
