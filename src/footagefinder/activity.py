@@ -1,7 +1,9 @@
 """Dockable operation status and session log."""
 
-from datetime import datetime
+from collections import deque
+from datetime import datetime, timedelta
 from itertools import count
+from math import ceil
 from time import monotonic
 
 from PySide6.QtCore import Qt
@@ -16,6 +18,22 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+
+class LoadRate:
+    def __init__(self):
+        # Seven counts span the last six progress intervals.
+        self.samples = deque(maxlen=7)
+
+    def status(self, done, total):
+        now = monotonic()
+        self.samples.append((now, done))
+        start, initial = self.samples[0]
+        if done == initial or now == start:
+            return "0 it/s · ETA —"
+        rate = (done - initial) / (now - start)
+        eta = timedelta(seconds=ceil((total - done) / rate))
+        return f"{rate:.3g} it/s · ETA {eta}"
 
 
 class Trace:

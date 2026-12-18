@@ -1,0 +1,4 @@
+interface:
+  display_name: "Release This"
+  short_description: "Version, build and publish FootageFinder on GitHub"
+  default_prompt: "Use $release-this to bump the version, build and publish the next FootageFinder release on GitHub."

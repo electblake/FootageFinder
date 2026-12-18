@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import explorer
-from .activity import Activity, Trace
+from .activity import Activity, LoadRate, Trace
 from .catalog import DATA, in_sources
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
@@ -265,6 +265,7 @@ class Window(QMainWindow):
             data,
             self.preference("labels/enabled", list(DETECTORS)),
             self.preference("labels/detector", OBJECT_MODEL),
+            self.settings,
         )
         if self.settings is not None:
             self.labels.models_changed.connect(self.save_models)
@@ -503,8 +504,6 @@ class Window(QMainWindow):
         self.orientation.setCurrentText(s.value("session/orientation", "All", type=str))
         self.invert_all.setChecked(s.value("session/invertFilters", False, type=bool))
         self.labels.search.setText(s.value("session/labelSearch", type=str))
-        self.labels.included = set(s.value("session/includedLabels", type=list))
-        self.labels.excluded = set(s.value("session/excludedLabels", type=list))
         self.color_filters.search.setText(s.value("session/colorSearch", type=str))
         self.color_filters.included = set(s.value("session/includedColors", type=list))
         self.color_filters.excluded = set(s.value("session/excludedColors", type=list))
@@ -564,8 +563,6 @@ class Window(QMainWindow):
         s.setValue("session/isolated", self.isolated)
         s.setValue("session/reverseMatch", self.reverse_match)
         s.setValue("session/labelSearch", self.labels.search.text())
-        s.setValue("session/includedLabels", sorted(self.labels.included))
-        s.setValue("session/excludedLabels", sorted(self.labels.excluded))
         s.setValue("session/colorSearch", self.color_filters.search.text())
         s.setValue("session/includedColors", sorted(self.color_filters.included))
         s.setValue("session/excludedColors", sorted(self.color_filters.excluded))
@@ -669,6 +666,7 @@ class Window(QMainWindow):
         self.activity.status.setText(f"{task} (discovering files)")
         self.activity.bar.setRange(0, 0)
         self.scan_counts = None
+        self.load_rate = LoadRate() if action == "Loading media" else None
         self.pack_action.setEnabled(False)
         self.scan_roots = self.sources.enabled_roots()
         self.update_subdirs()
@@ -715,9 +713,10 @@ class Window(QMainWindow):
         self.scan_counts = i, total, new
         self.activity.progress(i, total)
         if not stop.is_set():
-            self.activity.status.setText(
-                f"{self.action} {i}/{total}"
-            )
+            status = f"{self.action} {i}/{total}"
+            if self.load_rate is not None:
+                status += f" · {self.load_rate.status(i, total)}"
+            self.activity.status.setText(status)
 
     def finished(self, stop):
         if stop is not self.stop:
@@ -1333,6 +1332,11 @@ class Window(QMainWindow):
     def save_models(self):
         self.settings.setValue("labels/enabled", self.labels.enabled)
         self.settings.setValue("labels/detector", self.labels.detector.currentData())
+        for name, (included, excluded) in self.labels.filters.items():
+            if name is not None:
+                prefix = f"labels/filters/{name}"
+                self.settings.setValue(f"{prefix}/included", sorted(included))
+                self.settings.setValue(f"{prefix}/excluded", sorted(excluded))
 
     def save_profile(self):
         self.settings.setValue("geometry", self.saveGeometry())

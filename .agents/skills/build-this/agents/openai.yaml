@@ -1,0 +1,4 @@
+interface:
+  display_name: "Build This"
+  short_description: "Build the FootageFinder Windows installer"
+  default_prompt: "Use $build-this to build and verify the FootageFinder Windows installer."

@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 from test_library import write_clip
 
 from footagefinder import APP_ICON
+from footagefinder.activity import LoadRate
 from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview, jpeg
 from footagefinder.grid import MediaGrid
 from footagefinder.labels import Colors
@@ -965,6 +966,7 @@ class SessionTest(unittest.TestCase):
                 self.assertTrue(w.scanning)
                 self.assertEqual(w.activity.bar.maximum(), 4)
                 self.assertEqual(w.activity.bar.value(), 2)
+                self.assertEqual(w.activity.status.text(), "Loading media 2/4 · 0 it/s · ETA —")
                 for control in (
                     w.grid,
                     w.search,
@@ -1007,6 +1009,15 @@ class SessionTest(unittest.TestCase):
             self.assertIn("0 updated", w.activity.status.text())
             self.assertIn("4 reused", w.activity.status.text())
             w.close()
+
+    def test_recent_media_load_rate(self):
+        rate = LoadRate()
+        with patch("footagefinder.activity.monotonic", side_effect=[0, *range(10, 17)]):
+            self.assertEqual(rate.status(100, 240), "0 it/s · ETA —")
+            self.assertEqual(rate.status(102, 240), "0.2 it/s · ETA 0:11:30")
+            for done in range(104, 114, 2):
+                rate.status(done, 240)
+            self.assertEqual(rate.status(114, 240), "2 it/s · ETA 0:01:03")
 
     def test_sort_activity_tracks_latest_request(self):
         w = self.open_window([str(self.sample_library())])
@@ -1335,6 +1346,48 @@ class SessionTest(unittest.TestCase):
         expected = "https://huggingface.co/org/repo/resolve/main/files/best.pt"
         self.assertEqual(hugging_face_url("org/repo/files/best.pt"), expected)
         self.assertEqual(hugging_face_url(expected.replace("/resolve/", "/blob/")), expected)
+
+    def test_label_filters_follow_detector_across_sources(self):
+        source = self.sample_library()
+        catalog = Catalog(self.config)
+        catalog.db.execute(
+            "INSERT INTO objects VALUES(1,0,'Person',0.9,'[]',?)", (OBJECT_MODEL,)
+        )
+        catalog.db.commit()
+        catalog.db.close()
+        w = self.open_window([str(source)])
+        panel = w.labels
+        panel.toggle("Person", False)
+        panel.toggle("Dog", True)
+        self.wait_for(lambda: len(w.grid.cards.items) == 1)
+        second = "yolo11n.onnx"
+        panel.detector.setCurrentIndex(panel.detector.findData(second))
+        self.assertFalse(panel.included or panel.excluded)
+        panel.toggle("Person", False)
+        panel.swap()
+        self.wait_for(lambda: len(w.grid.cards.items) == 2)
+        w.close()
+
+        other = self.config / "other"
+        other.mkdir()
+        w = self.open_window([str(other)])
+        panel = w.labels
+        self.assertEqual(panel.excluded, {"Person"})
+        panel.detector.setCurrentIndex(panel.detector.findData(OBJECT_MODEL))
+        w.sources.refresh_media.click()
+        self.wait_for(lambda: not w.scanning)
+        self.assertEqual(panel.included, {"Person"})
+        self.assertEqual(panel.excluded, {"Dog"})
+        self.assertEqual(panel.model.keys, ["Dog", "Person"])
+        self.assertEqual(panel.caption("Person"), "Person (0)")
+        w.close()
+
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        self.assertEqual([item["media"] for item in w.grid.cards.items], [1])
+        w.labels.clear_filters()
+        self.assertEqual(w.labels.model.keys, ["Person"])
+        self.wait_for(lambda: len(w.grid.cards.items) == 3)
 
     def test_detector_selection(self):
         source = self.sample_library()

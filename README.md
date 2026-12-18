@@ -51,6 +51,8 @@ Both actions include new files in enabled source folders and reuse completed wor
 
 Open **Labels > Manage YOLO**, check the models you want in the dropdown, then click **Save**. Disabling every model turns off both label detection buttons. Existing labels stay in the library.
 
+Each YOLO model remembers its included and excluded labels across scans, source changes and restarts. Switching models applies that model’s filters to all saved detections. Selected labels with no matches stay visible with a count of zero. **Clear filters** clears the current model’s choices.
+
 Click a download icon to install a model. Once installed, **Download** shows the ONNX file size and **Labels** shows the number of trained classes. You can also enter an Ultralytics name such as `yolo11n.pt`, paste a public Hugging Face file URL or `owner/repo/path/model.pt`, or browse for a local file.
 
 Use trusted Ultralytics detection checkpoints (`.pt`) or compatible 640 × 640 ONNX detection exports with embedded class names and raw predictions. FootageFinder exports checkpoints to ONNX and keeps the files in its user data folder. **Cancel** discards checkbox changes and keeps downloaded or imported files.

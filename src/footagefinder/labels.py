@@ -4,7 +4,7 @@ from collections import Counter
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QAbstractListModel, QSize, Qt, Signal
+from PySide6.QtCore import QAbstractListModel, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QComboBox,
@@ -182,21 +182,23 @@ class FilterPanel(FilterControls):
     def search_text(self, key):
         return key
 
-    def populate(self):
-        scroll = self.list.verticalScrollBar()
-        offset = scroll.value()
+    def visible_keys(self):
         mode = self.mode.currentData() if self.mode is not None else "all"
-        keys = self.index.keys()
         if mode == "selected":
             keys = self.selected_keys() if self.media else ()
         elif mode == "active":
             keys = self.active_keys()
+        else:
+            return self.index.keys()
+        return (key for key in keys if key in self.index)
+
+    def populate(self):
+        scroll = self.list.verticalScrollBar()
+        offset = scroll.value()
         term = self.search.text().casefold()
         self.model.beginResetModel()
         self.model.keys = [
-            key
-            for key in keys
-            if key in self.index and term in self.search_text(key).casefold()
+            key for key in self.visible_keys() if term in self.search_text(key).casefold()
         ]
         self.model.endResetModel()
         scroll.setValue(offset)
@@ -386,9 +388,18 @@ class Labels(FilterPanel):
     requested = Signal(int, str, str, str)
     models_changed = Signal()
 
-    def __init__(self, data, enabled, current):
+    def __init__(self, data, enabled, current, settings):
         super().__init__("label", show_mode=False)
         self.data = data
+        self.filters = {}
+        if settings is not None:
+            settings.beginGroup("labels/filters")
+            for name in settings.childGroups():
+                self.filters[name] = (
+                    set(settings.value(f"{name}/included", type=list)),
+                    set(settings.value(f"{name}/excluded", type=list)),
+                )
+            settings.endGroup()
         self.detector = QComboBox()
         self.detector.setAccessibleName("YOLO detection model")
         self.detector.setToolTip(
@@ -408,21 +419,32 @@ class Labels(FilterPanel):
         self.layout().addWidget(self.run)
         self.layout().addWidget(self.run_all)
         self.run.clicked.connect(self.label_selected)
-        self.detector.currentIndexChanged.connect(self.update_run)
+        self.detector.currentIndexChanged.connect(self.select_model)
         self.set_models(enabled, current)
 
     def set_models(self, enabled, current):
         self.enabled = enabled
-        self.detector.clear()
-        for name, title in detectors(self.data).items():
-            if name in enabled:
-                self.detector.addItem(title, name)
-        if enabled:
-            self.detector.setCurrentIndex(self.detector.findData(current) if current in enabled else 0)
+        with QSignalBlocker(self.detector):
+            self.detector.clear()
+            for name, title in detectors(self.data).items():
+                if name in enabled:
+                    self.detector.addItem(title, name)
+            if enabled:
+                self.detector.setCurrentIndex(self.detector.findData(current) if current in enabled else 0)
         self.detector.setEnabled(bool(enabled))
         self.detector.setPlaceholderText("No models enabled")
         self.run_all.setEnabled(bool(enabled))
+        self.select_model()
+
+    def select_model(self):
+        name = self.detector.currentData()
+        self.included, self.excluded = self.filters.get(name, (set(), set()))
         self.update_run()
+        self.apply_filters()
+
+    def apply_filters(self):
+        self.filters[self.detector.currentData()] = self.included, self.excluded
+        super().apply_filters()
 
     def manage_models(self):
         dialog = ManageYolo(self.data, self.enabled, self)
@@ -441,9 +463,12 @@ class Labels(FilterPanel):
         )
 
     def set_index(self, index):
-        super().set_index(
-            dict(sorted(index.items(), key=lambda pair: (-pair[1]["count"], pair[0])))
-        )
+        self.index = dict(sorted(index.items(), key=lambda pair: (-pair[1]["count"], pair[0])))
+        self.populate()
+
+    def visible_keys(self):
+        yield from self.index
+        yield from sorted((self.included | self.excluded) - self.index.keys())
 
     def selected(self, item):
         super().selected(item)
@@ -460,7 +485,9 @@ class Labels(FilterPanel):
         self.run.setEnabled(bool(self.enabled) and self.media is not None and not done)
 
     def caption(self, key):
-        return f"{key} ({self.index[key]['count']})"
+        count = self.index[key]["count"] if key in self.index else 0
+        return f"{key} ({count})"
 
     def decoration(self, key):
-        return thumbnail(self.index[key]["thumb"])
+        if key in self.index:
+            return thumbnail(self.index[key]["thumb"])
