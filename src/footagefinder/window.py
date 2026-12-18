@@ -45,7 +45,7 @@ from .activity import Activity, LoadRate, Trace
 from .catalog import DATA, in_sources
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
-from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL, POSE_MODELS, cuda_available
+from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL, POSE_MODEL, POSE_MODELS, cuda_available
 from .poses import Poses
 from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog
 from .preview import PreviewDetails
@@ -187,6 +187,7 @@ class Window(QMainWindow):
         self.sources.changed.connect(self.sources_changed)
         self.sources.auto_faces.setChecked(self.preference("autoDetectFaces", False))
         self.sources.auto_labels.setChecked(self.preference("autoDetectLabels", False))
+        self.sources.auto_poses.setChecked(self.preference("autoDetectPoses", False))
         self.sources.refresh_media.clicked.connect(self.load_media)
         self.activity.cancel.clicked.connect(self.stop_scan)
         self.sources.stop.clicked.connect(self.stop_scan)
@@ -283,8 +284,12 @@ class Window(QMainWindow):
         self.groups.changed.connect(self.refresh)
         self.quality = Quality()
         self.poses = Poses(
-            self.labels, self.preference("poses/model", "yolo11n-pose.onnx"),
+            self.labels, self.preference("poses/model", POSE_MODEL),
             self.preference("poses/distance", 12),
+        )
+        self.sources.auto_poses.setEnabled(bool(self.poses.detector.count()))
+        self.labels.models_changed.connect(
+            lambda: self.sources.auto_poses.setEnabled(bool(self.poses.detector.count()))
         )
         cuda = cuda_available(data)
         for panel in (self.labels, self.poses):
@@ -659,6 +664,8 @@ class Window(QMainWindow):
             processors.add("faces")
         if self.labels.label_models and self.sources.auto_labels.isChecked():
             processors.add("objects")
+        if self.poses.detector.count() and self.sources.auto_poses.isChecked():
+            processors.add("poses")
         self.scan("Media refresh", "Loading media", processors, missing_only=True)
 
     def run_faces(self):
@@ -701,13 +708,14 @@ class Window(QMainWindow):
         self.load_rate = LoadRate() if action == "Loading media" else None
         self.pack_action.setEnabled(False)
         self.scan_roots = self.sources.enabled_roots()
-        model = self.poses.detector.currentData() if "poses" in processors else self.labels.detector.currentData()
-        yolo = self.labels.yolo.run(model)
+        model = self.labels.detector.currentData() if "objects" in processors else None
+        pose_model = self.poses.detector.currentData() if "poses" in processors else None
+        yolo = self.labels.yolo.run(model, pose_model)
         self.update_subdirs()
         self.scan_trace(
             f"start sources={len(self.scan_roots)} frames={self.sources.frame_count.value()} "
             f"scan_threads={self.sources.scan_threads.value()} "
-            f"processors={sorted(processors)} model={model!r} "
+            f"processors={sorted(processors)} model={model!r} pose_model={pose_model!r} "
             f"face_confidence={self.applied_confidence} face_threads={self.face_threads.value()} "
             f"distance={self.distance.value()} in_memory={self.indexer.in_memory}"
         )
@@ -1426,6 +1434,7 @@ class Window(QMainWindow):
         self.settings.setValue("scanThreads", self.sources.scan_threads.value())
         self.settings.setValue("autoDetectFaces", self.sources.auto_faces.isChecked())
         self.settings.setValue("autoDetectLabels", self.sources.auto_labels.isChecked())
+        self.settings.setValue("autoDetectPoses", self.sources.auto_poses.isChecked())
         self.settings.setValue("panel", self.tabs.currentIndex())
         self.settings.setValue(
             "panelOrder",

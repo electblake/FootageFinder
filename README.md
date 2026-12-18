@@ -40,16 +40,17 @@ When you open FootageFinder or add a folder, the grid shows cached media from th
 
 **Scan threads** sets how many files can be hashed, prepared for image previews or read for video bitrate in parallel. It defaults to one and takes effect on the next scan. Higher values can increase memory and disk usage.
 
-Opening folders or clicking **Refresh Media** loads photos, video samples, previews, colors and visual similarity data. Saved faces and labels appear automatically. Check **Auto Detect Faces**, **Auto Detect Labels** or both in **Source folders** to process missing detections during scans. Both start off and are saved between sessions. Automatic detection skips completed runs even if they found nothing. To apply a lower face confidence or another label model to previously processed media, use the corresponding tab.
+Opening folders or clicking **Refresh Media** loads photos, video samples, previews, colors and visual similarity data. Saved faces, labels and poses appear automatically. In **Source folders**, enable any combination of **Auto Detect Faces**, **Auto Detect Labels** and **Auto Detect Poses**. All three start off and are saved between sessions. Each detector skips photos and sampled frames it has already processed, even when it found nothing. To try a lower face confidence or a different label or pose model on previously processed media, use the corresponding tab.
 
 - **Detect Faces** uses the confidence set in **Casting**.
 - **Detect Labels** uses the model selected in **Labels**.
+- **Detect Poses** uses the model selected in **Poses**.
 
-Both actions include new files in enabled source folders and reuse completed work.
+All three actions include new files in enabled source folders and reuse completed work.
 
 ## Manage YOLO models
 
-**Device** and **CPU threads** are shared by **Labels** and **Poses**. Changes apply to the next run, including automatic labeling. **Auto** selects CUDA on a compatible NVIDIA GPU with the Windows CUDA 13.0 runtime installed, and CPU otherwise. Choose **CPU** to force CPU inference. The CUDA 11.8 and 12.x setup options accelerate model export only.
+**Device** and **CPU threads** are shared by **Labels** and **Poses**. Changes apply to the next run, including automatic label and pose detection. **Auto** selects CUDA on a compatible NVIDIA GPU with the Windows CUDA 13.0 runtime installed, and CPU otherwise. Choose **CPU** to force CPU inference. The CUDA 11.8 and 12.x setup options accelerate model export only.
 
 **CPU threads** controls parallel work inside each YOLO inference. It starts at four. Set it to **Auto** to let ONNX Runtime choose. Scan and face detection threads are independent.
 

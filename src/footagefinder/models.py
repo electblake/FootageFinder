@@ -17,6 +17,7 @@ from PIL import Image, ImageOps
 DEFAULT_FACE_CONFIDENCE = 0.55
 FACE_MODELS = Path.home() / ".insightface/models/buffalo_l"
 OBJECT_MODEL = "yolov8n-oiv7.onnx"
+POSE_MODEL = "yolo11n-pose.onnx"
 FAMILIES = ("YOLOv8", "YOLO11", "YOLO26")
 MODEL_SETS = (
     (("YOLOv8",), "-oiv7", "Open Images V7", "detect"),
@@ -45,9 +46,10 @@ TEMPLATE = np.float32(
 
 @dataclass(frozen=True)
 class YoloRun:
-    model: str
+    model: str | None
     device: str
     threads: int
+    pose_model: str | None = None
 
 
 def cuda_libraries(data):
@@ -157,6 +159,7 @@ class Models:
     def __init__(self, data):
         self.data = data
         self.active_model = None
+        self.active_pose_model = None
         self.device = "CPU"
         self.threads = 4
 
@@ -164,17 +167,22 @@ class Models:
         if (run.device, run.threads) != (self.device, self.threads):
             self.device, self.threads = run.device, run.threads
             self.active_model = None
+            self.active_pose_model = None
+            self.yolo = self.pose_yolo = None
 
     @cached_property
     def faces(self):
         # Create the shared CPU sessions on the indexer before submitting work.
         return FaceModels().detect
 
-    def load_detector(self, model):
+    def open_detector(self, model):
         path = self.data / model
         export_detector(self.data, path.with_suffix(".pt"))
-        self.yolo = session(path, self.device, self.threads)
-        self.labels = detector_names(self.yolo)
+        detector = session(path, self.device, self.threads)
+        return detector, detector_names(detector)
+
+    def load_detector(self, model):
+        self.yolo, self.labels = self.open_detector(model)
         self.active_model = model
 
     def objects(self, rgb, model):
@@ -187,28 +195,30 @@ class Models:
             index = int(scores.argmax())
             yield self.labels[index], float(scores[index]), None
             return
-        for label, score, box, _ in self.detections(rgb):
+        for label, score, box, _ in self.detections(rgb, self.yolo, self.labels):
             yield label, score, box
 
     def poses(self, rgb, model):
-        if model != self.active_model:
-            self.load_detector(model)
-        for _, score, box, (raw, scale, offset) in self.detections(rgb):
+        if model != self.active_pose_model:
+            self.pose_yolo, self.pose_labels = self.open_detector(model)
+            self.active_pose_model = model
+        for _, score, box, (raw, scale, offset) in self.detections(rgb, self.pose_yolo, self.pose_labels):
             points = raw.reshape(17, 3).copy()
             points[:, :2] = (points[:, :2] - offset) / scale
             yield score, box, points
 
-    def detections(self, rgb):
+    @staticmethod
+    def detections(rgb, detector, names):
         image, scale, offset = letterbox(rgb, True)
-        rows = infer(self.yolo, image / 255)[0][0].T
-        end = 4 + len(self.labels)
+        rows = infer(detector, image / 255)[0][0].T
+        end = 4 + len(names)
         rows = rows[rows[:, 4:end].max(axis=1) > 0.35]
         labels = rows[:, 4:end].argmax(axis=1).tolist()
         scores = rows[:, 4:end].max(axis=1).tolist()
         rows[:, :2] -= rows[:, 2:4] / 2 + offset
         boxes = (rows[:, :4] / scale).tolist()
         for j in cv2.dnn.NMSBoxesBatched(boxes, scores, labels, 0.35, 0.45):
-            label = self.labels[labels[j]]
+            label = names[labels[j]]
             yield label[:1].upper() + label[1:], scores[j], boxes[j], (rows[j, end:], scale, offset)
 
 

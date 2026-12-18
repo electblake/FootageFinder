@@ -132,8 +132,10 @@ class SourceFolders(QDockWidget):
         layout.addLayout(form)
         self.auto_faces = QCheckBox("Auto Detect Faces")
         self.auto_labels = QCheckBox("Auto Detect Labels")
+        self.auto_poses = QCheckBox("Auto Detect Poses")
         layout.addWidget(self.auto_faces)
         layout.addWidget(self.auto_labels)
+        layout.addWidget(self.auto_poses)
         self.refresh_media = QPushButton("Refresh Media")
         self.refresh_media.setToolTip(
             "Load photos and videos, previews, colors and visual similarity data. "

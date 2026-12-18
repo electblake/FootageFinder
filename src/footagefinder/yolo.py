@@ -64,9 +64,9 @@ class YoloControls(QWidget):
         self.threads.valueChanged.connect(other.threads.setValue)
         other.threads.valueChanged.connect(self.threads.setValue)
 
-    def run(self, model):
+    def run(self, model, pose_model=None):
         device = self.device.currentData()
-        return YoloRun(model, self.automatic if device == "Auto" else device, self.threads.value())
+        return YoloRun(model, self.automatic if device == "Auto" else device, self.threads.value(), pose_model)
 
 
 def download_icon(color):

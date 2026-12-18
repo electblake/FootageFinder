@@ -19,7 +19,7 @@ from .features.geometry import extract_geometry_aspect_ratio_features
 from .features.histograms import extract_histogram_features
 from .features.spatial_color import extract_spatial_color_features
 from .features.texture import extract_texture_features
-from .models import DEFAULT_FACE_CONFIDENCE, OBJECT_MODEL, Models
+from .models import DEFAULT_FACE_CONFIDENCE, OBJECT_MODEL, POSE_MODEL, Models
 
 DATA = user_data_path("FootageFinder", appauthor=False)
 IMAGES = {
@@ -253,6 +253,7 @@ class Catalog:
         self.processors = {"faces", "objects"}
         self.missing_only = False
         self.object_model = OBJECT_MODEL
+        self.pose_model = POSE_MODEL
         self.face_confidence = DEFAULT_FACE_CONFIDENCE
         self.db = sqlite3.connect(":memory:" if in_memory else data / "library.sqlite3")
         self.db.row_factory = sqlite3.Row
@@ -336,7 +337,7 @@ class Catalog:
         if "objects" in self.processors:
             self.detect_objects(media, seconds, np.asarray(image), self.object_model, scale)
         if "poses" in self.processors:
-            self.detect_poses(media, seconds, np.asarray(image), self.object_model, scale)
+            self.detect_poses(media, seconds, np.asarray(image), self.pose_model, scale)
 
     def save_faces(self, media, seconds, scale, faces):
         sx, sy = scale
@@ -375,7 +376,7 @@ class Catalog:
         if "objects" in self.processors:
             self.detect_objects(media, 0, rgb, self.object_model)
         if "poses" in self.processors:
-            self.detect_poses(media, 0, rgb, self.object_model)
+            self.detect_poses(media, 0, rgb, self.pose_model)
         self.update_preview(media, image, size, 0, vector)
         return rgb
 
@@ -589,7 +590,9 @@ class Catalog:
                     media, path, kind, self.object_model, stop, missing_only=self.missing_only
                 )
             if known and "poses" in self.processors:
-                changed |= self.label_missing(media, path, kind, self.object_model, stop, poses=True)
+                changed |= self.label_missing(
+                    media, path, kind, self.pose_model, stop, missing_only=self.missing_only, poses=True
+                )
         if "faces" in self.processors:
             for seconds, previous in self.pending_faces(media):
                 if stop.is_set():
@@ -657,7 +660,7 @@ class Catalog:
                 hit
                 and ("faces" not in self.processors or not self.pending_faces(hit["media"]))
                 and ("poses" not in self.processors or self.labeled(
-                    hit["media"], path.suffix.lower() in VIDEOS, self.object_model, False, poses=True
+                    hit["media"], path.suffix.lower() in VIDEOS, self.pose_model, self.missing_only, poses=True
                 ))
                 and (
                     "objects" not in self.processors

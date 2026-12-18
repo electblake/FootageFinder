@@ -42,6 +42,7 @@ class Indexer(QObject):
         self.catalog.processors = processors
         self.catalog.missing_only = missing_only
         self.catalog.object_model = yolo.model
+        self.catalog.pose_model = yolo.pose_model
         self.scan_yolo = yolo
         self.catalog.face_confidence = face_confidence
         self.stop = stop
@@ -232,7 +233,7 @@ class Indexer(QObject):
     @Slot(int, str, str, object)
     def pose_selected(self, media, path, kind, yolo):
         self.catalog.models.configure_yolo(yolo)
-        self.catalog.relabel(media, path, kind, yolo.model, poses=True)
+        self.catalog.relabel(media, path, kind, yolo.pose_model, poses=True)
         self.snapshot()
 
     @Slot()

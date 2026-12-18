@@ -45,6 +45,23 @@ def write_clip(path):
 
 
 class LibraryTest(unittest.TestCase):
+    def test_combined_yolo_scan_reuses_both_sessions(self):
+        models = Models(Path("."))
+        image = np.zeros((64, 64, 3), "uint8")
+        detector, pose = Mock(), Mock()
+        detector.get_modelmeta.return_value.custom_metadata_map = {"task": "detect"}
+        with (
+            patch.object(models, "open_detector", side_effect=[
+                (detector, {0: "dog"}), (pose, {0: "person"})
+            ]) as opened,
+            patch.object(models, "detections", return_value=()) as detect,
+        ):
+            for _ in range(3):
+                list(models.objects(image, OBJECT_MODEL))
+                list(models.poses(image, "yolo11n-pose.onnx"))
+            self.assertEqual(opened.call_count, 2)
+            self.assertEqual([call.args[1] for call in detect.call_args_list], [detector, pose] * 3)
+
     def test_yolo_session_settings(self):
         models = Models(DATA)
         models.configure_yolo(YoloRun(OBJECT_MODEL, "CPU", 2))
@@ -100,14 +117,14 @@ class LibraryTest(unittest.TestCase):
 
     def test_pose_keypoints_and_suppression(self):
         models = Models(Path("."))
-        models.active_model = "test-pose.onnx"
-        models.labels = {0: "person"}
+        models.active_pose_model = "test-pose.onnx"
+        models.pose_labels = {0: "person"}
         points = [320, 320, 0.8] * 17
         rows = np.array([[320, 320, 100, 200, confidence, *points]
                          for confidence in (0.3, 0.9, 0.7)], "f")
-        models.yolo = Mock()
+        models.pose_yolo = Mock()
         with patch("footagefinder.models.infer", return_value=[rows.T[None]]):
-            pose, = models.poses(np.zeros((160, 320, 3), "uint8"), models.active_model)
+            pose, = models.poses(np.zeros((160, 320, 3), "uint8"), models.active_pose_model)
         score, box, joints = pose
         self.assertAlmostEqual(score, 0.9)
         self.assertEqual(box, [135, 30, 50, 100])
@@ -125,7 +142,7 @@ class LibraryTest(unittest.TestCase):
         catalog.models.poses.return_value = [(0.8, [0, 0, 80, 80], joints)]
         catalog.models.objects.return_value = [("lake", 0.8, None)]
         catalog.processors = {"poses"}
-        catalog.object_model = "yolo11n-pose.onnx"
+        catalog.pose_model = "yolo11n-pose.onnx"
         catalog.scan([root], lambda *_: None, Event(), 3)
         self.assertEqual(catalog.models.poses.call_count, 4)
         self.assertEqual(catalog.scan([root], lambda *_: None, Event(), 3), 0)
@@ -202,20 +219,24 @@ class LibraryTest(unittest.TestCase):
         catalog.models = Mock()
         catalog.models.faces.return_value = ()
         catalog.models.objects.return_value = ()
+        catalog.models.poses.return_value = ()
+        catalog.processors.add("poses")
 
         def scan(frames):
             catalog.scan([root], lambda *_: None, Event(), frames)
-            return catalog.models.faces.call_count, catalog.models.objects.call_count
+            return (catalog.models.faces.call_count, catalog.models.objects.call_count,
+                    catalog.models.poses.call_count)
 
-        self.assertEqual(scan(1), (2, 2))
+        self.assertEqual(scan(1), (2, 2, 2))
         catalog.missing_only = True
         catalog.object_model = "yolo11n.onnx"
+        catalog.pose_model = "yolo26n-pose.onnx"
         catalog.face_confidence = 0.2
-        self.assertEqual(scan(1), (2, 2))
-        self.assertEqual(scan(3), (4, 4))
-        self.assertEqual(scan(3), (4, 4))
+        self.assertEqual(scan(1), (2, 2, 2))
+        self.assertEqual(scan(3), (4, 4, 4))
+        self.assertEqual(scan(3), (4, 4, 4))
         catalog.missing_only = False
-        self.assertEqual(scan(3), (6, 6))
+        self.assertEqual(scan(3), (6, 6, 6))
 
     def test_face_confidence_across_scans(self):
         root = Path(self.enterContext(TemporaryDirectory()))
