@@ -7,20 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-17
+
 ### Added
 
 - Added **Enabled** checkboxes and **Enable All** and **Disable All** actions to **Source folders**. Disabled folders stay in the list and are skipped during scans.
 - Added **Subdirs** to each source. Matching subfolder names share a filter below search. Click to include or Ctrl+click to exclude. The grid wraps to three rows before scrolling.
 - Added a busy cursor and progress bar while sorting media. **Activity** logs sort times and keeps scan progress visible during a scan.
+- Added the media loading rate and estimated time remaining to **Activity**.
+- Added download progress for Hugging Face models in **Manage YOLO**.
 
 ### Changed
 
 - Made **Source folders** columns sortable, resizable and draggable. Saved the column layout, source choices and subfolder filters between sessions.
 - Moved the guidance below the **Face distance** slider into its tooltip.
+- Kept **Manage YOLO** available during scans, detection and packing. Downloads continue when you close the manager.
+- Saved included and excluded labels separately for each YOLO model across source changes and restarts.
 
 ### Removed
 
 - Removed the **Path filters** dock and its history of **Pack to Folder** destinations.
+
+### Fixed
+
+- Stopped treating mask coefficients from YOLO segmentation models as label scores.
 
 ## [0.13.0] - 2026-12-17
 
