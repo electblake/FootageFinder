@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-18
+
+### Added
+
+- Added an **Audio** tab to find or exclude videos with Talking, Music, Laughter and Applause.
+- Added **Manage Audio Model** to create, edit and delete labels and their CLAP prompts.
+- Saved audio scores so you can adjust **Minimum score** or rename labels without scanning again.
+- Added the CLAP model and tokenizer to Windows Setup for offline audio detection.
+
 ## [0.18.2] - 2026-12-18
 
 ### Fixed
