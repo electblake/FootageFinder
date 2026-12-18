@@ -312,7 +312,11 @@ class SessionTest(unittest.TestCase):
             point = w.sources.roots.visualItemRect(w.sources.roots.topLevelItem(1)).center()
             w.sources.roots.customContextMenuRequested.emit(point)
             menu = self.app.activePopupWidget()
-            add, action, remove = menu.actions()
+            add, action, copy, remove = menu.actions()
+            self.assertEqual(copy.text(), "Copy path")
+            with patch("footagefinder.sources.QApplication") as app:
+                copy.trigger()
+                app.clipboard().setText.assert_called_once_with(str(root / "other folder"))
             self.assertEqual(add.text(), "Add folder...")
             self.assertEqual(remove.text(), "Remove")
             self.assertEqual(action.text(), "Reveal in File Explorer")
@@ -321,7 +325,61 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(
                 Path(open_url.call_args.args[0].toLocalFile()), root / "other folder"
             )
-        w.sources.roots.clearSelection()
+        w.sources.roots.topLevelItem(0).setSelected(True)
+        w.sources.roots.customContextMenuRequested.emit(point)
+        menu = self.app.activePopupWidget()
+        self.assertEqual([a.text() for a in menu.actions()], ["Add folder...", "Remove"])
+        menu.actions()[-1].trigger()
+        menu.close()
+        self.assertEqual(w.sources.folders(), [])
+
+    def test_path_filter_menu(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        w = Window([], data=root, config=root)
+        self.addCleanup(w.close)
+        w.setAttribute(Qt.WA_DontShowOnScreen)
+        w.show()
+        dock = w.path_filters
+        dock.set_roots([root / "First"])
+        dock.sources.click()
+        packed = root / "Packed"
+        dock.record({packed, root / "Shared", root / "other" / "Shared"}, w.settings)
+
+        def show_menu(row):
+            point = dock.tree.visualItemRect(dock.tree.topLevelItem(row)).center()
+            dock.tree.customContextMenuRequested.emit(point)
+            return self.app.activePopupWidget()
+
+        menu = show_menu(1)
+        reveal, copy, remove = menu.actions()
+        with patch("footagefinder.sources.QDesktopServices.openUrl") as open_url:
+            reveal.trigger()
+            self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), packed)
+        with patch("footagefinder.sources.QApplication") as app:
+            copy.trigger()
+            app.clipboard().setText.assert_called_once_with(str(packed))
+        menu.close()
+        menu = show_menu(2)
+        self.assertEqual([a.text() for a in menu.actions()], ["Remove"])
+        menu.actions()[0].trigger()
+        menu.close()
+        self.assertEqual(dock.history, {packed})
+        first = dock.tree.topLevelItem(0)
+        first.setCheckState(0, Qt.Unchecked)
+        first.setCheckState(1, Qt.Checked)
+        dock.tree.selectAll()
+        menu = show_menu(0)
+        self.assertEqual([a.text() for a in menu.actions()], ["Remove"])
+        menu.actions()[0].trigger()
+        menu.close()
+        dock.populate()
+        self.assertFalse(dock.groups)
+        self.assertFalse(dock.excluded)
+        self.assertFalse(dock.recursive)
+        self.assertEqual(w.preference("paths/history", []), [])
+        dock.sources.click()
+        dock.sources.click()
+        self.assertEqual(dock.groups, {"first": [root / "First"]})
 
     def test_light_icon(self):
         original = Path(__file__).resolve().parents[1] / "assets" / APP_ICON.name

@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.11.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.11.0/FootageFinder-Windows-x64-Setup-0.11.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.12.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.12.0/FootageFinder-Windows-x64-Setup-0.12.0.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -24,7 +24,7 @@ Select **Install in File Explorer** during Windows setup or choose **Help → In
 
 ## Process source folders
 
-Open **View > Source folders** to show the dock. Drag one or more folders from File Explorer or another app onto the list. Right-click a folder to remove it or reveal it in File Explorer.
+Open **View > Source folders** to show the dock. Drag one or more folders from File Explorer or another app onto the list. Right-click a folder to reveal it in File Explorer or copy its full path. Select one or more folders and choose **Remove** to take them out of the source list.
 
 **File > Add folder** scans only files directly in the folder. Check **Recursive** to include all its subfolders. To include just a few subfolders, leave the parent unchecked and add those subfolders as separate rows. Changes refresh the grid immediately, and each setting is saved with your sources.
 
@@ -52,6 +52,8 @@ Use trusted Ultralytics detection checkpoints (`.pt`) or compatible 640 × 640 O
 Open **View > Path filters** below **Source folders**. Folder names start checked. Uncheck a name to hide files directly inside every matching folder. Enable **Recursive** on that row to hide files in its subfolders too. Check the name again to remove that exclusion. Files outside the excluded paths stay visible.
 
 **Pack to Folder** adds destinations to history when files are moved or copied. **Include source folders** adds the source roots to the list. **Include subfolder dirs** adds their immediate children. Folders named `B-Roll` share one row across all three lists. Hover over the name to see the full paths.
+
+Right-click a single path to reveal it in File Explorer or copy its full path. For grouped names or multiple selected rows, only **Remove** is available. Removing filters clears their exclusions and removes the paths from destination history. It leaves files and sources intact. Automatically listed folders return when you turn their inclusion option off and back on or restart the app.
 
 Path filters apply to loaded media. To load files below a source root, enable **Recursive** in **Source folders** or add the subfolder as a source.
 

@@ -3,16 +3,19 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QDockWidget,
     QHeaderView,
+    QMenu,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
+
+from .sources import add_folder_actions
 
 
 def folder_name(path):
@@ -41,6 +44,7 @@ class PathFilters(QDockWidget):
         self.groups = {}
         self.roots = set()
         self.children_paths = set()
+        self.dismissed = set()
         self.poll = QTimer(self, interval=25)
         self.poll.timeout.connect(self.finish_scan)
 
@@ -48,6 +52,9 @@ class PathFilters(QDockWidget):
         self.setWidget(body)
         layout = QVBoxLayout(body)
         self.tree = QTreeWidget()
+        self.tree.setSelectionMode(QTreeWidget.ExtendedSelection)
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self.folder_menu)
         self.tree.setRootIsDecorated(False)
         self.tree.setHeaderLabels(["Folder", "Recursive"])
         header = self.tree.header()
@@ -73,9 +80,35 @@ class PathFilters(QDockWidget):
 
     def record(self, destinations, settings):
         self.history.update(destinations)
+        self.dismissed.difference_update(self.history)
+        self.save_history(settings)
+        self.populate()
+
+    def save_history(self, settings):
         if settings is not None:
             settings.setValue("paths/history", sorted(map(str, self.history)))
-        self.populate()
+
+    def folder_menu(self, position):
+        item = self.tree.itemAt(position)
+        if item is None:
+            return
+        if not item.isSelected():
+            self.tree.setCurrentItem(item, 0, QItemSelectionModel.ClearAndSelect)
+        keys = {row.text(0).casefold() for row in self.tree.selectedItems()}
+        paths = [path for key in keys for path in self.groups[key]]
+        menu = QMenu(self.tree)
+        add_folder_actions(menu, paths)
+        menu.addAction("Remove", lambda: self.remove_filters(keys, paths))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.tree.viewport().mapToGlobal(position))
+
+    def remove_filters(self, keys, paths):
+        self.history.difference_update(paths)
+        self.save_history(self.parent().settings)
+        self.dismissed.update(paths)
+        self.excluded.difference_update(keys)
+        self.recursive.difference_update(keys)
+        self.refresh()
 
     def set_roots(self, roots):
         previous = self.groups.keys()
@@ -112,6 +145,9 @@ class PathFilters(QDockWidget):
         paths = self.history | self.children_paths
         if self.sources.isChecked():
             paths.update(self.roots)
+        if not self.poll.isActive():
+            self.dismissed.intersection_update(paths)
+        paths.difference_update(self.dismissed)
         groups = defaultdict(list)
         for path in sorted(paths):
             groups[folder_name(path).casefold()].append(path)

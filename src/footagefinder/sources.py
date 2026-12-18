@@ -3,6 +3,7 @@ from pathlib import Path
 from PySide6.QtCore import QItemSelectionModel, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QApplication,
     QDockWidget,
     QFileDialog,
     QFormLayout,
@@ -15,6 +16,17 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+
+def open_folder(path):
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.absolute())))
+
+
+def add_folder_actions(menu, paths):
+    if len(paths) == 1:
+        path = paths[0].absolute()
+        menu.addAction("Reveal in File Explorer", lambda: open_folder(path))
+        menu.addAction("Copy path", lambda: QApplication.clipboard().setText(str(path)))
 
 
 class FolderList(QTreeWidget):
@@ -57,6 +69,7 @@ class SourceFolders(QDockWidget):
         self.setWidget(body)
         layout = QVBoxLayout(body)
         self.roots = FolderList()
+        self.roots.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.roots.foldersDropped.connect(self.add_folders)
         self.roots.setRootIsDecorated(False)
         self.roots.setHeaderLabels(["Folder", "Recursive"])
@@ -71,7 +84,7 @@ class SourceFolders(QDockWidget):
         for folder in folders:
             self.insert_folder(folder, Path(folder) not in direct_only)
         self.roots.itemChanged.connect(lambda: self.changed.emit())
-        self.roots.itemDoubleClicked.connect(self.open_folder)
+        self.roots.itemDoubleClicked.connect(lambda item: open_folder(Path(item.text(0))))
         layout.addWidget(self.roots, 1)
         self.frame_count = QSpinBox()
         self.frame_count.setRange(1, 2_147_483_647)
@@ -124,21 +137,20 @@ class SourceFolders(QDockWidget):
             self.changed.emit()
 
     def remove_folder(self):
-        if self.roots.selectedItems():
-            self.roots.takeTopLevelItem(self.roots.indexOfTopLevelItem(self.roots.currentItem()))
+        selected = self.roots.selectedItems()
+        for item in selected:
+            self.roots.takeTopLevelItem(self.roots.indexOfTopLevelItem(item))
+        if selected:
             self.changed.emit()
-
-    def open_folder(self):
-        folder = Path(self.roots.selectedItems()[0].text(0)).absolute()
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def folder_menu(self, position):
         item = self.roots.itemAt(position)
         menu = QMenu(self.roots)
         menu.addAction("Add folder...", self.add_folder)
         if item is not None:
-            self.roots.setCurrentItem(item, 0, QItemSelectionModel.ClearAndSelect)
-            menu.addAction("Reveal in File Explorer", self.open_folder)
+            if not item.isSelected():
+                self.roots.setCurrentItem(item, 0, QItemSelectionModel.ClearAndSelect)
+            add_folder_actions(menu, [Path(row.text(0)) for row in self.roots.selectedItems()])
             menu.addAction("Remove", self.remove_folder)
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.roots.viewport().mapToGlobal(position))

@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-17
+
 ### Added
 
+- Added **Copy path** and multi-select **Remove** to **Source folders** and **Path filters**. Added **Reveal in File Explorer** for filters that point to a single folder.
 - Added **Stop** below **Refresh Media** and a saved **Scan threads** setting in **Source folders**. Scans default to one thread.
 - Added **Manage YOLO** to **Labels** to choose which models appear in the dropdown and view installed file sizes and label counts.
 - Added one-click model downloads, downloads by Ultralytics name or Hugging Face file path, and local `.pt` and `.onnx` imports.
