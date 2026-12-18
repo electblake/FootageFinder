@@ -136,6 +136,8 @@ class Window(QMainWindow):
         self.active = None
         self.scanning = False
         self.last_query = None
+        self.sort_trace = None
+        self.sort_query = None
         self.worker = Worker(self.preference("faceDistance", DEFAULT_DISTANCE))
         distance = self.worker.distance
         self.indexer = Indexer(data, in_memory=no_profile)
@@ -653,6 +655,8 @@ class Window(QMainWindow):
         self.labels.run_all.setEnabled(not active and bool(self.labels.enabled))
 
     def scan(self, task, action, processors, *, missing_only=False):
+        if self.sort_trace:
+            self.finish_sort("superseded")
         if self.scanning:
             self.scan_trace(f"superseded by={task!r}")
         self.scan_trace = Trace(self.activity, task)
@@ -807,11 +811,15 @@ class Window(QMainWindow):
                 reverse_match=self.reverse_match,
                 orientation=self.orientation.currentText(),
             )
+            if self.sort_trace and self.sort_query is None and self.active is self.stop:
+                self.sort_query = query
             self.queryRequested.emit(self.active, query)
             return query
 
     def show_results(self, stop, query, items, group_index, groups):
         if stop is not self.stop:
+            return
+        if self.sort_trace and query is not self.sort_query:
             return
         moved = None
         if self.packing:
@@ -830,6 +838,8 @@ class Window(QMainWindow):
         preserve = self.last_query == query
         self.last_query = query
         self.display_items(items, preserve, moved)
+        if query is self.sort_query:
+            self.finish_sort("complete")
 
     def display_items(self, items, preserve, moved=None):
         offset = self.grid.verticalScrollBar().value()
@@ -1024,6 +1034,8 @@ class Window(QMainWindow):
         dialog.setAttribute(Qt.WA_DeleteOnClose)
 
         def start():
+            if self.sort_trace:
+                self.finish_sort("superseded")
             self.pack_trace = Trace(self.activity, "Pack to Folder")
             self.packing = True
             self.moved = None
@@ -1266,7 +1278,28 @@ class Window(QMainWindow):
 
     def change_order(self):
         self.reference = None
+        if self.sort_trace:
+            self.finish_sort("superseded")
+        if self.ready or self.scanning:
+            self.sort_trace = Trace(self.activity, "Sort")
+            self.sort_trace("start")
+            self.sort.setCursor(Qt.BusyCursor)
+            self.grid.viewport().setCursor(Qt.BusyCursor)
+            self.sort_owns_activity = not self.scanning
+            if self.sort_owns_activity:
+                self.activity.status.setText("Sorting")
+                self.activity.bar.setRange(0, 0)
         self.refresh()
+
+    def finish_sort(self, result):
+        self.sort_trace(f"result={result}")
+        self.sort_trace = None
+        self.sort_query = None
+        self.sort.unsetCursor()
+        self.grid.viewport().unsetCursor()
+        if self.sort_owns_activity and result == "complete":
+            self.activity.progress(1, 1)
+            self.activity.status.setText("Sort complete")
 
     def cluster(self):
         self.sort.setCurrentText("Visual clusters")

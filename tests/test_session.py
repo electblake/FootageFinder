@@ -43,6 +43,7 @@ from footagefinder.labels import Colors
 from footagefinder.models import DETECTORS, OBJECT_MODEL
 from footagefinder.pack import PACK_MERGE, PackToFolderDialog, pack_files, pack_groups
 from footagefinder.preview import PreviewDetails
+from footagefinder.search import Library
 from footagefinder.subdirs import Subdirs
 from footagefinder.themes import ThemeDialog
 from footagefinder.window import Window
@@ -976,6 +977,15 @@ class SessionTest(unittest.TestCase):
                     self.assertTrue(control.isEnabled())
                 self.assertFalse(w.sources.refresh_media.isEnabled())
                 self.assertEqual(len(w.grid.cards.items), 2)
+                status = w.activity.status.text()
+                w.sort.setCurrentText("Brightness")
+                w.sort.activated.emit(w.sort.currentIndex())
+                self.wait_for(lambda: w.last_query.order == "Brightness")
+                self.assertEqual(w.activity.status.text(), status)
+                self.assertEqual(w.activity.bar.maximum(), 4)
+                self.assertEqual(w.activity.bar.value(), 2)
+                w.restore_order()
+                self.wait_for(lambda: w.last_query.order == "Name")
                 w.search.setText("red.png")
                 self.wait_for(lambda: len(w.grid.cards.items) == 1)
                 self.assertEqual(w.grid.cards.items[0]["title"], "red.png")
@@ -997,6 +1007,47 @@ class SessionTest(unittest.TestCase):
             self.assertIn("0 updated", w.activity.status.text())
             self.assertIn("4 reused", w.activity.status.text())
             w.close()
+
+    def test_sort_activity_tracks_latest_request(self):
+        w = self.open_window([str(self.sample_library())])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning)
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+        search = Library.search
+
+        def hold_sort(library, query):
+            if query.order == "Hue":
+                started.set()
+                release.wait(15)
+            return search(library, query)
+
+        def select(order):
+            w.sort.setCurrentText(order)
+            w.sort.activated.emit(w.sort.currentIndex())
+
+        with patch.object(Library, "search", hold_sort):
+            select("Newest")
+            first = w.sort_trace.id
+            select("Hue")
+            latest = w.sort_trace.id
+            self.wait_for(started.is_set)
+            self.app.processEvents()
+            self.assertEqual(w.activity.status.text(), "Sorting")
+            self.assertEqual(w.activity.bar.maximum(), 0)
+            self.assertEqual(w.grid.viewport().cursor().shape(), Qt.BusyCursor)
+            self.assertEqual(w.last_query.order, "Name")
+            release.set()
+            self.wait_for(lambda: w.last_query.order == "Hue")
+
+        self.assertEqual(w.activity.status.text(), "Sort complete")
+        self.assertEqual(w.activity.bar.value(), w.activity.bar.maximum())
+        self.assertNotEqual(w.sort.cursor().shape(), Qt.BusyCursor)
+        self.assertNotEqual(w.grid.viewport().cursor().shape(), Qt.BusyCursor)
+        output = w.activity.output.toPlainText()
+        self.assertIn(f"Sort id={first} result=superseded", output)
+        self.assertIn(f"Sort id={latest} start", output)
+        self.assertIn(f"Sort id={latest} result=complete run_ms=", output)
 
     def test_activity_dock(self):
         w = self.open_window([str(self.sample_library())])

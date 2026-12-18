@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added **Enabled** checkboxes and **Enable All** and **Disable All** actions to **Source folders**. Disabled folders stay in the list and are skipped during scans.
 - Added **Subdirs** to each source. Matching subfolder names share a filter below search. Click to include or Ctrl+click to exclude. The grid wraps to three rows before scrolling.
+- Added a busy cursor and progress bar while sorting media. **Activity** logs sort times and keeps scan progress visible during a scan.
 
 ### Changed
 
