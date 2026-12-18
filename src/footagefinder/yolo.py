@@ -11,6 +11,7 @@ from PySide6.QtCore import QLocale, Qt, QThread, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -20,13 +21,52 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
     QVBoxLayout,
+    QWidget,
 )
 
-from .models import BUILTINS, DETECTORS, detector_names, export_detector, export_lock, session
+from .models import BUILTINS, DETECTORS, YoloRun, detector_names, export_detector, export_lock, session
+
+
+class YoloControls(QWidget):
+    def __init__(self, cuda):
+        super().__init__()
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.automatic = "CUDA" if cuda else "CPU"
+        self.device = QComboBox()
+        self.device.setAccessibleName("YOLO device")
+        self.device.addItem(f"Auto ({self.automatic})", "Auto")
+        self.device.addItem("CPU", "CPU")
+        self.device.addItem("CUDA", "CUDA")
+        self.device.model().item(2).setEnabled(cuda)
+        self.device.setToolTip(
+            "Applies to the next Labels or Poses run." if cuda else
+            "CUDA requires the CUDA 13.0 setup option and a compatible NVIDIA GPU."
+        )
+        self.threads = QSpinBox()
+        self.threads.setAccessibleName("YOLO CPU threads")
+        self.threads.setRange(0, 256)
+        self.threads.setSpecialValueText("Auto")
+        self.threads.setToolTip("Threads per inference. Auto uses the physical core count.")
+        layout.addWidget(QLabel("Device"))
+        layout.addWidget(self.device, 1)
+        layout.addWidget(QLabel("CPU threads"))
+        layout.addWidget(self.threads)
+
+    def sync_with(self, other):
+        self.device.currentIndexChanged.connect(other.device.setCurrentIndex)
+        other.device.currentIndexChanged.connect(self.device.setCurrentIndex)
+        self.threads.valueChanged.connect(other.threads.setValue)
+        other.threads.valueChanged.connect(self.threads.setValue)
+
+    def run(self, model):
+        device = self.device.currentData()
+        return YoloRun(model, self.automatic if device == "Auto" else device, self.threads.value())
 
 
 def download_icon(color):

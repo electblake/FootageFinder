@@ -42,15 +42,18 @@ def install(folder, step, title, *locks):
         "--disable-pip-version-check",
         "--retries",
         "0",
-        "install",
     ]
     print(f"@step {step + 1} Installing {title}", flush=True)
+    # The CPU and GPU wheels own the same onnxruntime files.
+    if folder == "venv" and any((environment / "Lib/site-packages").glob("onnxruntime-*.dist-info")):
+        subprocess.run([*pip, "uninstall", "-y", "onnxruntime"], check=True)
     done = Event()
     monitor = Thread(target=activity, args=(done, folder), daemon=True)
     monitor.start()
     subprocess.run(
         [
             *pip,
+            "install",
             "--index-url",
             "https://pypi.org/simple",
             "--only-binary=:all:",
@@ -70,7 +73,7 @@ app_pip = install("venv", 1, "application dependencies", "requirements.txt")
 print("@step 3 Installing FootageFinder", flush=True)
 wheel = stage / (stage / "app-wheel.txt").read_text(encoding="utf-8")
 subprocess.run(
-    [*app_pip, "--no-index", "--no-deps", "--force-reinstall", wheel], check=True
+    [*app_pip, "install", "--no-index", "--no-deps", "--force-reinstall", wheel], check=True
 )
 install(
     "model-runtime",

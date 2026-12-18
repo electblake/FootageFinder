@@ -35,7 +35,7 @@ def skeleton(points):
 
 
 class Poses(FilterControls):
-    requested = Signal(int, str, str, str)
+    requested = Signal(int, str, str, object)
 
     def __init__(self, labels, current, distance):
         super().__init__()
@@ -122,7 +122,7 @@ class Poses(FilterControls):
     def detect_selected(self):
         self.run.setEnabled(False)
         self.requested.emit(self.media["media"], self.media["path"], self.media["kind"],
-                            self.detector.currentData())
+                            self.yolo.run(self.detector.currentData()))
 
     def selected(self, item):
         self.media = item

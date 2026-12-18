@@ -49,6 +49,10 @@ Both actions include new files in enabled source folders and reuse completed wor
 
 ## Manage YOLO models
 
+**Device** and **CPU threads** are shared by **Labels** and **Poses**. Changes apply to the next run, including automatic labeling. **Auto** selects CUDA on a compatible NVIDIA GPU with the Windows CUDA 13.0 runtime installed, and CPU otherwise. Choose **CPU** to force CPU inference. The CUDA 11.8 and 12.x setup options accelerate model export only.
+
+**CPU threads** controls parallel work inside each YOLO inference. It starts at four. Set it to **Auto** to let ONNX Runtime choose. Scan and face detection threads are independent.
+
 Open **Manage YOLO** from **Labels** or **Poses**, check the models you want and click **Save**. The **Task** column identifies the model type. Detection, segmentation and classification models appear in **Labels**. Pose models appear in **Poses**. The built-in list includes YOLOv8, YOLO11 and YOLO26 models in sizes n, s, m, l and x. Weights download only when you click the download icon or first run a model.
 
 You can manage models while scanning, detecting labels or faces, or packing files. A running detection keeps its original model. Downloads continue when you close the manager. Reopen it to check progress or enable the installed model.

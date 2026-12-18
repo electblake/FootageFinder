@@ -42,7 +42,7 @@ from footagefinder.activity import LoadRate
 from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview, jpeg
 from footagefinder.grid import MediaGrid
 from footagefinder.labels import Colors
-from footagefinder.models import DETECTORS, OBJECT_MODEL
+from footagefinder.models import DETECTORS, OBJECT_MODEL, YoloRun
 from footagefinder.pack import PACK_MERGE, PackToFolderDialog, pack_files, pack_groups
 from footagefinder.preview import PreviewDetails
 from footagefinder.search import Library
@@ -1344,6 +1344,44 @@ class SessionTest(unittest.TestCase):
         reopened.poses.clear.click()
         self.wait_for(lambda: reopened.grid.cards.rowCount() == 3)
 
+    def test_shared_yolo_controls(self):
+        source = self.sample_library()
+        with patch("footagefinder.window.cuda_available", return_value=True):
+            w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning)
+        labels, poses = w.labels.yolo, w.poses.yolo
+        self.assertEqual(labels.device.currentData(), "Auto")
+        self.assertEqual(poses.threads.value(), 4)
+        poses.threads.setValue(3)
+        self.assertEqual(labels.threads.value(), 3)
+        with patch("footagefinder.catalog.Models") as factory:
+            models = factory.return_value
+            models.poses.return_value = ()
+            models.objects.return_value = ()
+            w.poses.run_all.click()
+            labels.device.setCurrentIndex(labels.device.findData("CPU"))
+            self.assertEqual(poses.device.currentData(), "CPU")
+            self.wait_for(lambda: not w.scanning)
+            models.configure_yolo.assert_called_once_with(YoloRun("yolo11n-pose.onnx", "CUDA", 3))
+            labels.threads.setValue(0)
+            self.assertEqual(poses.threads.value(), 0)
+            w.labels.run_all.click()
+            self.wait_for(lambda: not w.scanning)
+            models.configure_yolo.assert_called_with(YoloRun(OBJECT_MODEL, "CPU", 0))
+        self.assertEqual(w.face_threads.value(), 1)
+        self.assertEqual(w.sources.scan_threads.value(), 1)
+        w.close()
+        reopened = self.open_window([])
+        self.addCleanup(reopened.close)
+        for panel in (reopened.labels, reopened.poses):
+            self.assertEqual(panel.yolo.device.currentData(), "CPU")
+            self.assertFalse(panel.yolo.device.model().item(2).isEnabled())
+            self.assertEqual(panel.yolo.threads.value(), 0)
+            panel.yolo.device.setCurrentIndex(0)
+            self.assertEqual(panel.yolo.run(OBJECT_MODEL).device, "CPU")
+            panel.yolo.device.setCurrentIndex(1)
+
     def test_manage_yolo(self):
         source = self.sample_library()
         w = self.open_window([str(source)])
@@ -2019,7 +2057,9 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(w.kind.currentText(), "Image")
             self.assertEqual(w.search.text(), "red")
             w.invert_all.click()
-            self.assertEqual(w.labels.findChildren(type(w.labels.detector)), [w.labels.detector])
+            self.assertCountEqual(
+                w.labels.findChildren(type(w.labels.detector)), [w.labels.detector, w.labels.yolo.device]
+            )
             w.labels.search.setText("re")
             w.tabs.setCurrentIndex(1)
             w.close()

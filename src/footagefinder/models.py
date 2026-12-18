@@ -4,7 +4,8 @@ import os
 import subprocess
 import sys
 from ast import literal_eval
-from functools import cached_property
+from dataclasses import dataclass
+from functools import cache, cached_property
 from pathlib import Path
 from threading import Lock
 
@@ -42,10 +43,43 @@ TEMPLATE = np.float32(
 )
 
 
-def session(path):
+@dataclass(frozen=True)
+class YoloRun:
+    model: str
+    device: str
+    threads: int
+
+
+def cuda_libraries(data):
+    return data / "model-runtime/Lib/site-packages/torch/lib"
+
+
+def cuda_available(data):
+    if os.name != "nt" or "CUDAExecutionProvider" not in ort.get_available_providers():
+        return False
+    import ctypes
+
+    runtime = cuda_libraries(data) / "cudart64_13.dll"
+    if not runtime.is_file():
+        return False
+    count = ctypes.c_int()
+    cuda = ctypes.WinDLL(str(runtime))
+    return cuda.cudaGetDeviceCount(ctypes.byref(count)) == 0 and count.value > 0
+
+
+@cache
+def preload_cuda(data):
+    ort.preload_dlls(directory=str(cuda_libraries(data)))
+
+
+def session(path, device="CPU", threads=4):
     options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+    options.intra_op_num_threads = threads
+    if device == "CUDA":
+        preload_cuda(path.parent)
+    return ort.InferenceSession(
+        str(path), options, providers=[f"{device}ExecutionProvider"], enable_fallback=False
+    )
 
 
 def infer(model, pixels):
@@ -123,6 +157,13 @@ class Models:
     def __init__(self, data):
         self.data = data
         self.active_model = None
+        self.device = "CPU"
+        self.threads = 4
+
+    def configure_yolo(self, run):
+        if (run.device, run.threads) != (self.device, self.threads):
+            self.device, self.threads = run.device, run.threads
+            self.active_model = None
 
     @cached_property
     def faces(self):
@@ -132,7 +173,7 @@ class Models:
     def load_detector(self, model):
         path = self.data / model
         export_detector(self.data, path.with_suffix(".pt"))
-        self.yolo = session(path)
+        self.yolo = session(path, self.device, self.threads)
         self.labels = detector_names(self.yolo)
         self.active_model = model
 

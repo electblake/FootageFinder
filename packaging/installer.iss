@@ -106,6 +106,10 @@ begin
   StringChangeEx(Suffix, '.', '_', True);
   Toolkit := GetEnv('CUDA_PATH_V' + Suffix);
   Caption := 'CUDA ' + Version;
+  if Build = 'cu130' then
+    Caption := Caption + ' (export and inference)'
+  else
+    Caption := Caption + ' (export only)';
   if ((ExtractFileName(Home) = 'v' + Version) and FileExists(Home + '\bin\nvcc.exe')) or
      ((ExtractFileName(Path) = 'v' + Version) and FileExists(Path + '\bin\nvcc.exe')) or
      ((Toolkit <> '') and FileExists(Toolkit + '\bin\nvcc.exe')) then
@@ -127,8 +131,8 @@ var
   Build: String;
   I: Integer;
 begin
-  Backend := CreateInputOptionPage(wpSelectDir, 'PyTorch for YOLO export',
-    'Choose one Windows x64 build. Media analysis uses ONNX Runtime on CPU.',
+  Backend := CreateInputOptionPage(wpSelectDir, 'YOLO runtime',
+    'Choose a Windows x64 build.',
     'Setup downloads Python, packages and InsightFace models for non-commercial research.' + #13#10 +
     'CUDA builds require a compatible NVIDIA driver and several GB of disk space.', True, False);
   Builds[Backend.Add('CPU')] := 'cpu';

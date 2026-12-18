@@ -45,7 +45,7 @@ from .activity import Activity, LoadRate, Trace
 from .catalog import DATA, in_sources
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
-from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL, POSE_MODELS
+from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL, POSE_MODELS, cuda_available
 from .poses import Poses
 from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog
 from .preview import PreviewDetails
@@ -56,6 +56,7 @@ from .subdirs import Subdirs
 from .themes import ThemeDialog
 from .updates import UpdateDialog
 from .workers import Grouper, Indexer, Worker
+from .yolo import YoloControls
 
 CONFIG = user_config_path("FootageFinder", appauthor=False)
 
@@ -85,7 +86,7 @@ class Window(QMainWindow):
     deleteRequested = Signal(object, object, object)
     regroupRequested = Signal(int)
     nameRequested = Signal(object, str)
-    scanRequested = Signal(object, object, int, int, str, float, int, int, object, bool)
+    scanRequested = Signal(object, object, int, int, object, float, int, int, object, bool)
     queryRequested = Signal(object, object)
     closing = Signal()
 
@@ -286,6 +287,14 @@ class Window(QMainWindow):
             self.labels, self.preference("poses/model", "yolo11n-pose.onnx"),
             self.preference("poses/distance", 12),
         )
+        cuda = cuda_available(data)
+        for panel in (self.labels, self.poses):
+            panel.yolo = YoloControls(cuda)
+            panel.layout().insertWidget(2, panel.yolo)
+        self.labels.yolo.sync_with(self.poses.yolo)
+        device = self.labels.yolo.device
+        device.setCurrentIndex(device.findData(self.preference("yolo/device", "Auto")))
+        self.labels.yolo.threads.setValue(self.preference("yolo/threads", 4))
         panels = {
             "Casting": self.casting_panel,
             "Labels": self.labels,
@@ -695,6 +704,7 @@ class Window(QMainWindow):
         self.pack_action.setEnabled(False)
         self.scan_roots = self.sources.enabled_roots()
         model = self.poses.detector.currentData() if "poses" in processors else self.labels.detector.currentData()
+        yolo = self.labels.yolo.run(model)
         self.update_subdirs()
         self.scan_trace(
             f"start sources={len(self.scan_roots)} frames={self.sources.frame_count.value()} "
@@ -710,7 +720,7 @@ class Window(QMainWindow):
             self.stop,
             self.distance.value(),
             self.sources.frame_count.value(),
-            model,
+            yolo,
             self.applied_confidence,
             self.face_threads.value(),
             self.sources.scan_threads.value(),
@@ -1380,6 +1390,8 @@ class Window(QMainWindow):
         super().closeEvent(event)
 
     def save_models(self):
+        self.settings.setValue("yolo/device", self.labels.yolo.device.currentData())
+        self.settings.setValue("yolo/threads", self.labels.yolo.threads.value())
         self.settings.setValue("poses/customModels", sorted(self.labels.pose_models - POSE_MODELS))
         self.settings.setValue("poses/model", self.poses.detector.currentData())
         self.settings.setValue("poses/distance", self.poses.distance.value())

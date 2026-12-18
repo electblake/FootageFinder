@@ -386,7 +386,7 @@ class Colors(FilterPanel):
 
 
 class Labels(FilterPanel):
-    requested = Signal(int, str, str, str)
+    requested = Signal(int, str, str, object)
     models_changed = Signal()
 
     def __init__(self, data, enabled, current, settings):
@@ -478,7 +478,7 @@ class Labels(FilterPanel):
             self.media["media"],
             self.media["path"],
             self.media["kind"],
-            self.detector.currentData(),
+            self.yolo.run(self.detector.currentData()),
         )
 
     def set_index(self, index):

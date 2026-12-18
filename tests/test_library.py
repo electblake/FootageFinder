@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image
 
 from footagefinder.catalog import DATA, Catalog, discover, features, segment_frame
-from footagefinder.models import Models, OBJECT_MODEL
+from footagefinder.models import Models, OBJECT_MODEL, YoloRun
 from footagefinder.search import Library, PoseTree, Query
 
 
@@ -45,6 +45,21 @@ def write_clip(path):
 
 
 class LibraryTest(unittest.TestCase):
+    def test_yolo_session_settings(self):
+        models = Models(DATA)
+        models.configure_yolo(YoloRun(OBJECT_MODEL, "CPU", 2))
+        models.load_detector(OBJECT_MODEL)
+        self.assertEqual(models.yolo.get_session_options().intra_op_num_threads, 2)
+        self.assertEqual(models.yolo.get_providers(), ["CPUExecutionProvider"])
+        models.configure_yolo(YoloRun(OBJECT_MODEL, "CPU", 2))
+        self.assertEqual(models.active_model, OBJECT_MODEL)
+        models.configure_yolo(YoloRun(OBJECT_MODEL, "CPU", 0))
+        self.assertIsNone(models.active_model)
+        models.load_detector(OBJECT_MODEL)
+        self.assertEqual(models.yolo.get_session_options().intra_op_num_threads, 0)
+        models.configure_yolo(YoloRun(OBJECT_MODEL, "CUDA", 0))
+        self.assertIsNone(models.active_model)
+
     def test_pose_tree_separates_posture_from_position_and_duplicates(self):
         standing = standing_pose()
         shifted = standing * [2, 2, 1] + [70, 14, 0]

@@ -30,9 +30,9 @@ class Indexer(QObject):
         self.catalog = None
         self.paths = []
 
-    @Slot(object, object, int, int, str, float, int, int, object, bool)
+    @Slot(object, object, int, int, object, float, int, int, object, bool)
     def scan(
-        self, roots, stop, distance, frame_count, model, face_confidence, face_threads,
+        self, roots, stop, distance, frame_count, yolo, face_confidence, face_threads,
         scan_threads, processors, missing_only,
     ):
         self.face_threads = face_threads
@@ -41,7 +41,8 @@ class Indexer(QObject):
             self.catalog = Catalog(self.data, in_memory=self.in_memory)
         self.catalog.processors = processors
         self.catalog.missing_only = missing_only
-        self.catalog.object_model = model
+        self.catalog.object_model = yolo.model
+        self.scan_yolo = yolo
         self.catalog.face_confidence = face_confidence
         self.stop = stop
         self.distance = distance
@@ -118,6 +119,8 @@ class Indexer(QObject):
     def advance(self, stop):
         if stop is not self.stop:
             return
+        if self.catalog.processors & {"objects", "poses"}:
+            self.catalog.models.configure_yolo(self.scan_yolo)
         faces = FaceQueue(self.catalog, self.face_threads)
         with ThreadPoolExecutor(max_workers=self.scan_threads) as pool:
             while self.pending and not stop.is_set():
@@ -220,14 +223,16 @@ class Indexer(QObject):
         self.catalog.name_group(face_ids, name)
         self.snapshot()
 
-    @Slot(int, str, str, str)
-    def relabel(self, media, path, kind, model):
-        self.catalog.relabel(media, path, kind, model)
+    @Slot(int, str, str, object)
+    def relabel(self, media, path, kind, yolo):
+        self.catalog.models.configure_yolo(yolo)
+        self.catalog.relabel(media, path, kind, yolo.model)
         self.snapshot()
 
-    @Slot(int, str, str, str)
-    def pose_selected(self, media, path, kind, model):
-        self.catalog.relabel(media, path, kind, model, poses=True)
+    @Slot(int, str, str, object)
+    def pose_selected(self, media, path, kind, yolo):
+        self.catalog.models.configure_yolo(yolo)
+        self.catalog.relabel(media, path, kind, yolo.model, poses=True)
         self.snapshot()
 
     @Slot()
