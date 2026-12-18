@@ -210,7 +210,6 @@ version = "0.18.2"
 source = { editable = "." }
 dependencies = [
     { name = "av" },
-    { name = "huggingface-hub" },
     { name = "numpy" },
     { name = "onnxruntime", marker = "platform_machine != 'AMD64' or sys_platform != 'win32'" },
     { name = "onnxruntime-gpu", marker = "platform_machine == 'AMD64' and sys_platform == 'win32'" },
@@ -230,7 +229,6 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "av", specifier = ">=19.1.0" },
-    { name = "huggingface-hub", specifier = ">=0.36.2" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "onnxruntime", marker = "platform_machine != 'AMD64' or sys_platform != 'win32'", specifier = ">=1.32.0" },
     { name = "onnxruntime-gpu", marker = "platform_machine == 'AMD64' and sys_platform == 'win32'", specifier = "==1.32.0" },

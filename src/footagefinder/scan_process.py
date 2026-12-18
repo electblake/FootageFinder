@@ -59,7 +59,7 @@ class ScanTasks:
         windows = audio_windows(path)
         for first in windows:
             if not hasattr(self, "classifier") or self.classifier.prompts != prompts:
-                self.classifier = Clap(prompts)
+                self.classifier = Clap(self.data, prompts)
             return self.classifier.classify(chain([first], windows))
         return {}
 

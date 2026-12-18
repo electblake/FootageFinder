@@ -6,8 +6,7 @@ from scipy.special import softmax
 
 from .models import session
 
-MODEL = "Xenova/clap-htsat-unfused"
-REVISION = "c28f2883575e590e04d3146ff0713c2448d691ba"
+MODEL_DIR = "clap-c28f2883"
 RATE = 48000
 WINDOW = 10 * RATE
 BACKGROUND = ("environmental sounds", "silence")
@@ -37,13 +36,13 @@ def mel_filters():
 
 
 class Clap:
-    def __init__(self, prompts):
-        from huggingface_hub import hf_hub_download
+    def __init__(self, data, prompts):
         from tokenizers import Tokenizer
 
+        folder = data / MODEL_DIR
         self.prompts = prompts
         candidates = dict.fromkeys((*prompts, *BACKGROUND))
-        tokenizer = Tokenizer.from_file(hf_hub_download(MODEL, "tokenizer.json", revision=REVISION))
+        tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
         tokenizer.enable_padding(pad_id=tokenizer.token_to_id("<pad>"), pad_token="<pad>")
         tokens = tokenizer.encode_batch([f"This is a sound of {p}." for p in candidates])
         self.text = {
@@ -52,7 +51,7 @@ class Clap:
         }
         self.filters = mel_filters()
         self.window = np.hanning(1025)[:-1]
-        self.model = session(hf_hub_download(MODEL, "onnx/model_fp16.onnx", revision=REVISION))
+        self.model = session(folder / "model_fp16.onnx")
 
     def features(self, audio):
         # Repeat complete copies of short clips, then zero-pad the remainder.

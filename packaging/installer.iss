@@ -5,6 +5,8 @@
 #define MyAppName "FootageFinder"
 #define FaceDir "{%USERPROFILE}\.insightface\models\buffalo_l"
 #endif
+#define ClapURL "https://huggingface.co/Xenova/clap-htsat-unfused/resolve/c28f2883575e590e04d3146ff0713c2448d691ba"
+#define ClapDir "{localappdata}\" + MyAppName + "\clap-c28f2883"
 #define MyStageDir "..\build\installer"
 #define AppIcon "..\assets\FootageFinder-icon-light.ico"
 #define Launcher "{localappdata}\" + MyAppName + "\venv\Scripts\pythonw.exe"
@@ -40,6 +42,8 @@ ChangesAssociations=yes
 Source: "{#AppIcon}"; DestDir: "{app}"; DestName: "FootageFinder.ico"; Flags: ignoreversion
 Source: "https://api.nuget.org/v3-flatcontainer/python/3.12.10/python.3.12.10.nupkg"; DestDir: "{app}\runtime"; DestName: "python.zip"; ExternalSize: 39200793; Hash: "0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8"; Flags: external download extractarchive ignoreversion recursesubdirs createallsubdirs
 Source: "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip"; DestDir: "{#FaceDir}"; DestName: "buffalo_l.zip"; ExternalSize: 341268726; Hash: "80ffe37d8a5940d59a7384c201a2a38d4741f2f3c51eef46ebb28218a7b0ca2f"; Excludes: "genderage.onnx,2d106det.onnx,1k3d68.onnx"; Flags: external download extractarchive ignoreversion recursesubdirs createallsubdirs uninsneveruninstall; Check: NeedFaces
+Source: "{#ClapURL}/onnx/model_fp16.onnx"; DestDir: "{#ClapDir}"; DestName: "model_fp16.onnx"; ExternalSize: 311602756; Hash: "9ec27913c473d8ce6367cc40376c27b79899248009d8f6f2ad62110abdcf6124"; Flags: external download onlyifdoesntexist
+Source: "{#ClapURL}/tokenizer.json"; DestDir: "{#ClapDir}"; DestName: "tokenizer.json"; ExternalSize: 2108774; Hash: "dc239041d98de27ffc3975473a1a23e3db4c937b23c138c38bbc66588bd247e5"; Flags: external download onlyifdoesntexist
 Source: "{#MyStageDir}\bootstrap.pyz"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyStageDir}\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyStageDir}\app-wheel.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -133,7 +137,7 @@ var
 begin
   Backend := CreateInputOptionPage(wpSelectDir, 'YOLO runtime',
     'Choose a Windows x64 build.',
-    'Setup downloads Python, packages and InsightFace models for non-commercial research.' + #13#10 +
+    'Setup downloads Python, packages, CLAP and InsightFace models for non-commercial research.' + #13#10 +
     'CUDA builds require a compatible NVIDIA driver and several GB of disk space.', True, False);
   Builds[Backend.Add('CPU')] := 'cpu';
   AddCuda('11.8', 'cu118');

@@ -5,7 +5,7 @@
 
 # FootageFinder
 
-Find photos and videos in your local library by face, label, color, video quality or visual similarity.
+Find photos and videos in your local library by face, label, audio, color, video quality or visual similarity.
 
 [Download FootageFinder-Windows-x64-Setup-0.18.2.exe](https://github.com/electblake/FootageFinder/releases/download/v0.18.2/FootageFinder-Windows-x64-Setup-0.18.2.exe) (online installer)
 
@@ -53,7 +53,7 @@ Opening folders or clicking **Refresh Media** loads photos, video samples, previ
 
 In **Audio → Manage Audio Model**, add or delete rows and double-click a label or prompt to edit it. The defaults are Talking, Music, Laughter and Applause. Use a short description like “people cheering”. CLAP compares all prompts with environmental sounds and silence in 10-second windows and saves each prompt’s highest score. After changing the prompt set, run **Detect Audio** again. Renaming labels or changing **Minimum score** (default 0.50) reuses saved scores. Click a label to include matches or Ctrl-click to exclude them.
 
-Audio detection uses the same Xenova CLAP HTSAT unfused FP16 model as FastVideoAssembly’s CPU mode. The first run downloads the model and tokenizer into the Hugging Face cache if needed. Audio stays on your computer.
+Audio detection uses the same Xenova CLAP HTSAT unfused FP16 model as FastVideoAssembly’s CPU mode. Windows Setup downloads and verifies the CLAP model and tokenizer (about 314 MB total). Audio detection runs offline. Audio stays on your computer.
 
 All three actions include new files in enabled source folders and reuse completed work.
 
