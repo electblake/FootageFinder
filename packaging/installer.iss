@@ -39,6 +39,7 @@ ArchiveExtraction=full
 ChangesAssociations=yes
 
 [Files]
+Source: "..\assets\overlays\*.zip"; DestDir: "{localappdata}\{#MyAppName}\assets\overlays"; Flags: ignoreversion
 Source: "{#AppIcon}"; DestDir: "{app}"; DestName: "FootageFinder.ico"; Flags: ignoreversion
 Source: "https://api.nuget.org/v3-flatcontainer/python/3.12.10/python.3.12.10.nupkg"; DestDir: "{app}\runtime"; DestName: "python.zip"; ExternalSize: 39200793; Hash: "0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8"; Flags: external download extractarchive ignoreversion recursesubdirs createallsubdirs
 Source: "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip"; DestDir: "{#FaceDir}"; DestName: "buffalo_l.zip"; ExternalSize: 341268726; Hash: "80ffe37d8a5940d59a7384c201a2a38d4741f2f3c51eef46ebb28218a7b0ca2f"; Excludes: "genderage.onnx,2d106det.onnx,1k3d68.onnx"; Flags: external download extractarchive ignoreversion recursesubdirs createallsubdirs uninsneveruninstall; Check: NeedFaces

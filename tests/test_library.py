@@ -31,7 +31,7 @@ def raised_arm():
     return pose
 
 
-def write_clip(path):
+def write_clip(path, sticker=None):
     with av.open(str(path), "w") as output:
         stream = output.add_stream("mpeg4", rate=2)
         stream.cctx.width, stream.cctx.height = 160, 120
@@ -39,6 +39,8 @@ def write_clip(path):
         for i in range(14):
             color = "green" if i == 7 else "red" if i < 7 else "blue"
             image = Image.new("RGB", (160, 120), color)
+            if sticker is not None:
+                image.paste(sticker, (88, 26), sticker)
             for packet in stream.encode(av.VideoFrame.from_image(image)):
                 output.mux(packet)
         for packet in stream.encode():

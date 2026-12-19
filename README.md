@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.26.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.26.0/FootageFinder-Windows-x64-Setup-0.26.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.27.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.27.0/FootageFinder-Windows-x64-Setup-0.27.0.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -95,7 +95,15 @@ In **Labels**, select a classification model such as **YOLO11n (ImageNet)**. Use
 
 ## Filter from the preview
 
-Right-click an identity, label, pose or color in the preview to isolate, include or exclude it. Highlighted rows show active filters.
+Right-click an identity, label, pose, overlay or color in the preview to isolate, include or exclude it. Highlighted rows show active filters.
+
+## Find overlays
+
+In **Overlays**, choose **Import packs…** and select one or more ZIPs. The Windows installer includes Google Noto, Microsoft Fluent Flat and Twemoji. Search by sticker name or filename. Different drawings of the same emoji share one result.
+
+Click a sticker to include it or Ctrl+click to exclude it. Choose **Detect Overlays** to scan enabled sources for the selected stickers. Each additional drawing takes more time. Previously scanned photos and frames reuse their scores. Increase **Sensitivity** to include weaker matches or decrease it to reduce false positives. The preview shows the best match score and, for videos, its sample time.
+
+Detection compares upright artwork at several sizes in images up to 960 pixels on the longest side. Small, rotated or translucent stickers may be missed. Increase **Frames per video** and run detection again to look for short appearances.
 
 ## Filter by pose
 

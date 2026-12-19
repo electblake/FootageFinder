@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-18
+
+### Added
+
+- Added **Overlays** to import sticker packs, search for stickers and detect them in photos and sampled video frames. Adjusting **Sensitivity** updates matches without rescanning.
+- Included Google Noto, Microsoft Fluent Flat and Twemoji packs in Windows Setup. The preview shows the best match score and the sample time for videos.
+
 ## [0.26.0] - 2026-12-18
 
 ### Added

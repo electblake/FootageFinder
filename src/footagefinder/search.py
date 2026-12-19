@@ -53,6 +53,8 @@ class Query:
     excluded_subdirs: frozenset[Path] = frozenset()
     included_audio: frozenset[int] | None = None
     excluded_audio: frozenset[int] = frozenset()
+    included_overlays: frozenset[int] | None = None
+    excluded_overlays: frozenset[int] = frozenset()
     included_poses: frozenset[str] = frozenset()
     excluded_poses: frozenset[str] = frozenset()
     pose_distance: float = 0.12
@@ -173,6 +175,12 @@ class Batch:
         self.features = {}
         face_media = {face["media"] for face in self.raw_faces}
         sample_times = defaultdict(list)
+        overlays = defaultdict(dict)
+        # SQLite returns seconds from the row supplying the single MAX.
+        for media, key, score, seconds in db.execute("""
+                SELECT media,template,max(score),seconds FROM active_frames
+                JOIN overlay_runs USING(media,seconds) GROUP BY media,template"""):
+            overlays[media][key] = score, seconds
         for media, seconds in db.execute("""SELECT media,seconds FROM visible
                 JOIN video_samples USING(media) ORDER BY media,segment"""):
             sample_times[media].append(seconds)
@@ -189,6 +197,7 @@ class Batch:
             media = item["media"]
             scores = item.pop("scores")
             item["audio"] = json.loads(scores) if scores is not None else None
+            item["overlays"] = overlays[item["media"]]
             item["quality"] = video_keys(item) if item["codec"] is not None else ()
             item["has_faces"] = media in face_media
             item["sample_times"] = sample_times[media]
@@ -505,6 +514,8 @@ class Library(Batch):
             and q.quality.matches(i)
             and (q.included_audio is None or i["media"] in q.included_audio)
             and i["media"] not in q.excluded_audio
+            and (q.included_overlays is None or i["media"] in q.included_overlays)
+            and i["media"] not in q.excluded_overlays
             and (not grouped or self.groups.by_media[str(i["media"])] in allowed)
             and (
                 q.orientation == "All"

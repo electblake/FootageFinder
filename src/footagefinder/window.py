@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
 from . import explorer
 from .activity import Activity, LoadRate, Trace
 from .audio_panel import Audio
+from .overlay_panel import Overlays
 from .catalog import DATA, in_sources
 from .gpu import GpuDialog
 from .grid import CastingGrid, MediaGrid
@@ -92,7 +93,7 @@ class Window(QMainWindow):
     deleteRequested = Signal(object, object, object)
     regroupRequested = Signal(int)
     nameRequested = Signal(object, str)
-    scanRequested = Signal(object, object, int, int, object, float, int, int, object, bool, object)
+    scanRequested = Signal(object, object, int, int, object, float, int, int, object, bool, object, object)
     queryRequested = Signal(object, object)
     closing = Signal()
 
@@ -234,7 +235,7 @@ class Window(QMainWindow):
         self.sort.setCurrentText(self.preference("sort", "Name"))
         self.invert_all = QCheckBox("Invert filters")
         self.invert_all.setToolTip(
-            "Swap included and excluded subdirs, identities, labels, audio, poses, colors, groups and quality filters"
+            "Swap included and excluded subdirs, identities, labels, audio, overlays, poses, colors, groups and quality filters"
         )
         self.grid = MediaGrid()
         self.display.currentTextChanged.connect(self.grid.set_layout)
@@ -328,6 +329,13 @@ class Window(QMainWindow):
         device.setCurrentIndex(device.findData(self.preference("yolo/device", "Auto")))
         self.labels.yolo.threads.setValue(self.preference("yolo/threads", 4))
         self.audio = Audio(self.settings)
+        self.overlays = Overlays(
+            None if no_profile else data / "overlays", self.preference("overlays/sensitivity", 35)
+        )
+        self.overlays.changed.connect(self.overlay_changed)
+        self.overlays.run_all.clicked.connect(
+            lambda: self.scan("Overlay detection", "Detecting overlays", {"overlays"})
+        )
         self.audio.changed.connect(self.refresh)
         self.audio.run_all.clicked.connect(
             lambda: self.scan("Audio detection", "Detecting audio", {"audio"})
@@ -340,6 +348,7 @@ class Window(QMainWindow):
             "Quality": self.quality,
             "Poses": self.poses,
             "Audio": self.audio,
+            "Overlays": self.overlays,
         }
         for name in dict.fromkeys([*self.preference("panelOrder", []), *panels]):
             index = self.tabs.addTab(panels[name], name)
@@ -581,6 +590,10 @@ class Window(QMainWindow):
         self.audio.search.setText(s.value("session/audioSearch", type=str))
         self.audio.included = set(self.preference("session/includedAudio", []))
         self.audio.excluded = set(self.preference("session/excludedAudio", []))
+        self.overlays.included = set(self.preference("session/includedOverlays", []))
+        self.overlays.excluded = set(self.preference("session/excludedOverlays", []))
+        self.overlays.search.setText(s.value("session/overlaySearch", type=str))
+        self.overlays.populate()
         self.poses.included = set(self.preference("session/includedPoses", []))
         self.poses.excluded = set(self.preference("session/excludedPoses", []))
         self.color_filters.search.setText(s.value("session/colorSearch", type=str))
@@ -623,6 +636,7 @@ class Window(QMainWindow):
             "labels": self.labels.list,
             "poses": self.poses.list,
             "audio": self.audio.list,
+            "overlays": self.overlays.list,
             "colors": self.color_filters.list,
             "groups": self.groups.list,
             "quality": self.quality.scroll,
@@ -647,6 +661,9 @@ class Window(QMainWindow):
         s.setValue("session/audioSearch", self.audio.search.text())
         s.setValue("session/includedAudio", sorted(self.audio.included))
         s.setValue("session/excludedAudio", sorted(self.audio.excluded))
+        s.setValue("session/overlaySearch", self.overlays.search.text())
+        s.setValue("session/includedOverlays", sorted(self.overlays.included))
+        s.setValue("session/excludedOverlays", sorted(self.overlays.excluded))
         s.setValue("session/includedPoses", sorted(self.poses.included))
         s.setValue("session/excludedPoses", sorted(self.poses.excluded))
         s.setValue("session/colorSearch", self.color_filters.search.text())
@@ -742,6 +759,7 @@ class Window(QMainWindow):
         for control in (self.sources.refresh_media, self.run_casting):
             control.setEnabled(not active)
         self.audio.processing = active
+        self.overlays.set_processing(active)
         self.audio.manage.setEnabled(not active)
         self.audio.run_all.setEnabled(bool(self.audio.labels) and not active)
         self.labels.processing = active
@@ -791,6 +809,7 @@ class Window(QMainWindow):
             processors,
             missing_only,
             tuple(sorted(self.audio.labels.values())),
+            self.overlays.templates() if "overlays" in processors else {},
         )
 
     def stop_scan(self):
@@ -853,13 +872,14 @@ class Window(QMainWindow):
 
     def loaded(
         self, stop, identities, faces, objects, colors, quality_counts, media_ids,
-        audio_scores, no_identity_count,
+        audio_scores, no_identity_count, overlay_scores,
     ):
         if stop is not self.stop:
             return
         self.active = stop
         self.labels.set_index(objects)
         self.audio.set_scores(audio_scores)
+        self.overlays.set_scores(overlay_scores)
         self.color_filters.set_index(colors)
         self.quality.counts = quality_counts
         self.quality.populate()
@@ -886,6 +906,7 @@ class Window(QMainWindow):
         for name, panel in (
             ("Labels", self.labels),
             ("Audio", self.audio),
+            ("Overlays", self.overlays),
             ("Poses", self.poses),
             ("Colors", self.color_filters),
             ("Groups", self.groups),
@@ -919,6 +940,8 @@ class Window(QMainWindow):
                 excluded_labels=frozenset(self.labels.excluded),
                 included_audio=self.audio.media(self.audio.included) if self.audio.included else None,
                 excluded_audio=self.audio.media(self.audio.excluded),
+                included_overlays=self.overlays.media(self.overlays.included) if self.overlays.included else None,
+                excluded_overlays=self.overlays.media(self.overlays.excluded),
                 included_poses=frozenset(self.poses.included),
                 excluded_poses=frozenset(self.poses.excluded),
                 pose_distance=self.poses.distance.value() / 100,
@@ -1008,9 +1031,13 @@ class Window(QMainWindow):
         else:
             self.grid.scrollToTop()
 
+    def overlay_changed(self):
+        self.selected()
+        self.refresh()
+
     def selected(self):
         item = self.grid.current()
-        self.preview.display(item)
+        self.preview.display(item, self.overlays.details(item["media"]) if item else ())
         self.update_preview_filters()
         self.similar.setEnabled(bool(item))
         self.colors.clear()
@@ -1031,12 +1058,13 @@ class Window(QMainWindow):
         if not item or self.preview.media != item["media"]:
             return
 
-        def targets(people, poses, colors, labels):
+        def targets(people, poses, colors, labels, overlays):
             matches = {
                 ("Identity", face["id"]) for face in item["faces"]
                 if face["person"] in people
             }
             matches.update(("Label", key) for key in item["detections"] if key in labels)
+            matches.update(("Overlay", key) for key in overlays)
             matches.update(
                 ("Color", key) for key in item["color_keys"]
                 if key in self.color_filters.representative
@@ -1054,8 +1082,10 @@ class Window(QMainWindow):
             return matches
 
         self.preview.show_filters(
-            targets(self.included_people, self.poses.included, self.color_filters.included, self.labels.included),
-            targets(self.cast.cards.excluded, self.poses.excluded, self.color_filters.excluded, self.labels.excluded),
+            targets(self.included_people, self.poses.included, self.color_filters.included,
+                    self.labels.included, self.overlays.included),
+            targets(self.cast.cards.excluded, self.poses.excluded, self.color_filters.excluded,
+                    self.labels.excluded, self.overlays.excluded),
         )
 
     def show_cast(self):
@@ -1317,7 +1347,10 @@ class Window(QMainWindow):
                 self.set_identity_filter(self.face_by_id[key], action == "Exclude")
             return
 
-        panel = {"Color": self.color_filters, "Label": self.labels, "Pose": self.poses}[kind]
+        panel = {
+            "Color": self.color_filters, "Label": self.labels,
+            "Pose": self.poses, "Overlay": self.overlays,
+        }[kind]
         if panel is self.color_filters:
             key = panel.representative[key]
         if action == "Isolate":
@@ -1405,6 +1438,7 @@ class Window(QMainWindow):
             QSignalBlocker(self.subdirs),
             QSignalBlocker(self.labels),
             QSignalBlocker(self.audio),
+            QSignalBlocker(self.overlays),
             QSignalBlocker(self.poses),
             QSignalBlocker(self.color_filters),
             QSignalBlocker(self.groups),
@@ -1413,6 +1447,7 @@ class Window(QMainWindow):
             self.subdirs.swap()
             self.labels.swap()
             self.audio.swap()
+            self.overlays.swap()
             self.poses.swap()
             self.color_filters.swap()
             self.groups.swap()
@@ -1558,6 +1593,7 @@ class Window(QMainWindow):
             thread.wait()
         if self.settings is not None:
             self.save_profile()
+        self.overlays.release_packs()
         super().closeEvent(event)
 
     def save_models(self):
@@ -1565,6 +1601,7 @@ class Window(QMainWindow):
         self.settings.setValue("yolo/threads", self.labels.yolo.threads.value())
         self.settings.setValue("poses/customModels", sorted(self.labels.pose_models - POSE_MODELS))
         self.settings.setValue("audio/threshold", self.audio.threshold.value())
+        self.settings.setValue("overlays/sensitivity", self.overlays.sensitivity.value())
         self.settings.setValue("poses/model", self.poses.detector.currentData())
         self.settings.setValue("poses/distance", self.poses.distance.value())
         self.settings.setValue("labels/enabled", self.labels.enabled)

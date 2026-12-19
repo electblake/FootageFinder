@@ -73,16 +73,18 @@ class Indexer(QObject):
         self.restored.emit(stop, self.paths)
         self.snapshot()
 
-    @Slot(object, object, int, int, object, float, int, int, object, bool, object)
+    @Slot(object, object, int, int, object, float, int, int, object, bool, object, object)
     def scan(
         self, roots, stop, distance, frame_count, yolo, face_confidence, face_threads,
-        scan_threads, processors, missing_only, audio_prompts,
+        scan_threads, processors, missing_only, audio_prompts, overlays,
     ):
         self.face_threads = face_threads
         self.scan_threads = scan_threads
         self.begin(roots, stop, distance)
         self.catalog.processors = processors
         self.catalog.audio_prompts = audio_prompts
+        self.catalog.overlay_keys = set(overlays)
+        self.overlays = overlays
         self.catalog.missing_only = missing_only
         self.catalog.object_model = yolo.model
         self.catalog.pose_model = yolo.pose_model
@@ -162,6 +164,8 @@ class Indexer(QObject):
             if first:
                 self.start_tasks(cleanup)
                 self.plan_scan(stop)
+                if not stop.is_set() and "overlays" in self.catalog.processors:
+                    self.catalog.tasks.configure_overlays(self.overlays)
                 if not stop.is_set() and self.catalog.processors & {"objects", "poses"}:
                     self.catalog.models.configure_yolo(self.scan_yolo)
             else:
@@ -316,7 +320,7 @@ class Grouper(QObject):
 
 
 class Worker(QObject):
-    loaded = Signal(object, object, object, object, object, object, object, object, int)
+    loaded = Signal(object, object, object, object, object, object, object, object, int, object)
     results = Signal(object, object, object, object, object, object)
     cluster = Signal(object, object)
 
@@ -398,6 +402,7 @@ class Worker(QObject):
             set(self.library.features),
             [(i["media"], i["audio"]) for i in self.library.items if i["audio"]],
             len(self.library.people[NO_IDENTITY]),
+            [(i["media"], i["overlays"]) for i in self.library.items if i["overlays"]],
         )
 
     @Slot(object, object)

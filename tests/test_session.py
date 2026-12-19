@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from threading import Barrier, Event, get_ident
 from time import monotonic
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import numpy as np
 from PIL import Image
@@ -320,6 +321,63 @@ class SessionTest(unittest.TestCase):
             confirmation.assert_called_once()
             self.assertIn("Open in FootageFinder", w.activity.output.toPlainText())
             self.assertIn("registered key=Drive command=test-command", w.activity.output.toPlainText())
+
+    def test_overlay_filters(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "media"
+        source.mkdir()
+        packs = Path(__file__).parents[1] / "assets" / "overlays"
+        with ZipFile(packs / "Twemoji.zip") as archive:
+            sticker = Image.open(BytesIO(archive.read("images/face with tears of joy -- 1f602.png")))
+        photo = Image.new("RGB", (240, 180), "#47708b")
+        photo.save(source / "plain.png")
+        photo.paste(sticker, (7, 89), sticker)
+        photo.save(source / "photo.png")
+        write_clip(source / "clip.mp4", sticker.resize((42, 42)))
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        panel = w.overlays
+        w.tabs.setCurrentWidget(panel)
+        panel.import_packs([packs / "Twemoji.zip", packs / "Google-Noto.zip"])
+        panel.search.setText("TEARS OF JOY")
+        self.assertIn("1f602", panel.model.keys)
+        panel.toggle("1f602", False)
+        self.assertEqual(len(panel.templates()), 2)
+        panel.run_all.click()
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
+        self.assertEqual({Path(i["path"]).name for i in w.grid.cards.items}, {"photo.png", "clip.mp4"})
+        self.assertEqual(panel.counts["1f602"], 2)
+        video = next(i for i, item in enumerate(w.grid.cards.items) if item["kind"] == "Video")
+        w.grid.setCurrentIndex(w.grid.cards.index(video))
+        table = w.preview.table
+        (cell,) = table.findItems("Overlay", Qt.MatchExactly)
+        value = table.item(cell.row(), 1)
+        self.assertIn("Included · face with tears of joy", value.text())
+        self.assertIn(" at ", value.text())
+        panel.sensitivity.setValue(0)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 0)
+        panel.sensitivity.setValue(35)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 2)
+        panel.run_all.click()
+        self.wait_for(lambda: not w.scanning)
+        self.assertEqual(w.scan_counts, (3, 3, 0))
+        panel.toggle("1f602", True)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 1)
+        self.assertEqual(Path(w.grid.cards.items[0]["path"]).name, "plain.png")
+        panel.clear.click()
+        self.wait_for(lambda: w.grid.cards.rowCount() == 3)
+        panel.sensitivity.setValue(36)
+        panel.toggle("1f602", False)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 2)
+        w.close()
+        restored = self.open_window([])
+        self.addCleanup(restored.close)
+        self.wait_for(lambda: restored.grid.cards.rowCount() == 2)
+        self.assertEqual(restored.overlays.sensitivity.value(), 36)
+        self.assertEqual(restored.overlays.search.text(), "TEARS OF JOY")
+        self.assertEqual(restored.overlays.included, {"1f602"})
+        self.assertEqual(len(restored.overlays.templates()), 2)
 
     def test_audio_labels_and_filters(self):
         self.use_local_tasks()
@@ -1241,7 +1299,7 @@ class SessionTest(unittest.TestCase):
 
         with patch.object(indexer, "index_batch", fail_batch):
             with self.assertRaisesRegex(RuntimeError, "inference failed"):
-                indexer.scan({}, Event(), 50, 1, YoloRun(None, "CPU", 1), 0.5, 1, 1, set(), False, ())
+                indexer.scan({}, Event(), 50, 1, YoloRun(None, "CPU", 1), 0.5, 1, 1, set(), False, (), {})
         self.addCleanup(indexer.catalog.db.close)
         self.assertFalse(workers[0].is_alive())
         self.assertEqual(released.count(), 1)

@@ -59,6 +59,23 @@ class ScanTasks:
             self.samples.close()
         return sample
 
+    def configure_overlays(self, templates):
+        from .overlays import Matcher
+
+        self.matcher = Matcher(templates)
+
+    def overlays(self, path, sample, keys):
+        import cv2
+        import numpy as np
+
+        if sample is None:
+            photo = self._catalog.still_image(path)
+            photo.thumbnail((960, 960))
+            frame = cv2.cvtColor(np.asarray(photo), cv2.COLOR_RGB2BGR)
+        else:
+            frame = cv2.imdecode(np.frombuffer(sample, np.uint8), cv2.IMREAD_COLOR)
+        return list(self.matcher.detect(frame, keys))
+
     def audio(self, path, prompts):
         from .audio import Clap, audio_windows
 
@@ -108,5 +125,5 @@ class ScanManager(BaseManager):
 ScanManager.register(
     "tasks", ScanTasks,
     exposed=("discover", "stat", "digest", "encoding", "preview", "image", "sample",
-             "audio", "configure_yolo", "objects", "poses", "faces"),
+             "audio", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces"),
 )

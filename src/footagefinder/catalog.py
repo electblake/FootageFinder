@@ -59,6 +59,10 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS media(
  id INTEGER PRIMARY KEY, digest BLOB UNIQUE, kind TEXT, width INTEGER, height INTEGER,
  duration REAL, thumb BLOB, features BLOB, palette TEXT);
+CREATE TABLE IF NOT EXISTS overlay_runs(
+ media INTEGER REFERENCES media, seconds REAL, template TEXT, score REAL,
+ x REAL, y REAL, width REAL, height REAL,
+ PRIMARY KEY(media,seconds,template)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS audio_runs(
  media INTEGER PRIMARY KEY REFERENCES media, prompts TEXT NOT NULL, scores TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS video_encoding(
@@ -645,6 +649,23 @@ class Catalog:
                 self.db.execute(
                     "INSERT OR REPLACE INTO files VALUES(?,?,?,?)", (*file.key, media)
                 )
+            if "overlays" in self.processors:
+                for seconds, keys in self.pending_overlays(media, video):
+                    sample = None
+                    if video:
+                        sample = self.db.execute(
+                            "SELECT image FROM video_frames WHERE media=? AND seconds=?",
+                            (media, seconds),
+                        ).fetchone()[0]
+                    results = scan_result(pool.submit(self.tasks.overlays, path, sample, keys), stop)
+                    if stop.is_set():
+                        self.db.rollback()
+                        return False
+                    self.db.executemany(
+                        "INSERT INTO overlay_runs VALUES(?,?,?,?,?,?,?,?)",
+                        ((media, seconds, key, *hit) for key, hit in results),
+                    )
+                    changed = True
             if video and "audio" in self.processors and not self.audio_cached(media):
                 job = pool.submit(self.tasks.audio, path, self.audio_prompts)
                 scores = scan_result(job, stop)
@@ -687,6 +708,20 @@ class Catalog:
                         rgb = np.asarray(image)
                 changed |= faces.submit(media, seconds, rgb, scale, previous)
         return changed
+
+    def pending_overlays(self, media, video):
+        times = [0]
+        if video:
+            times = [r[0] for r in self.db.execute(
+                "SELECT DISTINCT seconds FROM video_samples WHERE media=?", (media,)
+            )]
+        for seconds in times:
+            done = {r[0] for r in self.db.execute(
+                "SELECT template FROM overlay_runs WHERE media=? AND seconds=?", (media, seconds)
+            )}
+            missing = self.overlay_keys - done
+            if missing:
+                yield seconds, missing
 
     def audio_cached(self, media):
         return self.db.execute(
@@ -739,6 +774,9 @@ class Catalog:
             ).fetchone()
             if (
                 hit
+                and ("overlays" not in self.processors or not any(
+                    self.pending_overlays(hit["media"], path.suffix.lower() in VIDEOS)
+                ))
                 and ("audio" not in self.processors or path.suffix.lower() in IMAGES
                      or self.audio_cached(hit["media"]))
                 and ("faces" not in self.processors or not self.pending_faces(hit["media"]))

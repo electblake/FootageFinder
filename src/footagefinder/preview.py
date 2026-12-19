@@ -221,7 +221,7 @@ class PreviewDetails(QDockWidget):
                 part.setData(Qt.BackgroundRole, background)
                 part.setData(Qt.ForegroundRole, foreground)
 
-    def display(self, item):
+    def display(self, item, overlays=()):
         offset = self.table.verticalScrollBar().value()
         self.table.setRowCount(0)
         source = (item["path"], item["modified"]) if item else None
@@ -287,6 +287,11 @@ class PreviewDetails(QDockWidget):
             if video:
                 text += f" at {seconds:.3f} s"
             self.add(f"Label × {count}", text).setData(Qt.UserRole, ("Label", label))
+        for key, name, score, seconds, icon in overlays:
+            text = f"{name} ({score:.1%})"
+            if video:
+                text += f" at {seconds:.3f} s"
+            self.add("Overlay", text, icon).setData(Qt.UserRole, ("Overlay", key))
         for i, rgb in enumerate(item["colors"], 1):
             color = QColor(*rgb)
             key = color.name().upper()
