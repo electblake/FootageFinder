@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-18
+
 ### Added
 
 - Added **Saved analysis frame quality** in **Source folders** with five presets from **Best** to **Fastest**. FootageFinder remembers the selection between sessions.
