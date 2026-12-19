@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added **Saved analysis frame quality** in **Source folders** with five presets from **Best** to **Fastest**. FootageFinder remembers the selection between sessions.
+
+### Changed
+
+- Lowered the default JPEG quality for newly saved video frames from 92 to 85. The **High** preset keeps the 960 px limit on the longest edge. Previously saved frames remain unchanged.
+
 ## [0.27.0] - 2026-12-18
 
 ### Added

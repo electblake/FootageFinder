@@ -23,6 +23,14 @@ from .models import DEFAULT_FACE_CONFIDENCE, OBJECT_MODEL, POSE_MODEL, Models
 from .scan_process import ScanTasks
 
 DATA = user_data_path("FootageFinder", appauthor=False)
+FRAME_QUALITY = {
+    "Best": (960, 92),
+    "High": (960, 85),
+    "Medium": (800, 80),
+    "Low": (640, 75),
+    "Fastest": (480, 70),
+}
+DEFAULT_FRAME_QUALITY = "High"
 IMAGES = {
     ".jpg",
     ".jpeg",
@@ -152,15 +160,16 @@ def scan_result(job, stop):
     return job.result()
 
 
-def video_samples(path, count, keyframes):
+def video_samples(path, count, keyframes, frame_quality):
+    edge, quality = FRAME_QUALITY[frame_quality]
     with av.open(str(path)) as video:
         stream = video.streams.video[0]
         duration = float(stream.duration * stream.time_base)
         for index in range(count):
             frame, seconds = segment_frame(video, stream, index, count, keyframes)
             image = frame.to_image()
-            image.thumbnail((960, 960))
-            yield (frame.width, frame.height), seconds, jpeg(image, quality=92), duration
+            image.thumbnail((edge, edge))
+            yield (frame.width, frame.height), seconds, jpeg(image, quality=quality), duration
 
 
 def still_image(path):
@@ -287,6 +296,7 @@ class Catalog:
             data.mkdir(parents=True, exist_ok=True)
         self.data = data
         self.tasks = ScanTasks(data)
+        self.frame_quality = DEFAULT_FRAME_QUALITY
         self.processors = {"faces", "objects"}
         self.missing_only = False
         self.object_model = OBJECT_MODEL
@@ -438,7 +448,8 @@ class Catalog:
         self.db.execute("DELETE FROM video_samples WHERE media=?", (media,))
         vectors = []
         for index in range(count):
-            sample = scan_result(pool.submit(self.tasks.sample, path, index, count), stop)
+            job = pool.submit(self.tasks.sample, path, index, count, self.frame_quality)
+            sample = scan_result(job, stop)
             if stop.is_set():
                 return False
             frame_size, seconds, blob, duration = sample

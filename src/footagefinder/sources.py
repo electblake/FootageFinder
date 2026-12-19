@@ -5,6 +5,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QDockWidget,
     QFileDialog,
     QFormLayout,
@@ -17,6 +18,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from .catalog import FRAME_QUALITY
 
 
 def open_folder(path):
@@ -83,7 +86,7 @@ class SourceFolders(QDockWidget):
     changed = Signal()
     subdirs_changed = Signal()
 
-    def __init__(self, parent, folders, direct_only, disabled, frames, scan_threads):
+    def __init__(self, parent, folders, direct_only, disabled, frames, scan_threads, frame_quality):
         super().__init__("Source folders", parent)
         self.setObjectName("SourceFolders")
         body = QWidget()
@@ -125,6 +128,15 @@ class SourceFolders(QDockWidget):
         )
         form = QFormLayout()
         form.addRow("Frames per video", self.frame_count)
+        self.frame_quality = QComboBox()
+        self.frame_quality.addItems(list(FRAME_QUALITY))
+        self.frame_quality.setCurrentText(frame_quality)
+        self.frame_quality.setToolTip(
+            "Applies to new video frames only. Saved frames are reused.\n"
+            "Maximum long edge and JPEG quality\n"
+            + "\n".join(f"{name} — {edge} px, {quality}" for name, (edge, quality) in FRAME_QUALITY.items())
+        )
+        form.addRow("Saved analysis frame quality", self.frame_quality)
         self.scan_threads = QSpinBox()
         self.scan_threads.setRange(1, 64)
         self.scan_threads.setValue(scan_threads)

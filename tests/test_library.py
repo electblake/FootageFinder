@@ -31,14 +31,14 @@ def raised_arm():
     return pose
 
 
-def write_clip(path, sticker=None):
+def write_clip(path, sticker=None, size=(160, 120)):
     with av.open(str(path), "w") as output:
         stream = output.add_stream("mpeg4", rate=2)
-        stream.cctx.width, stream.cctx.height = 160, 120
+        stream.cctx.width, stream.cctx.height = size
         stream.cctx.pix_fmt = "yuv420p"
         for i in range(14):
             color = "green" if i == 7 else "red" if i < 7 else "blue"
-            image = Image.new("RGB", (160, 120), color)
+            image = Image.new("RGB", size, color)
             if sticker is not None:
                 image.paste(sticker, (88, 26), sticker)
             for packet in stream.encode(av.VideoFrame.from_image(image)):
@@ -278,6 +278,26 @@ class LibraryTest(unittest.TestCase):
             paths = [path for path, _ in discover(root, Event(), recursive=False)]
             scan.assert_called_once_with(root)
         self.assertEqual(paths, [root / "photo.jpg"])
+
+    def test_saved_frame_quality(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        write_clip(root / "clip.mp4", size=(1280, 720))
+        for preset, edge, quality in (
+            ("Best", 960, 92), ("High", 960, 85), ("Medium", 800, 80),
+            ("Low", 640, 75), ("Fastest", 480, 70),
+        ):
+            with self.subTest(preset=preset):
+                catalog = Catalog(root / preset)
+                self.addCleanup(catalog.db.close)
+                catalog.processors = set()
+                catalog.frame_quality = preset
+                catalog.scan([root], lambda *_: None, Event())
+                blob, = catalog.db.execute("SELECT image FROM video_frames").fetchone()
+                reference = BytesIO()
+                Image.new("RGB", (8, 8)).save(reference, "JPEG", quality=quality)
+                with Image.open(BytesIO(blob)) as saved, Image.open(reference) as expected:
+                    self.assertEqual(saved.size, (edge, edge * 9 // 16))
+                    self.assertEqual(saved.quantization, expected.quantization)
 
     def test_video_processors_use_only_missing_samples(self):
         root = Path(self.enterContext(TemporaryDirectory()))

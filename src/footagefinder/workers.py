@@ -73,9 +73,9 @@ class Indexer(QObject):
         self.restored.emit(stop, self.paths)
         self.snapshot()
 
-    @Slot(object, object, int, int, object, float, int, int, object, bool, object, object)
+    @Slot(object, object, int, int, str, object, float, int, int, object, bool, object, object)
     def scan(
-        self, roots, stop, distance, frame_count, yolo, face_confidence, face_threads,
+        self, roots, stop, distance, frame_count, frame_quality, yolo, face_confidence, face_threads,
         scan_threads, processors, missing_only, audio_prompts, overlays,
     ):
         self.face_threads = face_threads
@@ -91,6 +91,7 @@ class Indexer(QObject):
         self.scan_yolo = yolo
         self.catalog.face_confidence = face_confidence
         self.frame_count = frame_count
+        self.catalog.frame_quality = frame_quality
         self.advance(stop, first=True)
 
     def plan_scan(self, stop):

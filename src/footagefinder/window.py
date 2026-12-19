@@ -47,7 +47,7 @@ from . import explorer
 from .activity import Activity, LoadRate, Trace
 from .audio_panel import Audio
 from .overlay_panel import Overlays
-from .catalog import DATA, in_sources
+from .catalog import DATA, DEFAULT_FRAME_QUALITY, in_sources
 from .gpu import GpuDialog
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
@@ -93,7 +93,7 @@ class Window(QMainWindow):
     deleteRequested = Signal(object, object, object)
     regroupRequested = Signal(int)
     nameRequested = Signal(object, str)
-    scanRequested = Signal(object, object, int, int, object, float, int, int, object, bool, object, object)
+    scanRequested = Signal(object, object, int, int, str, object, float, int, int, object, bool, object, object)
     queryRequested = Signal(object, object)
     closing = Signal()
 
@@ -200,6 +200,7 @@ class Window(QMainWindow):
         self.sources = SourceFolders(
             self, roots or saved_folders, direct_only, disabled, self.preference("framesPerVideo", 1),
             self.preference("scanThreads", 1),
+            self.preference("frameQuality", DEFAULT_FRAME_QUALITY),
         )
         self.addDockWidget(Qt.LeftDockWidgetArea, self.sources)
         self.resizeDocks([self.sources], [380], Qt.Horizontal)
@@ -802,6 +803,7 @@ class Window(QMainWindow):
             self.stop,
             self.distance.value(),
             self.sources.frame_count.value(),
+            self.sources.frame_quality.currentText(),
             yolo,
             self.applied_confidence,
             self.face_threads.value(),
@@ -1638,6 +1640,7 @@ class Window(QMainWindow):
         self.settings.setValue("casting/faceConfidence", self.face_confidence.value())
         self.settings.setValue("faceDistance", self.distance.value())
         self.settings.setValue("framesPerVideo", self.sources.frame_count.value())
+        self.settings.setValue("frameQuality", self.sources.frame_quality.currentText())
         self.settings.setValue("scanThreads", self.sources.scan_threads.value())
         self.settings.setValue("autoDetectFaces", self.sources.auto_faces.isChecked())
         self.settings.setValue("autoDetectLabels", self.sources.auto_labels.isChecked())

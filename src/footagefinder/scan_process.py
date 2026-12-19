@@ -50,10 +50,12 @@ class ScanTasks:
     def image(self, path):
         return self._catalog.still_image(path)
 
-    def sample(self, path, index, count):
+    def sample(self, path, index, count, frame_quality):
         # The indexer samples one video at a time, in segment order.
         if index == 0:
-            self.samples = self._catalog.video_samples(path, count, self.keyframes.pop(path))
+            self.samples = self._catalog.video_samples(
+                path, count, self.keyframes.pop(path), frame_quality
+            )
         sample = next(self.samples)
         if index + 1 == count:
             self.samples.close()

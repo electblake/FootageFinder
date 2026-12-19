@@ -1299,7 +1299,7 @@ class SessionTest(unittest.TestCase):
 
         with patch.object(indexer, "index_batch", fail_batch):
             with self.assertRaisesRegex(RuntimeError, "inference failed"):
-                indexer.scan({}, Event(), 50, 1, YoloRun(None, "CPU", 1), 0.5, 1, 1, set(), False, (), {})
+                indexer.scan({}, Event(), 50, 1, "High", YoloRun(None, "CPU", 1), 0.5, 1, 1, set(), False, (), {})
         self.addCleanup(indexer.catalog.db.close)
         self.assertFalse(workers[0].is_alive())
         self.assertEqual(released.count(), 1)
@@ -2649,6 +2649,8 @@ os._exit(9)
 
             w = self.open_window([str(source)])
             self.assertEqual(w.sources.frame_count.value(), 1)
+            self.assertEqual(w.sources.frame_quality.currentText(), "High")
+            w.sources.frame_quality.setCurrentText("Low")
             w.sources.frame_count.setValue(10)
             w.grid.setCurrentIndex(w.grid.cards.index(2))
             table = w.preview.table
@@ -2721,6 +2723,7 @@ os._exit(9)
 
             w = self.open_window([])
             self.assertEqual(w.sources.frame_count.value(), 10)
+            self.assertEqual(w.sources.frame_quality.currentText(), "Low")
             self.assertEqual(w.grid.current()["title"], "red.jpg")
             self.assertFalse(w.preview.isVisible())
             w.preview.toggleViewAction().trigger()

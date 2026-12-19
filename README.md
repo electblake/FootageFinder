@@ -54,6 +54,16 @@ Use **Stop** in **Source folders** or **Activity** to terminate the scan, includ
 
 FootageFinder loads models as needed in a separate process for each run. When the run finishes, fails, or stops, the process exits and releases its GPU memory. Closing the app also ends active scan processes. Each new run includes model startup time.
 
+**Saved analysis frame quality** in **Source folders** applies to newly saved video frames. Scans reuse existing frames at their original quality. Smaller presets save space but can make small faces and overlays harder to detect.
+
+| Preset | Maximum long edge | JPEG quality |
+| --- | ---: | ---: |
+| Best | 960 px | 92 |
+| High (default) | 960 px | 85 |
+| Medium | 800 px | 80 |
+| Low | 640 px | 75 |
+| Fastest | 480 px | 70 |
+
 **Scan threads** sets how many files can be hashed, prepared for image previews or read for video bitrate in parallel. It defaults to one and takes effect on the next scan. Higher values can increase memory and disk usage.
 
 Launching FootageFinder without a folder opens the saved catalog without scanning. Click **Refresh Media** to pick up changes or continue an interrupted scan.
