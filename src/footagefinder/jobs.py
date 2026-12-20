@@ -44,6 +44,37 @@ class Job:
             self.cancel()
 
 
+class ItemQueue(Job):
+    """The GUI dispatches one item and accounts for it on worker delivery."""
+
+    def __init__(self, name):
+        super().__init__(name)
+        self.waiting = deque()
+        self.current = None
+
+    def append(self, items):
+        self.waiting.extend(items)
+        self.task.total += len(items)
+
+    def take(self):
+        self.current = self.waiting.popleft()
+        return self.current
+
+    def complete(self):
+        self.task.done += 1
+        self.current = None
+        self.task.step = None
+        self.task.stage = ""
+
+    def clear(self):
+        super().clear()
+        self.waiting.clear()
+
+    def stop(self):
+        super().stop()
+        self.waiting.clear()
+
+
 @dataclass(frozen=True)
 class ScanRequest:
     name: str

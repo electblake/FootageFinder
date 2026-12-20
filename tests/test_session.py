@@ -53,7 +53,7 @@ from footagefinder.grid import MediaGrid, exclusion_brush
 from footagefinder.instance import Instance
 from footagefinder.labels import Colors
 from footagefinder.models import DETECTORS, OBJECT_MODEL, YoloRun
-from footagefinder.pack import PACK_MERGE, PackToFolderDialog, pack_files, pack_groups
+from footagefinder.pack import PACK_MERGE, PackToFolderDialog, pack_file, pack_files, pack_groups
 from footagefinder.preview import PreviewDetails
 from footagefinder.scan_process import ScanManager, ScanTasks
 from footagefinder.search import Library
@@ -921,21 +921,79 @@ class SessionTest(unittest.TestCase):
             path.write_text(name)
             paths.append(path)
         answers = iter(["skip", "replace", "cancel"])
-        recorded = []
-        reports = []
-        complete = pack_files(
-            {root: paths},
-            "Packed",
-            False,
-            lambda *_: next(answers),
-            lambda source, target: recorded.append(source),
-            lambda transferred, message: reports.append(transferred),
-        )
-        self.assertFalse(complete)
-        self.assertEqual(reports, [True, False, True])
-        self.assertEqual(recorded, [paths[0], paths[2]])
+        outcomes = []
+        for item in pack_files({root: paths}, "Packed", False):
+            result = pack_file(item, lambda *_: next(answers))
+            outcomes.append(result)
+            if result == "cancel":
+                break
+        self.assertEqual(outcomes, ["Moved", "skip", "Moved", "cancel"])
         self.assertEqual((root / "Packed" / "clip.mp4").read_text(), "c")
         self.assertEqual([p.exists() for p in paths], [False, True, False, True, True])
+
+    def test_pack_queue_boundaries(self):
+        self.use_local_tasks()
+        for action in ("clear", "stop", "resume"):
+            with self.subTest(action=action):
+                self.config = Path(self.enterContext(TemporaryDirectory()))
+                root = self.config / "media"
+                root.mkdir()
+                first = root / "blue.png"
+                second = root / "red.png"
+                for path in (first, second):
+                    Image.new("RGB", (96, 96), path.stem).save(path)
+                w = self.open_window([str(root)])
+                self.addCleanup(w.close)
+                self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
+                started, release = Event(), Event()
+                self.addCleanup(release.set)
+
+                def hold(item, ask):
+                    started.set()
+                    release.wait(10)
+                    return pack_file(item, ask)
+
+                def submit(path, name, copy):
+                    row = next(i for i, card in enumerate(w.grid.cards.items)
+                               if Path(card["path"]) == path)
+                    w.grid.setCurrentIndex(w.grid.cards.index(row))
+                    self.assertTrue(w.pack_action.isEnabled())
+                    w.pack_action.trigger()
+                    dialog = self.app.activeModalWidget()
+                    dialog.folder_name.setText(name)
+                    dialog.copy_mode.setChecked(copy)
+                    dialog.accept()
+
+                with patch("footagefinder.workers.pack_file", hold):
+                    submit(first, "Copies", True)
+                    self.wait_for(started.is_set)
+                    self.assertTrue(w.grid.isEnabled())
+                    submit(second, "Moves", False)
+                    job = w.pack_job
+                    self.assertEqual(job.task.total, 2)
+                    controls = w.activity.controls[0]
+                    controls.pause.click()
+                    release.set()
+                    self.wait_for(lambda: job.task.done == 1 and not w.publishing_pack)
+                    self.assertFalse((root / "Moves").exists())
+                    self.assertEqual(w.grid.cards.rowCount(), 3)
+                    if action == "resume":
+                        controls.pause.click()
+                    elif action == "clear":
+                        controls.clear.click()
+                    else:
+                        controls.stop.click()
+                    self.wait_for(lambda: not w.packing)
+                expected = {first, root / "Copies" / first.name,
+                            root / "Moves" / second.name if action == "resume" else second}
+                self.assertEqual(set(root.rglob("*.png")), expected)
+                self.assertEqual({Path(card["path"]) for card in w.grid.cards.items}, expected)
+                self.assertEqual(job.task.done, 2 if action == "resume" else 1)
+                self.assertEqual(job.task.total, 2)
+                w.close()
+                catalog = Catalog(self.config)
+                self.assertEqual({Path(path) for path, in catalog.db.execute("SELECT path FROM files")}, expected)
+                catalog.db.close()
 
     def test_partial_pack(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
@@ -1898,6 +1956,7 @@ os._exit(9)
 
         def export(data, checkpoint):
             self.assertEqual(checkpoint.name, "yolo11n.pt")
+            checkpoint.write_bytes(b"checkpoint")
             checkpoint.with_suffix(".onnx").write_bytes(b"model")
 
         with (
@@ -1978,8 +2037,10 @@ os._exit(9)
             release.wait(15)
             checkpoint.with_suffix(".onnx").write_bytes(b"export")
 
+        response = BytesIO(b"checkpoint")
+        response.headers = {"Content-Length": "10"}
         with (
-            patch("footagefinder.yolo.urlopen", return_value=BytesIO(b"checkpoint")) as download,
+            patch("footagefinder.yolo.urlopen", return_value=response) as download,
             patch("footagefinder.yolo.export_detector", export),
             patch("footagefinder.yolo.session") as session,
         ):
@@ -1987,7 +2048,7 @@ os._exit(9)
                 "names": "{0: 'hat'}", "task": "segment"
             }
             dialog.downloads[dialog.hub].click()
-            self.wait_for(lambda: dialog.status.text() == "Preparing model")
+            self.wait_for(lambda: "Preparing model" in dialog.status.text())
             download.assert_called_once_with(url.replace("/blob/", "/resolve/"))
             self.assertTrue(dialog.table.isEnabled())
             self.assertFalse(dialog.downloads[dialog.hub].isEnabled())
@@ -2001,6 +2062,64 @@ os._exit(9)
             dialog.accept()
         self.assertIn("yolo-human-parse-epoch-125.onnx", panel.enabled)
         self.assertEqual((self.config / Path(url).name).read_bytes(), b"checkpoint")
+
+    def test_yolo_queue_boundaries(self):
+        self.use_local_tasks()
+        w = self.open_window([str(self.sample_library())])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning)
+        w.labels.manage.click()
+        dialog = w.labels.manager
+        for action in ("resume", "clear", "stop"):
+            with self.subTest(action=action):
+                release = Event()
+                self.addCleanup(release.set)
+
+                class Download(BytesIO):
+                    headers = {"Content-Length": "10"}
+
+                    def read(self, size):
+                        if self.tell():
+                            release.wait(10)
+                        return super().read(size)
+
+                local = self.config / "images" / f"local-{action}.onnx"
+                local.write_bytes(b"local")
+                name = f"download-{action}.onnx"
+                with (patch("footagefinder.yolo.urlopen", return_value=Download(b"checkpoint")),
+                      patch("footagefinder.yolo.session") as session):
+                    session.return_value.get_modelmeta.return_value.custom_metadata_map = {
+                        "names": "{0: 'hat'}", "task": "detect"
+                    }
+                    dialog.start("Hugging Face", f"owner/repo/{name}")
+                    self.wait_for(lambda: dialog.step.value() == 10)
+                    self.assertTrue(dialog.browse_button.isEnabled())
+                    dialog.start("Local file", str(local))
+                    job = dialog.queue
+                    self.assertEqual(job.task.total, 2)
+                    self.assertIs(w.activity.controls[0].job, job)
+                    dialog.controls.pause.click()
+                    self.assertEqual(w.activity.controls[0].pause.text(), "Resume")
+                    if action == "resume":
+                        release.set()
+                        self.wait_for(lambda: dialog.job is None)
+                        self.assertTrue(dialog.busy())
+                        self.assertNotIn(local.name, dialog.checks)
+                        self.assertEqual(job.task.done, 1)
+                        w.activity.controls[0].pause.click()
+                    elif action == "clear":
+                        w.activity.controls[0].clear.click()
+                        release.set()
+                    else:
+                        dialog.controls.stop.click()
+                        release.set()
+                    self.wait_for(lambda: not dialog.busy())
+                    self.assertEqual(job.task.done, {"stop": 0, "clear": 1, "resume": 2}[action])
+                    self.assertEqual(name in dialog.checks, action != "stop")
+                    self.assertEqual((self.config / name).exists(), action != "stop")
+                    self.assertEqual(local.name in dialog.checks, action == "resume")
+                    self.assertNotIn(job, w.activity.active)
+        dialog.accept()
 
     def test_hugging_face_path(self):
         expected = "https://huggingface.co/org/repo/resolve/main/files/best.pt"

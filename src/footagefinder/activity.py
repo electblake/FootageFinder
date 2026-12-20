@@ -180,7 +180,9 @@ class Activity(QDockWidget):
             name = f"{task.name} {state}  {elapsed // 60:02}:{elapsed % 60:02}"
             if len(jobs) > 1 and task.step:
                 unit, done, total = task.step
-                name += f"  {unit} {done}/{total}"
+                name += f"  {unit}"
+                if total:
+                    name += f" {done}/{total}"
             rows.append((job if self.active[job][0] else None, name, task.done, task.total))
             if len(jobs) == 1 and task.step:
                 rows.append((None, *task.step))

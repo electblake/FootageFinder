@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import explorer
-from .jobs import Job, ScanJob, ScanRequest
+from .jobs import ItemQueue, Job, ScanJob, ScanRequest
 from .activity import Activity, LoadRate, Trace
 from .audio_panel import Audio
 from .overlay_panel import Overlays
@@ -54,7 +54,7 @@ from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels
 from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL, POSE_MODEL, POSE_MODELS, cuda_available
 from .poses import Poses
-from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog
+from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog, pack_files
 from .preview import PreviewDetails
 from .quality_panel import Quality
 from .search import DEFAULT_DISTANCE, NO_IDENTITY, SORTS, WEIGHTS, Query
@@ -90,7 +90,8 @@ def row(layout, *widgets):
 
 class Window(QMainWindow):
     restoreRequested = Signal(object, object, int)
-    packRequested = Signal(object, str, bool, object, object)
+    packRequested = Signal(object, object, object)
+    publishPack = Signal()
     deleteRequested = Signal(object, object, object)
     regroupRequested = Signal(int)
     nameRequested = Signal(object, str)
@@ -124,6 +125,8 @@ class Window(QMainWindow):
         self.folder_merge = FolderMerge(self)
         self.packing = False
         self.pack_query = None
+        self.pack_job = None
+        self.reserved_moves = set()
         file_menu = self.menuBar().addMenu("&File")
         self.pack_action = file_menu.addAction("Pack to Folder…", lambda: self.show_pack_dialog())
         self.pack_action.setEnabled(False)
@@ -180,7 +183,8 @@ class Window(QMainWindow):
         self.indexer.released.connect(self.scan_released)
         self.deleteRequested.connect(self.indexer.delete_files)
         self.packRequested.connect(self.indexer.pack)
-        self.indexer.pack_progress.connect(self.pack_progress)
+        self.publishPack.connect(self.indexer.publish_pack)
+        self.activity.controlled.connect(self.control_pack)
         self.indexer.packed.connect(self.pack_finished)
         self.queryRequested.connect(self.worker.search)
         self.closing.connect(self.indexer.close)
@@ -1015,7 +1019,7 @@ class Window(QMainWindow):
         self.ready = True
         self.show_cast()
         query = self.refresh()
-        if self.packing and self.moved is not None:
+        if self.packing and self.publishing_pack:
             self.pack_query = query
 
     def update_filter_tabs(self):
@@ -1092,8 +1096,11 @@ class Window(QMainWindow):
             if query is not self.pack_query:
                 return
             moved = self.moved
+            self.moved = {}
             self.pack_query = None
-            self.set_packing(False)
+            self.publishing_pack = False
+            if not self.pack_job.waiting:
+                self.finish_pack()
         if pose_groups is not None and pose_groups is not self.poses.groups:
             self.poses.set_groups(pose_groups)
             self.update_filter_tabs()
@@ -1104,6 +1111,8 @@ class Window(QMainWindow):
         preserve = self.last_query == query
         self.last_query = query
         self.display_items(items, preserve, moved)
+        if moved is not None and self.packing:
+            self.dispatch_pack()
         if query is self.sort_query:
             self.finish_sort("complete")
 
@@ -1153,9 +1162,10 @@ class Window(QMainWindow):
 
     def selected(self):
         item = self.grid.current()
-        self.preview.display(item, self.overlays.details(item["media"]) if item else ())
+        if not self.packing:
+            self.preview.display(item, self.overlays.details(item["media"]) if item else ())
         self.update_preview_filters()
-        self.similar.setEnabled(bool(item))
+        self.similar.setEnabled(bool(item) and not self.packing)
         self.colors.clear()
         self.colors.setVisible(bool(item))
         if item:
@@ -1298,6 +1308,11 @@ class Window(QMainWindow):
             not self.scanning and not self.manual
             and self.active is self.stop
             and self.grid.selectionModel().hasSelection()
+            and (not self.packing or (
+                not self.pack_job.ending and not self.publishing_pack
+                and not any(Path(i.data(Qt.UserRole)["path"]) in self.reserved_moves
+                            for i in self.grid.selectedIndexes())
+            ))
         )
 
     def show_updates(self):
@@ -1342,7 +1357,8 @@ class Window(QMainWindow):
 
     def set_packing(self, active):
         self.packing = active
-        self.split.widget(0).setEnabled(not active)
+        for control in (self.search, self.sort, self.kind, self.orientation, self.invert_all, self.similar):
+            control.setEnabled(not active)
         for i in range(self.tabs.count()):
             panel = self.tabs.widget(i)
             if panel not in (self.labels, self.poses):
@@ -1355,6 +1371,8 @@ class Window(QMainWindow):
         self.menuBar().setEnabled(not active)
 
     def show_pack_dialog(self, folder_name=""):
+        if not self.pack_action.isEnabled():
+            return
         paths = [Path(i.data(Qt.UserRole)["path"]) for i in self.grid.selectedIndexes()]
         dialog = PackToFolderDialog(self, paths, self.scan_roots)
         if folder_name:
@@ -1363,58 +1381,103 @@ class Window(QMainWindow):
         dialog.setAttribute(Qt.WA_DeleteOnClose)
 
         def start():
-            if self.sort_trace:
-                self.finish_sort("superseded")
-            self.pack_job = Job("Pack to Folder")
-            self.activity.begin(self.pack_job, controllable=False)
-            self.pack_trace = Trace(self.activity, "Pack to Folder")
-            self.set_packing(True)
-            self.moved = None
-            self.pack_total = len(paths)
-            self.pack_done = self.pack_skipped = 0
-            self.pack_verb = "Copied" if dialog.copy_mode.isChecked() else "Moved"
-            self.activity.update_task(self.pack_job, 0, self.pack_total)
-            action = "Copying" if dialog.copy_mode.isChecked() else "Moving"
-            self.activity.status.setText(f"{action} {self.pack_total} files")
-            self.pack_trace(
-                f"start find_id={dialog.trace.id} action={action} files={self.pack_total} "
-                f"destinations={len(dialog.groups)}"
-            )
-            for parent, files in dialog.groups.items():
-                self.pack_trace(f"destination files={len(files)} path={parent / dialog.folder_name.text()}")
-            self.preview.display(None)
-            self.packRequested.emit(
-                dialog.groups,
-                dialog.folder_name.text(),
-                dialog.copy_mode.isChecked(),
-                self.folder_merge.ask_pack,
-                self.preview.image.pool,
-            )
+            name = dialog.folder_name.text()
+            copy = dialog.copy_mode.isChecked()
+            self.enqueue_pack(pack_files(dialog.groups, name, copy), dialog.trace.id)
 
         dialog.accepted.connect(start)
         dialog.open()
 
-    def pack_progress(self, transferred, message):
-        self.pack_done += 1
-        if not transferred:
-            self.pack_skipped += 1
-        self.activity.update_task(self.pack_job, self.pack_done, self.pack_total)
-        self.activity.status.setText(f"Packing {self.pack_done} / {self.pack_total} files")
-        self.pack_trace(f"file={self.pack_done}/{self.pack_total} {message}")
+    def enqueue_pack(self, items, find_id):
+        if not self.packing:
+            if self.sort_trace:
+                self.finish_sort("superseded")
+            self.pack_job = ItemQueue("Pack to Folder")
+            self.activity.begin(self.pack_job)
+            self.pack_trace = Trace(self.activity, "Pack to Folder")
+            self.set_packing(True)
+            self.preview.display(None)
+            self.publishing_pack = False
+            self.moved = {}
+            self.pack_skipped = 0
+            self.pack_actions = set()
+            self.pack_cancelled = False
+        self.pack_actions.add("Copied" if items[0].copy else "Moved")
+        self.reserved_moves.update(item.source for item in items if not item.copy)
+        self.pack_job.append(items)
+        self.pack_trace(f"queued find_id={find_id} files={len(items)} total={self.pack_job.task.total}")
+        self.activity.display()
+        self.dispatch_pack()
 
-    def pack_finished(self, moved, complete):
-        self.moved = moved
-        self.activity.finish(self.pack_job, "Completed" if complete else "Cancelled")
+    def control_pack(self, job):
+        if job is self.pack_job:
+            self.dispatch_pack()
+
+    def dispatch_pack(self):
+        self.update_pack_action()
+        job = self.pack_job
+        if job.current or self.publishing_pack:
+            return
+        if not job.waiting:
+            self.finish_pack()
+            self.selected()
+            return
+        if job.paused:
+            return
+        item = job.take()
+        action = "Copying" if item.copy else "Moving"
+        target = item.target
+        job.task.step = (f"{action} {item.source.name}", 0, 0)
+        self.activity.display()
+        self.activity.status.setText(f"{action} {item.source} to {target}")
+        self.packRequested.emit(item, self.folder_merge.ask_pack, self.preview.image.pool)
+
+    def pack_finished(self, outcome):
+        job = self.pack_job
+        item = job.current
+        target = item.target
+        if outcome == "cancel":
+            self.pack_cancelled = True
+            job.waiting.clear()
+            job.current = None
+            job.task.step = None
+        else:
+            if outcome == "Moved":
+                self.moved[str(item.source)] = str(target)
+            if outcome == "skip":
+                self.pack_skipped += 1
+            job.complete()
+        self.pack_trace(f"file={job.task.done}/{job.task.total} {outcome} source={item.source} target={target}")
+        self.activity.display()
+        if item.last_in_batch or not job.waiting or job.paused:
+            self.publishing_pack = True
+            self.update_pack_action()
+            self.publishPack.emit()
+        else:
+            self.dispatch_pack()
+
+    def finish_pack(self):
+        job = self.pack_job
+        done, total = job.task.done, job.task.total
+        transferred = done - self.pack_skipped
+        verb = next(iter(self.pack_actions)) if len(self.pack_actions) == 1 else "Transferred"
+        outcome = "Cancelled" if self.pack_cancelled else "Completed"
+        if job.ending:
+            outcome = "Stopped" if job.ending == "Stopping" else "Cleared"
+        self.activity.finish(job, outcome)
+        self.pack_job = None
+        self.reserved_moves.clear()
+        self.set_packing(False)
+        self.update_pack_action()
         self.update_subdirs()
-        state = "" if complete else "Cancelled. "
+        state = "" if outcome == "Completed" else f"{outcome}. "
+        result = "complete" if outcome == "Completed" else outcome.lower()
         self.pack_trace(
-            f"result={'complete' if complete else 'cancelled'} action={self.pack_verb} "
-            f"transferred={self.pack_done - self.pack_skipped}/{self.pack_total} "
-            f"skipped={self.pack_skipped} unprocessed={self.pack_total - self.pack_done}"
+            f"result={result} action={verb} transferred={transferred}/{total} "
+            f"skipped={self.pack_skipped} unprocessed={total - done}"
         )
         self.activity.status.setText(
-            f"{state}{self.pack_verb} {self.pack_done - self.pack_skipped}"
-            f" of {self.pack_total} files ({self.pack_skipped} skipped)"
+            f"{state}{verb} {transferred} of {total} files ({self.pack_skipped} skipped)"
         )
 
     def media_menu(self, position):
@@ -1427,13 +1490,13 @@ class Window(QMainWindow):
         paths = [i.data(Qt.UserRole)["path"] for i in selection.selectedIndexes()]
         title = "Delete Files" if len(paths) == 1 else f"Delete Files ({len(paths)})"
         menu = QMenu(self.grid)
-        menu.addAction(title, lambda: self.delete_files(paths))
+        menu.addAction(title, lambda: self.delete_files(paths)).setEnabled(not self.packing)
         menu.addAction(self.pack_action)
-        if self.labels.detector.count():
+        if not self.packing and self.labels.detector.count():
             menu.addAction("Detect Labels", lambda: self.scan(
                 "Label detection", "Detecting labels", {"objects"}, selected=paths
             ))
-        if self.poses.detector.count():
+        if not self.packing and self.poses.detector.count():
             menu.addAction("Detect Poses", lambda: self.scan(
                 "Pose detection", "Detecting poses", {"poses"}, selected=paths
             ))

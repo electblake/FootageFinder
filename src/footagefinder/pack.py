@@ -55,42 +55,57 @@ def pack_groups(paths, roots, mode):
     return groups
 
 
-def pack_files(groups, name, copy_mode, ask, record, report):
-    for parent, files in groups.items():
-        destination = parent / name
+@dataclass(frozen=True)
+class Transfer:
+    source: Path
+    destination: Path
+    copy: bool
+    first: bool
+    last_in_batch: bool
+
+    @property
+    def target(self):
+        return self.destination / self.source.name
+
+
+def pack_files(groups, name, copy_mode):
+    last_parent = next(reversed(groups))
+    return [
+        Transfer(source, parent / name, copy_mode, index == 0,
+                 parent == last_parent and index == len(files) - 1)
+        for parent, files in groups.items()
+        for index, source in enumerate(files)
+    ]
+
+
+def pack_file(item, ask):
+    source, destination = item.source, item.destination
+    if item.first:
         if destination.is_dir():
-            if ask(parent, destination, True) != "merge":
-                return False
+            if ask(destination.parent, destination, True) != "merge":
+                return "cancel"
         else:
             destination.mkdir()
-        for source in files:
-            target = destination / source.name
-            if source == target:
-                report(False, f"skip reason=already_in_destination path={source}")
-                continue
-            replace = target.exists()
-            if replace:
-                answer = ask(source, target, False)
-                if answer == "cancel":
-                    return False
-                if answer == "skip":
-                    report(False, f"skip reason=conflict source={source} target={target}")
-                    continue
-            if copy_mode:
-                with (
-                    source.open("rb") as incoming,
-                    target.open("wb" if replace else "xb") as outgoing,
-                ):
-                    shutil.copyfileobj(incoming, outgoing)
-                shutil.copystat(source, target)
-            elif replace:
-                source.replace(target)
-            else:
-                source.rename(target)
-            record(source, target)
-            action = "Copied" if copy_mode else "Moved"
-            report(True, f"{action} replace={replace} source={source} target={target}")
-    return True
+    target = item.target
+    if source == target:
+        return "skip"
+    replace = target.exists()
+    if replace:
+        answer = ask(source, target, False)
+        if answer != "replace":
+            return answer
+    if item.copy:
+        with (
+            source.open("rb") as incoming,
+            target.open("wb" if replace else "xb") as outgoing,
+        ):
+            shutil.copyfileobj(incoming, outgoing)
+        shutil.copystat(source, target)
+    elif replace:
+        source.replace(target)
+    else:
+        source.rename(target)
+    return "Copied" if item.copy else "Moved"
 
 
 def pack_subfolders(parents, limit):

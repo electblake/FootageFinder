@@ -2,7 +2,6 @@
 
 from functools import partial
 from pathlib import Path
-from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 from urllib.parse import quote, unquote, urlsplit
 from urllib.request import urlopen
@@ -20,6 +19,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QProgressBar,
     QPushButton,
     QSpinBox,
     QTableWidget,
@@ -29,6 +29,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .activity import QueueControls
+from .jobs import ItemQueue
 from .models import BUILTINS, DETECTORS, YoloRun, detector_names, export_detector, export_lock, session
 
 
@@ -99,66 +101,86 @@ def hugging_face_url(value):
     return "https://huggingface.co/" + quote(f"{owner}/{repo}/resolve/{file}")
 
 
-def download_checkpoint(folder, value, progress):
+def download_checkpoint(folder, value, progress, stopped):
     url = hugging_face_url(value)
     file = Path(folder) / unquote(url.rsplit("/", 1)[1])
     with urlopen(url) as response, file.open("wb") as output:
-        while chunk := response.read(1024 * 1024):
+        length = response.headers.get("Content-Length")
+        total = int(length) if length is not None else 0
+        while not stopped() and (chunk := response.read(1024 * 1024)):
             output.write(chunk)
-            progress(f"Downloaded {QLocale().formattedDataSize(output.tell())}")
+            progress(f"Downloaded {QLocale().formattedDataSize(output.tell())}", output.tell(), total)
     return file
 
 
-def install(data, source, value, progress):
-    data.mkdir(parents=True, exist_ok=True)
-    if source == "Ultralytics":
-        checkpoint = data / Path(value).name
-        if checkpoint.suffix != ".pt":
-            checkpoint = checkpoint.with_name(checkpoint.name + ".pt")
-        export_detector(data, checkpoint)
-        return checkpoint.with_suffix(".onnx")
+def model_details(path):
+    with export_lock:
+        model = session(path)
+        count = len(detector_names(model))
+        task = model.get_modelmeta().custom_metadata_map["task"]
+    return path.stat().st_size, count, task
 
+
+def install(data, source, value, progress, stopped):
+    data.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=data) as folder:
         if source == "Hugging Face":
-            file = download_checkpoint(folder, value, progress)
-            progress("Preparing model")
+            file = download_checkpoint(folder, value, progress, stopped)
         else:
             file = Path(folder) / Path(value).name
-            with Path(value).open("rb") as original, file.open("wb") as output:
-                copyfileobj(original, output)
+            original_path = Path(value)
+            if source == "Ultralytics":
+                if file.suffix != ".pt":
+                    file = file.with_name(file.name + ".pt")
+                original_path = data / file.name
+                existing = original_path.with_suffix(".onnx")
+                if existing.exists():
+                    yield existing.name, *model_details(existing)
+                    return
+            if source == "Local file" or original_path.exists():
+                with original_path.open("rb") as original, file.open("wb") as output:
+                    while not stopped() and (chunk := original.read(1024 * 1024)):
+                        output.write(chunk)
+        if stopped():
+            return
+        progress("Preparing model", 0, 0)
         if file.suffix.lower() == ".pt":
             export_detector(data, file)
+        if stopped():
+            return
         exported = file.with_suffix(".onnx")
-        model = data / exported.name
-        number = 1
-        while (
-            model.exists()
-            or model.with_suffix(".pt").exists()
-            or model.name in DETECTORS
-        ):
-            number += 1
-            model = data / f"{exported.stem} ({number}).onnx"
-        if file.suffix.lower() == ".pt":
-            file.rename(model.with_suffix(".pt"))
-        exported.rename(model)
-        return model
+        details = model_details(exported)
+        with export_lock:
+            if stopped():
+                return
+            model = data / exported.name
+            if source != "Ultralytics":
+                number = 1
+                while (model.exists() or model.with_suffix(".pt").exists()
+                       or model.name in DETECTORS):
+                    number += 1
+                    model = data / f"{exported.stem} ({number}).onnx"
+            # A concurrent scan can finish installing a built-in during preparation.
+            if model.exists():
+                details = model_details(model)
+            else:
+                if file.suffix.lower() == ".pt" and not model.with_suffix(".pt").exists():
+                    file.rename(model.with_suffix(".pt"))
+                exported.rename(model)
+        yield model.name, *details
 
 
 class ModelJob(QThread):
     ready = Signal(str, int, int, str)
-    progress = Signal(str)
+    progress = Signal(str, object, object)
 
     def __init__(self, operation, parent):
         super().__init__(parent)
         self.operation = operation
 
     def run(self):
-        for path in self.operation(self.progress.emit):
-            with export_lock:
-                model = session(path)
-                count = len(detector_names(model))
-                task = model.get_modelmeta().custom_metadata_map["task"]
-            self.ready.emit(path.name, path.stat().st_size, count, task)
+        for details in self.operation(self.progress.emit, self.isInterruptionRequested):
+            self.ready.emit(*details)
 
 
 class ModelItem(QTableWidgetItem):
@@ -206,6 +228,9 @@ class ManageYolo(QDialog):
         self.name.setPlaceholderText("yolo11n.pt")
         self.hub = QLineEdit()
         self.hub.setPlaceholderText("owner/repo/path/model.pt or Hugging Face file URL")
+        self.activity = parent.window().activity
+        self.activity.controlled.connect(self.control_queue)
+        self.queue = None
         self.job = None
         self.reader = None
         self.downloads = {}
@@ -226,6 +251,18 @@ class ManageYolo(QDialog):
         self.browse_button = QPushButton("Browse…")
         self.browse_button.clicked.connect(self.browse)
         fields.addWidget(self.browse_button, 2, 2)
+        self.queue_row = QWidget()
+        row = QHBoxLayout(self.queue_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.overall = QProgressBar()
+        self.overall.setFormat("%v / %m models")
+        self.step = QProgressBar()
+        self.controls = QueueControls(self.activity)
+        row.addWidget(self.overall)
+        row.addWidget(self.step)
+        row.addWidget(self.controls)
+        layout.addWidget(self.queue_row)
+        self.queue_row.hide()
         self.notice = "Downloads and imports are kept even if you cancel."
         self.status = QLabel(self.notice)
         layout.addWidget(self.status)
@@ -246,28 +283,39 @@ class ManageYolo(QDialog):
         self.update_downloads()
         if installed:
             self.status.setText("Reading model labels")
-            self.reader = ModelJob(lambda progress: installed, self)
+            self.reader = ModelJob(
+                lambda progress, stopped: ((path.name, *model_details(path)) for path in installed),
+                self,
+            )
             self.reader.ready.connect(self.read_labels)
             self.reader.finished.connect(self.finished_reading)
             self.reader.start()
 
     def busy(self):
-        return self.job is not None or self.reader is not None
+        return self.queue is not None or self.reader is not None
 
     def finished_reading(self):
         self.reader.deleteLater()
         self.reader = None
-        if self.job is None:
+        if self.queue is None:
             self.status.setText(self.notice)
             self.idle.emit()
 
     def update_downloads(self):
-        available = self.job is None
+        available = self.queue is None or not self.queue.ending
+        queued = set()
+        if self.queue is not None:
+            queued.update(self.queue.waiting)
+            queued.add(self.queue.current)
         for field, button in self.downloads.items():
-            button.setEnabled(available and bool(field.text().strip()))
+            source = "Ultralytics" if field is self.name else "Hugging Face"
+            value = field.text().strip()
+            button.setEnabled(available and bool(value) and (source, value) not in queued)
         self.browse_button.setEnabled(available)
-        for button in self.table.findChildren(QToolButton):
-            button.setEnabled(available)
+        for name, check in self.checks.items():
+            button = self.table.cellWidget(check.row(), 3)
+            if button is not None:
+                button.setEnabled(available and ("Ultralytics", Path(name).stem) not in queued)
 
     def read_labels(self, name, size, count, task):
         self.table.setSortingEnabled(False)
@@ -334,24 +382,75 @@ class ManageYolo(QDialog):
         self.start(source, field.text().strip())
 
     def start(self, source, value):
-        self.status.setText("Downloading" if source == "Hugging Face" else f"Preparing {Path(value).name}")
-        self.job = ModelJob(
-            lambda progress: [install(self.data, source, value, progress)],
-            self,
-        )
+        if self.queue is None:
+            self.queue = ItemQueue("YOLO models")
+            self.activity.begin(self.queue)
+            self.queue_row.show()
+        self.queue.append([(source, value)])
+        self.dispatch()
+
+    def control_queue(self, job):
+        if job is self.queue:
+            self.dispatch()
+
+    def dispatch(self):
+        queue = self.queue
+        if self.job is None:
+            if not queue.waiting:
+                self.activity.finish(queue)
+                self.controls.bind(None)
+                self.queue_row.hide()
+                self.queue = None
+                self.update_downloads()
+                self.status.setText("Reading model labels" if self.reader else self.notice)
+                if self.reader is None:
+                    self.idle.emit()
+                return
+            if not queue.paused:
+                source, value = queue.take()
+                self.job = ModelJob(
+                    lambda progress, stopped: install(self.data, source, value, progress, stopped),
+                    self,
+                )
+                queue.cancel = self.job.requestInterruption
+                self.job.progress.connect(self.progress)
+                self.job.ready.connect(self.installed)
+                self.job.finished.connect(self.finished_job)
+                stage = "Downloading" if source == "Hugging Face" else "Preparing model"
+                self.progress(stage, 0, 0)
+                self.job.start()
         self.update_downloads()
-        self.job.progress.connect(self.status.setText)
-        self.job.ready.connect(self.installed)
-        self.job.finished.connect(self.finished_job)
-        self.job.start()
+        self.sync_queue()
+
+    def progress(self, stage, done, total):
+        name = Path(self.queue.current[1]).name
+        self.queue.task.stage = name
+        self.queue.task.step = (stage, done, total)
+        self.sync_queue()
+
+    def sync_queue(self):
+        queue = self.queue
+        task = queue.task
+        self.controls.bind(queue)
+        self.overall.setRange(0, task.total)
+        self.overall.setValue(task.done)
+        self.step.setVisible(task.step is not None)
+        state = queue.ending or ("Paused" if queue.paused else "")
+        if task.step:
+            stage, done, total = task.step
+            self.step.setRange(0, total)
+            self.step.setValue(done)
+            self.step.setFormat("%v / %m bytes")
+            self.status.setText(" · ".join(filter(None, (state, task.stage, stage))))
+        else:
+            self.status.setText(state)
+        self.activity.display()
 
     def finished_job(self):
         self.job.deleteLater()
         self.job = None
-        self.update_downloads()
-        self.status.setText("Reading model labels" if self.reader else self.notice)
-        if self.reader is None:
-            self.idle.emit()
+        self.queue.cancel = None
+        self.dispatch()
 
     def reject(self):
         for name, item in self.checks.items():
@@ -359,6 +458,8 @@ class ManageYolo(QDialog):
         super().reject()
 
     def installed(self, name, size, count, task):
+        self.queue.complete()
+        self.sync_queue()
         self.table.setSortingEnabled(False)
         if name in self.checks:
             row = self.checks[name].row()

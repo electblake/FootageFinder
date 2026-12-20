@@ -12,7 +12,7 @@ from send2trash import send2trash
 
 from .catalog import Catalog, Detections, ScanFile, VIDEOS, in_sources
 from .jobs import NAMES, QueueJob
-from .pack import pack_files
+from .pack import pack_file
 from .scan_process import ScanManager
 from .search import NO_IDENTITY, Batch, Library, face_tree
 
@@ -28,8 +28,7 @@ class Indexer(QObject):
     queue_progress = Signal(object, object, int, int)
     scan_detail = Signal(object, str)
     deleted = Signal(object, int, int)
-    pack_progress = Signal(bool, str)
-    packed = Signal(object, bool)
+    packed = Signal(str)
 
     def __init__(self, data, *, in_memory=False):
         super().__init__()
@@ -304,38 +303,33 @@ class Indexer(QObject):
             self.last_processed = processed
             self.last_updated = len(self.updated)
 
-    @Slot(object, str, bool, object, object)
-    def pack(self, groups, name, copy_mode, ask, preview_pool):
+    @Slot(object, object, object)
+    def pack(self, item, ask, preview_pool):
         preview_pool.waitForDone()
-        paths = {p: p for p in self.paths}
-        moved = {}
-        db = self.catalog.db
-
-        def record(source, target):
-            existing = paths.get(target, target)
+        outcome = pack_file(item, ask)
+        if outcome in ("Copied", "Moved"):
+            source = item.source
+            target = item.destination / source.name
             stat = target.stat()
+            db = self.catalog.db
             with db:
-                db.execute("DELETE FROM files WHERE path=?", (str(existing),))
+                db.execute("DELETE FROM files WHERE path=? COLLATE NOCASE", (str(target),))
                 db.execute(
                     "INSERT INTO files SELECT ?, ?, ?, media FROM files WHERE path=?",
                     (str(target), stat.st_size, stat.st_mtime_ns, str(source)),
                 )
-                if not copy_mode:
+                if not item.copy:
                     db.execute("DELETE FROM files WHERE path=?", (str(source),))
-                    del paths[source]
-                    moved[str(source)] = str(target)
-            paths[target] = target
             if source in self.updated:
                 self.updated.add(target)
-            if not copy_mode:
+            if not item.copy:
                 self.updated.discard(source)
+        self.packed.emit(outcome)
 
-        complete = pack_files(
-            groups, name, copy_mode, ask, record, self.pack_progress.emit
-        )
-        self.paths = [path for path in paths.values() if in_sources(path, self.roots)]
+    @Slot()
+    def publish_pack(self):
+        self.paths = self.known_paths()
         self.total = len(self.paths)
-        self.packed.emit(moved, complete)
         self.snapshot()
 
     @Slot(object, object, object)
