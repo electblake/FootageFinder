@@ -10,6 +10,7 @@ from time import monotonic
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from send2trash import send2trash
 
+from . import cache
 from .catalog import Catalog, Detections, ScanFile, VIDEOS, in_sources
 from .jobs import NAMES, QueueJob
 from .pack import pack_file
@@ -18,6 +19,7 @@ from .search import NO_IDENTITY, Batch, Library, face_tree
 
 
 class Indexer(QObject):
+    cache_sizes_ready = Signal(object, bool)
     restored = Signal(object, object)
     grouping = Signal(object, object, int)
     grouped_count = Signal(object, int, bool)
@@ -63,9 +65,24 @@ class Indexer(QObject):
             self.catalog.tasks = self.catalog.models = None
             self.manager = None
 
-    def begin(self, roots, stop, distance):
+    def open_catalog(self):
         if self.catalog is None:
             self.catalog = Catalog(self.data, in_memory=self.in_memory)
+
+    @Slot()
+    def inspect_caches(self):
+        self.open_catalog()
+        self.cache_sizes_ready.emit(cache.cache_sizes(self.catalog), cache.has_unnamed_runs(self.catalog))
+
+    @Slot(str)
+    def clear_cache(self, name):
+        cache.clear_cache(self.catalog, name)
+        if self.paths and name != cache.UPDATES:
+            self.snapshot()
+        self.inspect_caches()
+
+    def begin(self, roots, stop, distance):
+        self.open_catalog()
         self.stop = stop
         self.distance = distance
         self.roots = roots

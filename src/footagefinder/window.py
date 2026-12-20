@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
 from . import explorer
 from .jobs import ItemQueue, ScanJob, ScanRequest
 from .activity import Activity, LoadRate, Trace
+from .app_settings import ApplicationSettings
 from .audio_panel import Audio
 from .overlay_panel import Overlays
 from .catalog import DATA, DEFAULT_FRAME_QUALITY, in_sources
@@ -131,6 +132,7 @@ class Window(QMainWindow):
         self.pack_action = file_menu.addAction("Pack to Folder…", lambda: self.show_pack_dialog())
         self.pack_action.setEnabled(False)
         if self.settings is not None:
+            self.settings_action = file_menu.addAction("Application Settings…", self.show_application_settings)
             file_menu.addAction("Pack to Folder Settings…", self.show_pack_settings)
             file_menu.addAction(
                 "Reset remembered merge decision",
@@ -791,6 +793,8 @@ class Window(QMainWindow):
     def set_processing(self, active):
         self.scanning = active
         self.gpu_action.setEnabled(not active)
+        if self.settings is not None:
+            self.settings_action.setEnabled(not active)
         self.sources.stop.setEnabled(active)
         self.activity.cancel.setEnabled(active)
         self.activity.cancel.setVisible(active)
@@ -1401,6 +1405,9 @@ class Window(QMainWindow):
                 self, title, "Installed. On Windows 11, look under Show more options."
             )
 
+    def show_application_settings(self):
+        ApplicationSettings(self).open()
+
     def show_pack_settings(self):
         dialog = PackSettingsDialog(self.settings, self)
         dialog.setAttribute(Qt.WA_DeleteOnClose)
@@ -1852,6 +1859,10 @@ class Window(QMainWindow):
                 self.settings.setValue(f"{prefix}/included", sorted(included))
                 self.settings.setValue(f"{prefix}/excluded", sorted(excluded))
 
+    def save_frame_preferences(self):
+        self.settings.setValue("framesPerVideo", self.sources.frame_count.value())
+        self.settings.setValue("frameQuality", self.sources.frame_quality.currentText())
+
     def save_profile(self):
         self.settings.setValue("minimizeToTray", self.tray_action.isChecked())
         self.settings.setValue("geometry", self.saveGeometry())
@@ -1877,8 +1888,7 @@ class Window(QMainWindow):
         self.settings.setValue("casting/faceThreads", self.face_threads.value())
         self.settings.setValue("casting/faceConfidence", self.face_confidence.value())
         self.settings.setValue("faceDistance", self.distance.value())
-        self.settings.setValue("framesPerVideo", self.sources.frame_count.value())
-        self.settings.setValue("frameQuality", self.sources.frame_quality.currentText())
+        self.save_frame_preferences()
         self.settings.setValue("scanThreads", self.sources.scan_threads.value())
         self.settings.setValue("autoDetectFaces", self.sources.auto_faces.isChecked())
         self.settings.setValue("autoDetectLabels", self.sources.auto_labels.isChecked())

@@ -46,6 +46,8 @@ from test_library import raised_arm, standing_pose, write_clip
 
 from footagefinder import APP_ICON
 from footagefinder.activity import LoadRate
+from footagefinder.app_settings import ApplicationSettings
+from footagefinder.cache import TABLES, UPDATES, cache_sizes, clear_cache, has_unnamed_runs
 from footagefinder.jobs import Job, ScanJob, ScanRequest
 from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview, jpeg, segment_frame
 from footagefinder.gpu import GpuDialog
@@ -260,6 +262,126 @@ class SessionTest(unittest.TestCase):
                 existing.read_text(encoding="utf8"), "[General]\nframesPerVideo=7\n"
             )
             self.assertFalse((root / "library.sqlite3").exists())
+
+    def test_application_settings_save_and_cancel(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("footagefinder.cache.user_cache_path", return_value=root))
+        w = self.tray_window(root)
+        menu = next(action.menu() for action in w.menuBar().actions() if action.text() == "&File")
+        action = next(item for item in menu.actions() if item.text() == "Application Settings…")
+        action.trigger()
+        dialog = self.app.activeModalWidget()
+        self.assertIsInstance(dialog, ApplicationSettings)
+        self.wait_for(lambda: not dialog.status.text())
+        self.assertEqual(set(dialog.sizes), {*TABLES, UPDATES})
+        self.assertFalse(any(button.isEnabled() for button in dialog.clear_buttons.values()))
+        dialog.frames.setValue(7)
+        dialog.quality.setCurrentText("Medium")
+        dialog.accept()
+        self.assertEqual(w.sources.frame_count.value(), 7)
+        self.assertEqual(w.sources.frame_quality.currentText(), "Medium")
+        action.trigger()
+        dialog = self.app.activeModalWidget()
+        self.wait_for(lambda: not dialog.status.text())
+        dialog.frames.setValue(3)
+        dialog.quality.setCurrentText("Low")
+        dialog.reject()
+        self.assertEqual(w.sources.frame_count.value(), 7)
+        self.assertEqual(w.sources.frame_quality.currentText(), "Medium")
+        w.close()
+        reopened = self.tray_window(root)
+        self.assertEqual(reopened.sources.frame_count.value(), 7)
+        self.assertEqual(reopened.sources.frame_quality.currentText(), "Medium")
+
+    def test_application_settings_clear_isolated_caches(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        photo = source / "1.jpg"
+        original = photo.read_bytes()
+        root = self.config / "cache"
+        folder = root / "update-abcdefgh"
+        folder.mkdir(parents=True)
+        installer = folder / "FootageFinder-Windows-x64-Setup-0.31.0.exe"
+        installer.write_bytes(b"x" * 2048)
+        other = folder / "personal.png"
+        other.write_bytes(original)
+        self.enterContext(patch("footagefinder.cache.user_cache_path", return_value=root))
+        c = Catalog(self.config)
+        with c.db:
+            c.db.execute("INSERT INTO objects VALUES(1,0,'Tree',0.9,NULL,?)", (OBJECT_MODEL,))
+            c.db.execute("INSERT INTO pose_frames VALUES(1,'pose',0,'[]')")
+        c.db.close()
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning and "Tree" in w.labels.index)
+        w.settings.setValue("test/preserved", "yes")
+        w.settings_action.trigger()
+        dialog = self.app.activeModalWidget()
+        self.wait_for(lambda: not dialog.status.text())
+        labels = "Label detections"
+        poses = "Pose detections"
+        before = dialog.sizes[poses].text()
+        self.assertTrue(dialog.clear_buttons[poses].isEnabled())
+        self.assertTrue(dialog.clear_buttons[labels].isEnabled())
+        self.assertEqual(dialog.sizes[UPDATES].toolTip(), "2,048 bytes")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            dialog.clear_buttons[labels].click()
+            self.wait_for(lambda: not dialog.clearing and "Tree" not in w.labels.index)
+            self.assertEqual(dialog.sizes[labels].toolTip(), "0 bytes")
+            self.assertFalse(dialog.clear_buttons[labels].isEnabled())
+            self.assertEqual(dialog.sizes[poses].text(), before)
+            self.assertTrue(installer.exists())
+            dialog.clear_buttons[UPDATES].click()
+            self.wait_for(lambda: not dialog.clearing)
+            self.assertFalse(installer.exists())
+            self.assertEqual(other.read_bytes(), original)
+            self.assertEqual(dialog.sizes[UPDATES].toolTip(), "0 bytes")
+        self.assertTrue(dialog.isVisible())
+        dialog.reject()
+        self.assertEqual(w.settings.value("test/preserved"), "yes")
+        self.assertEqual(photo.read_bytes(), original)
+        w.close()
+        c = Catalog(self.config)
+        self.addCleanup(c.db.close)
+        for table in ("object_runs", "objects"):
+            self.assertEqual(c.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+        self.assertEqual(c.db.execute("SELECT people FROM pose_frames").fetchone()[0], "[]")
+        self.assertEqual(c.db.execute("SELECT count(*) FROM files").fetchone()[0], 3)
+
+    def test_cache_protects_names_and_rebuilds_video(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("footagefinder.cache.user_cache_path", return_value=root))
+        source = root / "media"
+        source.mkdir()
+        write_clip(source / "clip.mp4")
+        c = Catalog(root)
+        self.addCleanup(c.db.close)
+        c.processors = set()
+        c.scan([source], lambda *_: None, Event())
+        db = c.db
+        media, seconds = db.execute("SELECT media, seconds FROM video_samples").fetchone()
+        with db:
+            db.execute("INSERT INTO people(id,name) VALUES(1,'Keep')")
+            db.execute("INSERT INTO faces(media,seconds,person) VALUES(?,?,1)", (media, seconds))
+            db.execute("INSERT INTO faces(media,seconds) VALUES(?,100)", (media,))
+            db.executemany("INSERT INTO face_runs VALUES(?,?,0.5)", [(media, seconds), (media, 100)])
+        self.assertTrue(has_unnamed_runs(c))
+        clear_cache(c, "Face detections")
+        self.assertFalse(has_unnamed_runs(c))
+        self.assertEqual([tuple(row) for row in db.execute("SELECT person,seconds FROM faces")],
+                         [(1, seconds)])
+        self.assertEqual([row[0] for row in db.execute("SELECT seconds FROM face_runs")], [seconds])
+        sizes = cache_sizes(c)
+        self.assertGreater(sizes["Video analysis frames"], 0)
+        clear_cache(c, "Video analysis frames")
+        remaining = cache_sizes(c)
+        self.assertEqual(remaining["Video analysis frames"], 0)
+        self.assertEqual(remaining["Video keyframe positions"], sizes["Video keyframe positions"])
+        self.assertEqual(remaining["Face detections"], sizes["Face detections"])
+        self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        c.scan([source], lambda *_: None, Event())
+        self.assertGreater(cache_sizes(c)["Video analysis frames"], 0)
+        self.assertEqual(db.execute("SELECT name FROM people").fetchone()[0], "Keep")
 
     def test_updates_from_help(self):
         w = Window([], no_profile=True)
