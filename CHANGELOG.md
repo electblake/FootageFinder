@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-20
+
+### Added
+
+- Added separate **Activity** rows for catalog restore, face grouping, regrouping and sorting.
+- Added update checks, release downloads and GPU setup to **Activity** with progress synchronized to their dialogs.
+
+### Changed
+
+- Logged Recycle Bin results without replacing the current task status.
+
+### Fixed
+
+- Prevented outdated sorting and face grouping results from replacing newer results or changing another task's progress.
+
 ## [0.30.0] - 2026-12-20
 
 ### Added

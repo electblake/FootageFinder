@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.30.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.30.0/FootageFinder-Windows-x64-Setup-0.30.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.31.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.31.0/FootageFinder-Windows-x64-Setup-0.31.0.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -51,6 +51,8 @@ When you open FootageFinder or add a folder, the grid shows cached media from th
 Choose **Grid** for uniform tiles or **Masonry** for tiles that follow each image’s proportions. FootageFinder remembers the layout between sessions. Hover over a thumbnail to see its file path.
 
 Use **Stop** in **Source folders** or the main **Stop** button in **Activity** to terminate the scan, including active video decoding and CPU or GPU detection. Completed results stay in the catalog. Use **Refresh Media** to check the folders again.
+
+**Activity** gives catalog restore, face grouping, face distance changes and sorting their own progress rows. Update checks, release downloads and GPU setup also appear here while their dialogs are open. The progress bar shows activity until a total is available. Only queues that support pausing or cancellation show controls. Recycle Bin results appear in the log.
 
 During a refresh, **Activity** shows file progress first, followed by a row for each enabled detector. Queue totals grow as indexing finds missing work. Faces, labels and poses can run at the same time. Each row counts completed samples, or clips for audio.
 
