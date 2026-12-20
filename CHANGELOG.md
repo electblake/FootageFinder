@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-20
+
+### Added
+
+- Added a **Pack to Folder** queue that keeps each batch's destination and copy or move choice. **Activity** shows the current transfer and overall file count.
+- Added a queue for YOLO downloads and local imports with shared progress and controls in **Manage YOLO** and **Activity**.
+- Added **Pause**, **Resume**, **Clear** and **Stop** to both queues.
+
+### Changed
+
+- Kept the grid available for selecting the next batch during transfers.
+- Checked imported models before making them available in the model list.
+
 ## [0.29.0] - 2026-12-20
 
 ### Added

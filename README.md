@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.29.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.29.0/FootageFinder-Windows-x64-Setup-0.29.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.30.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.30.0/FootageFinder-Windows-x64-Setup-0.30.0.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -108,6 +108,8 @@ You can manage models while scanning, detecting labels or faces, or packing file
 
 Each YOLO model remembers its included and excluded labels across scans, source changes and restarts. Switching models applies that model’s filters to all saved detections. Selected labels with no matches stay visible with a count of zero. **Clear filters** clears the current model’s choices.
 
+You can queue more downloads and local imports while a model is being prepared. **Manage YOLO** and **Activity** share the model count, current step and queue controls. **Pause** waits for the current model to finish. **Clear** removes waiting models and keeps the active installation running. **Stop** also requests cancellation of the current installation. An export already in progress must return before cancellation takes effect.
+
 Click a download icon to install a model. Once installed, **Download** shows the ONNX file size and **Labels** shows the number of trained classes. You can also enter an Ultralytics name such as `yolo11n.pt`, paste a public Hugging Face file URL or `owner/repo/path/model.pt`, or browse for a local file.
 
 Use trusted Ultralytics checkpoints (`.pt`) or ONNX exports with embedded task and class names. Detection, segmentation and pose models use raw 640 × 640 predictions. FootageFinder ignores segmentation masks. It exports checkpoints to ONNX and keeps the files in its user data folder. **Cancel** discards checkbox changes and keeps downloaded or imported files.
@@ -163,6 +165,10 @@ The first scan reads the video packets once per unique clip, including previousl
 ## Pack to Folder
 
 After loading media, select files in the library and choose **Pack to Folder…** from the toolbar, File menu or right-click menu. Enter one name and review the destination paths and file counts. Choose **Copy mode** to keep the originals.
+
+While a transfer runs, select more files and use the toolbar or right-click menu to queue another batch. Each batch keeps its destination and copy or move choice. Files reserved for a move cannot be queued twice. **Activity** shows the current transfer and counts files across batches.
+
+**Pause** takes effect between files. **Resume** continues in order. **Clear** drops waiting files and **Stop** ends the queue at the next safe file boundary. A copy already in progress finishes before either action takes effect. Completed changes remain in the catalog and appear in the grid when the batch finishes or pauses.
 
 | Destination | Where the named folder is created |
 | --- | --- |
