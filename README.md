@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.31.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.31.0/FootageFinder-Windows-x64-Setup-0.31.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.32.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.32.0/FootageFinder-Windows-x64-Setup-0.32.0.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -29,6 +29,20 @@ On desktops with a system tray, minimizing FootageFinder moves it to the tray by
 ## Open folders from File Explorer
 
 Select **Install in File Explorer** during Windows setup or choose **Help → Install in File Explorer** later. Right-click a folder, a drive or the background of an open folder and choose **Open in FootageFinder** to load media from that location. On Windows 11, look under **Show more options**. The option is off by default, stays enabled across upgrades and is removed on uninstall.
+
+## Manage caches
+
+Open **File → Application Settings… → Cache** when scanning and packing are idle. **Frames per video** and **Saved analysis frame quality** match the controls in **Source folders**. **Save** updates both places and remembers your choices. **Cancel** discards preference edits. Refresh Media applies the sample count. Quality affects newly saved frames.
+
+Each row shows the current disk usage. Hover over a size for the exact byte count. Catalog sizes include the pages and indexes used by populated tables. They exclude shared database overhead. **Update downloads** counts FootageFinder installers and partial downloads in the application cache.
+
+Choose **Clear** beside a cache and confirm to remove that data across all folders, including folders currently disabled. The size refreshes in the dialog. Clearing takes effect immediately and cannot be undone with **Cancel**. Compacting a large catalog can take time and requires temporary free disk space.
+
+- **Video analysis frames** removes saved samples. Choose **Refresh Media** to rebuild them and display retained video detections again.
+- **Video keyframe positions** and **Video quality measurements** can be cleared separately. Scans rebuild these when needed.
+- **Face detections** keeps the entire detection run for each frame containing a named face. Its size can remain above zero. The button is disabled when only protected runs remain.
+- **Label**, **Pose**, **Audio** and **Overlay** detections can each be cleared independently. Run the corresponding detector to regenerate results.
+- Clearing leaves source files, catalog previews, named identities, installed models and preferences intact.
 
 ## Process source folders
 

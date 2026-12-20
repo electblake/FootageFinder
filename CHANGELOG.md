@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-20
+
+### Added
+
+- Added **File → Application Settings…** with a **Cache** section for frame count and saved frame quality. Saved changes also appear in **Source folders**.
+- Added disk usage and individual **Clear** buttons for video frames, keyframes, quality measurements, five detection caches and update downloads. Sizes refresh after clearing.
+- Protected detection results for frames containing named faces when clearing the face cache.
+
 ## [0.31.0] - 2026-12-20
 
 ### Added
