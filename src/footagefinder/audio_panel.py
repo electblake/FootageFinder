@@ -111,7 +111,6 @@ class Audio(FilterPanel):
         self.settings = settings
         self.labels = DEFAULT_LABELS.copy()
         self.scores = []
-        self.processing = False
         self.manage = QPushButton("Manage Audio Model")
         self.manage.clicked.connect(self.manage_labels)
         self.layout().insertWidget(0, self.manage)
@@ -146,7 +145,7 @@ class Audio(FilterPanel):
         dialog.deleteLater()
 
     def reapply(self):
-        self.run_all.setEnabled(bool(self.labels) and not self.processing)
+        self.run_all.setEnabled(bool(self.labels))
         self.set_scores(self.scores)
         self.changed.emit()
 

@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import explorer
+from .jobs import Job, ScanJob, ScanRequest
 from .activity import Activity, LoadRate, Trace
 from .audio_panel import Audio
 from .overlay_panel import Overlays
@@ -93,7 +94,7 @@ class Window(QMainWindow):
     deleteRequested = Signal(object, object, object)
     regroupRequested = Signal(int)
     nameRequested = Signal(object, str)
-    scanRequested = Signal(object, object, int, int, str, object, float, int, int, object, bool, object, object)
+    scanRequested = Signal(object, object, object)
     queryRequested = Signal(object, object)
     closing = Signal()
 
@@ -155,6 +156,8 @@ class Window(QMainWindow):
         self.ready = False
         self.active = None
         self.scanning = False
+        self.manual = {}
+        self.scan_job = None
         self.last_query = None
         self.sort_trace = None
         self.sort_query = None
@@ -186,10 +189,14 @@ class Window(QMainWindow):
         self.grouper.grouped.connect(self.worker.grouped)
         self.indexer.progress.connect(self.progress)
         self.indexer.scan_detail.connect(self.scan_detail)
+        self.indexer.queues_started.connect(self.queues_started)
+        self.indexer.queue_progress.connect(self.queue_progress)
+        self.indexer.queue_finished.connect(self.queue_finished)
         self.indexer.deleted.connect(self.deleted)
         self.indexer.batch.connect(self.worker.receive)
         self.indexer.finished.connect(self.worker.finish)
         self.indexer.finished.connect(self.finished)
+        self.indexer.finished.connect(self.dispatch)
         self.worker.loaded.connect(self.loaded)
         self.worker.results.connect(self.show_results)
         self.split = QSplitter()
@@ -212,6 +219,7 @@ class Window(QMainWindow):
         self.sources.auto_poses.setChecked(self.preference("autoDetectPoses", False))
         self.sources.refresh_media.clicked.connect(self.load_media)
         self.activity.cancel.clicked.connect(self.stop_scan)
+        self.activity.controlled.connect(self.control_scan)
         self.sources.stop.clicked.connect(self.stop_scan)
         same_session = (
             not no_profile
@@ -757,69 +765,138 @@ class Window(QMainWindow):
         self.sources.stop.setEnabled(active)
         self.activity.cancel.setEnabled(active)
         self.activity.cancel.setVisible(active)
-        for control in (self.sources.refresh_media, self.run_casting):
-            control.setEnabled(not active)
-        self.audio.processing = active
+        self.sources.refresh_media.setEnabled(not active)
         self.overlays.set_processing(active)
         self.audio.manage.setEnabled(not active)
-        self.audio.run_all.setEnabled(bool(self.audio.labels) and not active)
-        self.labels.processing = active
-        self.labels.update_run()
-        self.poses.update_run()
 
-    def scan(self, task, action, processors, *, missing_only=False):
-        if self.sort_trace:
-            self.finish_sort("superseded")
-        if self.scanning:
-            self.scan_trace(f"superseded by={task!r}")
-        self.scan_trace = Trace(self.activity, task)
-        self.task = task
-        self.action = action
-        self.stop.set()
-        self.stop = Event()
-        self.set_processing(True)
-        self.activity.cancel.setText(f"Stop {task.lower()}")
-        self.activity.status.setText(f"{task} (discovering files)")
-        self.activity.bar.setRange(0, 0)
-        self.scan_counts = None
-        self.load_rate = LoadRate() if action == "Loading media" else None
-        self.pack_action.setEnabled(False)
-        self.scan_roots = self.sources.enabled_roots()
+    def scan(self, task, action, processors, *, missing_only=False, selected=()):
         model = self.labels.detector.currentData() if "objects" in processors else None
         pose_model = self.poses.detector.currentData() if "poses" in processors else None
-        yolo = self.labels.yolo.run(model, pose_model)
+        request = ScanRequest(
+            task, action, self.sources.enabled_roots(), self.distance.value(),
+            self.sources.frame_count.value(), self.sources.frame_quality.currentText(),
+            self.labels.yolo.run(model, pose_model), self.applied_confidence,
+            self.face_threads.value(), self.sources.scan_threads.value(),
+            frozenset(processors), missing_only, tuple(sorted(self.audio.labels.values())),
+            self.overlays.templates() if "overlays" in processors else {}, tuple(selected),
+        )
+        if not missing_only:
+            processor, = processors
+            if processor in self.manual and not self.manual[processor].ending:
+                self.manual[processor].append(request)
+                self.activity.display()
+            else:
+                job = self.manual[processor] = ScanJob(request)
+                self.activity.begin(job)
+            self.dispatch()
+            return
+
+        # A source change invalidates requests captured under the previous scope.
+        if self.scanning:
+            self.scan_trace(f"superseded by={task!r}")
+            self.stop.set()
+            self.finish_queues("Superseded")
+        if self.scanning or (self.manual and request.roots != self.scan_roots):
+            for job in self.manual.values():
+                if job in self.activity.active:
+                    self.activity.finish(job, "Superseded")
+            self.manual.clear()
+        job = ScanJob(request)
+        self.activity.begin(job)
+        self.start_scan(job)
+
+    def dispatch(self):
+        if self.scanning:
+            return
+        for job in self.manual.values():
+            if not job.paused:
+                self.start_scan(job)
+                return
+        self.update_pack_action()
+
+    def start_scan(self, job):
+        if self.sort_trace:
+            self.finish_sort("superseded")
+        request = self.request = job.batches.popleft()
+        self.scan_job = job
+        self.task = request.name
+        self.action = request.action
+        self.scan_trace = Trace(self.activity, self.task)
+        self.stop.set()
+        self.stop = Event()
+        job.suspended = False
+        job.cancel = self.stop.set
+        job.task.stage = "Preparing" if request.selected else "Discovering"
+        if request.missing_only:
+            job.task.total = 0
+        self.activity.display()
+        self.queues = {}
+        self.set_processing(True)
+        self.activity.cancel.setText(f"Stop {self.task.lower()}")
+        self.activity.status.setText(f"{self.task} ({job.task.stage.lower()})")
+        self.scan_counts = None
+        self.load_rate = LoadRate() if request.missing_only else None
+        self.pack_action.setEnabled(False)
+        self.scan_roots = request.roots
         self.update_subdirs()
         self.scan_trace(
-            f"start sources={len(self.scan_roots)} frames={self.sources.frame_count.value()} "
-            f"scan_threads={self.sources.scan_threads.value()} "
-            f"processors={sorted(processors)} model={model!r} pose_model={pose_model!r} "
-            f"face_confidence={self.applied_confidence} face_threads={self.face_threads.value()} "
-            f"distance={self.distance.value()} in_memory={self.indexer.in_memory}"
+            f"start sources={len(request.roots)} frames={request.frame_count} scan_threads={request.scan_threads} "
+            f"device={request.yolo.device} processors={sorted(request.processors)} "
+            f"model={request.yolo.model!r} pose_model={request.yolo.pose_model!r} "
+            f"face_confidence={request.face_confidence} face_threads={request.face_threads} "
+            f"distance={request.distance} in_memory={self.indexer.in_memory}"
         )
-        for root, recursive in self.scan_roots.items():
+        for root, recursive in request.roots.items():
             self.scan_trace(f"source recursive={recursive} path={root}")
-        self.scanRequested.emit(
-            self.scan_roots,
-            self.stop,
-            self.distance.value(),
-            self.sources.frame_count.value(),
-            self.sources.frame_quality.currentText(),
-            yolo,
-            self.applied_confidence,
-            self.face_threads.value(),
-            self.sources.scan_threads.value(),
-            processors,
-            missing_only,
-            tuple(sorted(self.audio.labels.values())),
-            self.overlays.templates() if "overlays" in processors else {},
-        )
+        self.scanRequested.emit(request, self.stop, job)
 
     def stop_scan(self):
+        self.scan_job.stop()
+        self.activity.display()
+        self.control_scan(self.scan_job)
+
+    def control_scan(self, job):
+        if job is not self.scan_job:
+            if isinstance(job, ScanJob):
+                if job.ending:
+                    self.activity.finish(job)
+                    self.manual = {k: v for k, v in self.manual.items() if v is not job}
+                self.dispatch()
+            return
+        if job.ending != "Stopping":
+            return
         self.sources.stop.setEnabled(False)
         self.activity.cancel.setEnabled(False)
-        self.stop.set()
         self.scan_trace(f"stop requested phase={'discovery' if self.scan_counts is None else 'indexing'}")
         self.activity.status.setText(f"Stopping {self.task.lower()}")
+
+    def queues_started(self, stop, queues):
+        if stop is self.stop:
+            self.queues = queues
+            if self.request.missing_only:
+                for queue in queues.values():
+                    self.activity.begin(queue)
+
+    def queue_progress(self, stop, queue, done, total):
+        if stop is not self.stop:
+            return
+        if queue in self.activity.active:
+            self.activity.update_task(queue, done, total)
+        elif not self.request.missing_only and total:
+            task = self.scan_job.task
+            task.stage = "Running"
+            unit = "Clips" if queue.processor == "audio" else "Samples"
+            self.activity.update_task(self.scan_job, task.done, task.total, (unit, done, total))
+
+    def queue_finished(self, stop, queue):
+        if stop is self.stop and queue in self.activity.active:
+            self.activity.finish(queue)
+
+    def finish_queues(self, result):
+        for queue in self.queues.values():
+            if queue in self.activity.active:
+                self.activity.finish(queue, result)
+        self.activity.finish(self.scan_job, result)
 
     def scan_detail(self, stop, message):
         if stop is self.stop:
@@ -832,29 +909,66 @@ class Window(QMainWindow):
             self.scan_trace(f"plan total={total} cached={i} pending={total - i}")
         elif self.scan_counts != (i, total, new):
             self.scan_trace(f"progress processed={i}/{total} updated={new} pending={total - i}")
+        advanced = self.scan_counts is None or self.scan_counts[0] != i
         self.scan_counts = i, total, new
-        self.activity.progress(i, total)
-        if not stop.is_set():
+        task = self.scan_job.task
+        task.stage = "Running"
+        if self.request.missing_only:
+            self.activity.update_task(self.scan_job, i, total)
+        else:
+            if task.step is None or task.step[0] == "Files":
+                self.activity.update_task(self.scan_job, task.done, task.total, ("Files", i, total))
+        if advanced and not stop.is_set():
             status = f"{self.action} {i}/{total}"
             if self.load_rate is not None:
                 rate = self.load_rate.status(i, total)
                 if rate:
                     status += f" ({rate})"
+            if i == total and any(queue in self.activity.active for queue in self.queues.values()):
+                status = f"Indexed {i}/{total} files. Processing detection queues."
             self.activity.status.setText(status)
 
-    def scan_released(self, stop):
+    def scan_released(self, stop, result="Failed"):
         if stop is not self.stop:
             return
+        job = self.scan_job
+        job.cancel = None
+        job.task.step = None
+        if not self.request.missing_only:
+            processor, = self.request.processors
+            if not job.ending and result == "Completed":
+                if job.suspended:
+                    job.batches.appendleft(self.request)
+                else:
+                    job.task.done += self.request.units
+            if job.batches and result == "Completed":
+                job.task.stage = "Waiting"
+                self.activity.display()
+            else:
+                if self.manual[processor] is job:
+                    del self.manual[processor]
+                self.finish_queues(result)
+        else:
+            self.finish_queues("Stopped" if stop.is_set() else result)
+        self.scan_job = None
         self.set_processing(False)
         self.update_pack_action()
         self.activity.cancel.setText("Stop")
         self.scan_trace("scan worker released")
         self.activity.status.setText(f"{self.task} ended")
+        if result == "Failed":
+            self.dispatch()
 
     def finished(self, stop):
         if stop is not self.stop:
             return
-        self.scan_released(stop)
+        cleared = self.scan_job.ending == "Clearing"
+        suspended = self.scan_job.suspended
+        self.scan_released(stop, "Completed")
+        if cleared or suspended:
+            state = "cleared" if cleared else "paused"
+            self.activity.status.setText(f"{self.task} {state}")
+            return
         if self.scan_counts is None:
             self.activity.progress(0, 0)
             self.scan_trace(f"stopped phase=discovery sources={len(self.scan_roots)}")
@@ -862,7 +976,7 @@ class Window(QMainWindow):
             return
         done, total, updated = self.scan_counts
         state = f"{self.task} stopped" if stop.is_set() else f"{self.task} complete"
-        if not total:
+        if not total and not self.manual:
             self.activity.progress(1, 1)
         self.scan_trace(
             f"result={'stopped' if stop.is_set() else 'complete'} processed={done}/{total} "
@@ -1181,7 +1295,7 @@ class Window(QMainWindow):
 
     def update_pack_action(self):
         self.pack_action.setEnabled(
-            not self.scanning
+            not self.scanning and not self.manual
             and self.active is self.stop
             and self.grid.selectionModel().hasSelection()
         )
@@ -1251,13 +1365,15 @@ class Window(QMainWindow):
         def start():
             if self.sort_trace:
                 self.finish_sort("superseded")
+            self.pack_job = Job("Pack to Folder")
+            self.activity.begin(self.pack_job, controllable=False)
             self.pack_trace = Trace(self.activity, "Pack to Folder")
             self.set_packing(True)
             self.moved = None
             self.pack_total = len(paths)
             self.pack_done = self.pack_skipped = 0
             self.pack_verb = "Copied" if dialog.copy_mode.isChecked() else "Moved"
-            self.activity.progress(0, self.pack_total)
+            self.activity.update_task(self.pack_job, 0, self.pack_total)
             action = "Copying" if dialog.copy_mode.isChecked() else "Moving"
             self.activity.status.setText(f"{action} {self.pack_total} files")
             self.pack_trace(
@@ -1282,12 +1398,13 @@ class Window(QMainWindow):
         self.pack_done += 1
         if not transferred:
             self.pack_skipped += 1
-        self.activity.progress(self.pack_done, self.pack_total)
+        self.activity.update_task(self.pack_job, self.pack_done, self.pack_total)
         self.activity.status.setText(f"Packing {self.pack_done} / {self.pack_total} files")
         self.pack_trace(f"file={self.pack_done}/{self.pack_total} {message}")
 
     def pack_finished(self, moved, complete):
         self.moved = moved
+        self.activity.finish(self.pack_job, "Completed" if complete else "Cancelled")
         self.update_subdirs()
         state = "" if complete else "Cancelled. "
         self.pack_trace(
@@ -1312,6 +1429,14 @@ class Window(QMainWindow):
         menu = QMenu(self.grid)
         menu.addAction(title, lambda: self.delete_files(paths))
         menu.addAction(self.pack_action)
+        if self.labels.detector.count():
+            menu.addAction("Detect Labels", lambda: self.scan(
+                "Label detection", "Detecting labels", {"objects"}, selected=paths
+            ))
+        if self.poses.detector.count():
+            menu.addAction("Detect Poses", lambda: self.scan(
+                "Pose detection", "Detecting poses", {"poses"}, selected=paths
+            ))
         path = str(Path(index.data(Qt.UserRole)["path"]).absolute())
         menu.addAction(
             "Reveal in File Explorer", lambda: Popen(["explorer.exe", "/select,", path])
@@ -1509,6 +1634,8 @@ class Window(QMainWindow):
         if self.sort_trace:
             self.finish_sort("superseded")
         if self.ready or self.scanning:
+            self.sort_job = Job("Sort", log_only=self.scanning)
+            self.activity.begin(self.sort_job, controllable=False)
             self.sort_trace = Trace(self.activity, "Sort")
             self.sort_trace("start")
             self.sort.setCursor(Qt.BusyCursor)
@@ -1520,6 +1647,7 @@ class Window(QMainWindow):
         self.refresh()
 
     def finish_sort(self, result):
+        self.activity.finish(self.sort_job, result)
         self.sort_trace(f"result={result}")
         self.sort_trace = None
         self.sort_query = None
@@ -1584,6 +1712,7 @@ class Window(QMainWindow):
         self.tray.hide()
         if self.update_dialog is not None:
             self.update_dialog.close()
+        self.manual.clear()
         self.stop.set()
         # Ignore results already queued for delivery before the workers shut down.
         self.stop = Event()

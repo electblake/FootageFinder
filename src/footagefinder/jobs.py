@@ -1,0 +1,148 @@
+"""Per-run jobs. Only the catalog owner dispatches and applies batches."""
+
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from threading import Lock
+from time import monotonic
+
+
+@dataclass
+class Task:
+    name: str
+    background: bool = False
+    log_only: bool = False
+    start: float = field(default_factory=monotonic)
+    stage: str = ""
+    done: int = 0
+    total: int = 0
+    step: tuple[str, int, int] | None = None
+
+
+class Job:
+    def __init__(self, name, *, background=False, log_only=False, cancel=None):
+        self.task = Task(name, background, log_only)
+        self.lock = Lock()
+        self.cancel = cancel
+        self.paused = False
+        self.ending = ""
+
+    def pause(self):
+        with self.lock:
+            self.paused = not self.paused
+
+    def clear(self):
+        with self.lock:
+            self.ending = "Clearing"
+            self.paused = False
+
+    def stop(self):
+        with self.lock:
+            self.ending = "Stopping"
+            self.paused = False
+        if self.cancel is not None:
+            self.cancel()
+
+
+@dataclass(frozen=True)
+class ScanRequest:
+    name: str
+    action: str
+    roots: dict
+    distance: int
+    frame_count: int
+    frame_quality: str
+    yolo: object
+    face_confidence: float
+    face_threads: int
+    scan_threads: int
+    processors: frozenset
+    missing_only: bool
+    audio_prompts: tuple
+    overlays: dict
+    selected: tuple = ()
+
+    @property
+    def units(self):
+        return len(self.selected) or 1
+
+
+class ScanJob(Job):
+    """GUI-owned FIFO of requests sharing a detector and Activity row."""
+
+    def __init__(self, request):
+        super().__init__(request.name, background=not request.missing_only)
+        self.batches = deque()
+        self.append(request)
+
+    def append(self, request):
+        self.batches.append(request)
+        self.task.total += request.units
+        if self.cancel is None:
+            self.task.stage = "Waiting"
+
+    def clear(self):
+        super().clear()
+        self.batches.clear()
+
+    def stop(self):
+        super().stop()
+        self.batches.clear()
+
+
+NAMES = {"objects": "Labels", "poses": "Poses", "faces": "Faces",
+         "overlays": "Overlays", "audio": "Audio"}
+
+
+class QueueJob(Job):
+    """FIFO with bounded in-flight work and ordered, exactly-once delivery."""
+
+    def __init__(self, processor, workers=1):
+        super().__init__(NAMES[processor], background=True)
+        self.processor = processor
+        self.limit = workers
+        self.waiting = deque()
+        self.active = deque()
+        self.targets = set()
+        self.restart()
+
+    def restart(self):
+        self.task = Task(NAMES[self.processor], background=True)
+        self.ending = ""
+        self.paused = False
+        self.offset = self.total = 0
+        self.pool = ThreadPoolExecutor(max_workers=self.limit, thread_name_prefix=self.processor)
+
+    def enqueue(self, key, item):
+        with self.lock:
+            if self.ending or key in self.targets:
+                return False
+            self.targets.add(key)
+            self.waiting.append(item)
+            self.total += 1
+            return True
+
+    def pump(self, submit, apply, cancel):
+        with self.lock:
+            if self.ending:
+                self.waiting.clear()
+            if self.ending == "Stopping":
+                if self.active:
+                    cancel(self.processor)
+                for _, future in self.active:
+                    future.cancel()
+                self.active.clear()
+            while self.active and self.active[0][1].done():
+                items, future = self.active.popleft()
+                apply(self.processor, items, future.result())
+                self.offset += len(items)
+            while self.waiting and not self.paused and len(self.active) < self.limit:
+                size = 4 if self.processor in {"objects", "poses"} else 1
+                items = [self.waiting.popleft() for _ in range(min(size, len(self.waiting)))]
+                self.active.append((items, submit(self, items)))
+
+    def close(self):
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        self.waiting.clear()
+        self.active.clear()
+        self.targets.clear()

@@ -110,7 +110,7 @@ class Poses(FilterControls):
 
     def update_run(self):
         name = self.detector.currentData()
-        available = name is not None and not self.labels.processing and not self.labels.packing
+        available = name is not None and not self.labels.packing
         self.run_all.setEnabled(available)
 
     def distance_changed(self, value):

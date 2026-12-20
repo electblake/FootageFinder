@@ -1,12 +1,25 @@
 """One killable process per scan. SQLite stays in the indexer."""
 
-from functools import cached_property
-from itertools import chain
+from collections import Counter, OrderedDict
+from functools import cached_property, wraps
+from itertools import chain, islice
 from multiprocessing.managers import BaseManager
 from threading import Event, Lock
-from time import sleep
+from time import perf_counter, sleep
 
 import win32job
+
+from .jobs import NAMES
+
+
+def timed(function):
+    @wraps(function)
+    def measure(self, *args):
+        started = perf_counter()
+        result = function(self, *args)
+        self.record(function.__name__, perf_counter() - started)
+        return result
+    return measure
 
 
 class ScanTasks:
@@ -16,7 +29,28 @@ class ScanTasks:
         self.data = data
         self.stop = Event()
         self.face_lock = Lock()
-        self.keyframes = {}
+        self.cancelled = {name: Event() for name in NAMES}
+        self.samples = {}
+        self.timing_lock = Lock()
+        self.times = Counter()
+        self.calls = Counter()
+        self.cuda = False
+        self.frames = OrderedDict()
+        self.frame_bytes = 0
+        self.frame_lock = Lock()
+        self.decode_locks = [Lock() for _ in range(32)]
+
+    def record(self, name, elapsed):
+        with self.timing_lock:
+            self.times[name] += elapsed
+            self.calls[name] += 1
+
+    def timings(self):
+        with self.timing_lock:
+            return " ".join(
+                f"{name}_ms={elapsed * 1000:.1f} {name}_calls={self.calls[name]}"
+                for name, elapsed in self.times.most_common()
+            )
 
     @cached_property
     def _catalog(self):
@@ -28,44 +62,132 @@ class ScanTasks:
     def _models(self):
         return self._catalog.Models(self.data)
 
+    @timed
     def discover(self, roots):
         return self._catalog.discover_sources(roots, self.stop)
 
+    @timed
     def stat(self, path):
         return path.stat()
 
     def digest(self, path):
-        return self._catalog.file_digest(path, self.stop)
+        started = perf_counter()
+        if path.suffix.lower() in self._catalog.VIDEOS:
+            with path.open("rb", buffering=1024 * 1024) as source:
+                reader = self._catalog.HashingReader(source)
+                result = self._catalog.video_encoding(reader, self.stop)
+                if self.stop.is_set():
+                    return
+                encoding, keyframes = result
+                self.record("demux", perf_counter() - started - reader.hash_seconds)
+                started = perf_counter() - reader.hash_seconds
+                digest = reader.finish(self.stop)
+        else:
+            digest = self._catalog.file_digest(path, self.stop)
+            encoding = keyframes = None
+        self.record("hash", perf_counter() - started)
+        return digest, encoding, keyframes
 
+    @timed
     def encoding(self, path):
-        result = self._catalog.video_encoding(path, self.stop)
-        if self.stop.is_set():
-            return
-        encoding, self.keyframes[path] = result
-        return encoding
+        return self._catalog.video_encoding(path, self.stop)
 
+    @timed
     def preview(self, path, need_pixels):
-        return self._catalog.image_preview(path, need_pixels)
+        preview, size, vector, pixels = self._catalog.image_preview(path, need_pixels)
+        if need_pixels:
+            with self.frame_lock:
+                self.remember(path, pixels)
+        return preview, size, vector
 
+    @timed
     def image(self, path):
         return self._catalog.still_image(path)
 
-    def sample(self, path, index, count, frame_quality):
-        # The indexer samples one video at a time, in segment order.
-        if index == 0:
-            self.samples = self._catalog.video_samples(
-                path, count, self.keyframes.pop(path), frame_quality
-            )
-        sample = next(self.samples)
-        if index + 1 == count:
-            self.samples.close()
-        return sample
+    def sample(self, path, count, keyframes, frame_quality):
+        frames = self._catalog.video_samples(path, count, keyframes, frame_quality)
+        self.samples[path] = frames, count
+        return self.next_samples(path)
+
+    @timed
+    def next_samples(self, path):
+        frames, remaining = self.samples[path]
+        result = list(islice(frames, 4))
+        if remaining <= 4:
+            frames.close()
+            del self.samples[path]
+        else:
+            self.samples[path] = frames, remaining - 4
+        return result
+
+    @timed
+    def decode_saved(self, blob):
+        import numpy as np
+        from io import BytesIO
+        from PIL import Image
+
+        with Image.open(BytesIO(blob)) as image:
+            return np.asarray(image)
+
+    def remember(self, key, rgb):
+        rgb.flags.writeable = False
+        if key in self.frames:
+            self.frame_bytes -= self.frames.pop(key).nbytes
+        self.frames[key] = rgb
+        self.frame_bytes += rgb.nbytes
+        while self.frame_bytes > 128 * 1024**2 and len(self.frames) > 1:
+            self.frame_bytes -= self.frames.popitem(last=False)[1].nbytes
+        return rgb
+
+    def pixels(self, path, blob):
+        key = path if blob is None else blob
+        # Serialize misses for the same image without holding the cache
+        # lock across a potentially slow network read.
+        with self.decode_locks[hash(key) % len(self.decode_locks)]:
+            with self.frame_lock:
+                if key in self.frames:
+                    self.frames.move_to_end(key)
+                    return self.frames[key]
+            if blob is None:
+                import numpy as np
+
+                rgb = np.asarray(self.image(path))
+            else:
+                rgb = self.decode_saved(blob)
+            with self.frame_lock:
+                return self.remember(key, rgb)
+
+    def cancel(self, processor):
+        self.cancelled[processor].set()
+
+    def detect(self, processor, inputs, model, threshold):
+        cancelled = self.cancelled[processor]
+        if cancelled.is_set():
+            return
+        images = [self.pixels(path, blob) for path, blob, _ in inputs]
+        if cancelled.is_set():
+            return
+        if processor == "faces":
+            values = [self.faces(images[0], threshold, inputs[0][2])]
+        elif self.cuda and len(images) > 1:
+            started = perf_counter()
+            values = self._models.batch(images, model, processor == "poses")
+            self.record(processor, perf_counter() - started)
+        else:
+            detect = self.objects if processor == "objects" else self.poses
+            values = []
+            for image in images:
+                if cancelled.is_set():
+                    return
+                values.append(detect(image, model))
+        return [(image.shape[:2], result) for image, result in zip(images, values, strict=True)]
 
     def configure_overlays(self, templates):
         from .overlays import Matcher
 
         self.matcher = Matcher(templates)
 
+    @timed
     def overlays(self, path, sample, keys):
         import cv2
         import numpy as np
@@ -76,8 +198,10 @@ class ScanTasks:
             frame = cv2.cvtColor(np.asarray(photo), cv2.COLOR_RGB2BGR)
         else:
             frame = cv2.imdecode(np.frombuffer(sample, np.uint8), cv2.IMREAD_COLOR)
-        return list(self.matcher.detect(frame, keys))
+        if not self.cancelled["overlays"].is_set():
+            return list(self.matcher.detect(frame, keys))
 
+    @timed
     def audio(self, path, prompts):
         from .audio import Clap, audio_windows
 
@@ -85,18 +209,24 @@ class ScanTasks:
         for first in windows:
             if not hasattr(self, "classifier") or self.classifier.prompts != prompts:
                 self.classifier = Clap(self.data, prompts)
-            return self.classifier.classify(chain([first], windows))
+            if not self.cancelled["audio"].is_set():
+                return self.classifier.classify(chain([first], windows))
+            return
         return {}
 
     def configure_yolo(self, run):
+        self.cuda = run.device == "CUDA"
         self._models.configure_yolo(run)
 
+    @timed
     def objects(self, rgb, model):
         return list(self._models.objects(rgb, model))
 
+    @timed
     def poses(self, rgb, model):
         return list(self._models.poses(rgb, model))
 
+    @timed
     def faces(self, rgb, threshold, previous):
         # Initialize the shared sessions once, then run inference concurrently.
         with self.face_lock:
@@ -126,6 +256,7 @@ class ScanManager(BaseManager):
 
 ScanManager.register(
     "tasks", ScanTasks,
-    exposed=("discover", "stat", "digest", "encoding", "preview", "image", "sample",
+    exposed=("cancel", "timings", "next_samples", "detect",
+             "discover", "stat", "digest", "encoding", "preview", "image", "sample",
              "audio", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces"),
 )

@@ -46,6 +46,7 @@ from test_library import raised_arm, standing_pose, write_clip
 
 from footagefinder import APP_ICON
 from footagefinder.activity import LoadRate
+from footagefinder.jobs import ScanJob, ScanRequest
 from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview, jpeg, segment_frame
 from footagefinder.gpu import GpuDialog
 from footagefinder.grid import MediaGrid, exclusion_brush
@@ -84,7 +85,7 @@ BusyManager.register("tasks", BusyTasks)
 class SessionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.app = QApplication([])
+        cls.app = QApplication.instance() or QApplication([])
 
     def use_local_tasks(self):
         # Keep patched detector and filesystem calls in the test process.
@@ -1299,7 +1300,9 @@ class SessionTest(unittest.TestCase):
 
         with patch.object(indexer, "index_batch", fail_batch):
             with self.assertRaisesRegex(RuntimeError, "inference failed"):
-                indexer.scan({}, Event(), 50, 1, "High", YoloRun(None, "CPU", 1), 0.5, 1, 1, set(), False, (), {})
+                request = ScanRequest("Refresh", "Loading", {}, 50, 1, "High",
+                                      YoloRun(None, "CPU", 1), 0.5, 1, 1, frozenset(), True, (), {})
+                indexer.scan(request, Event(), ScanJob(request))
         self.addCleanup(indexer.catalog.db.close)
         self.assertFalse(workers[0].is_alive())
         self.assertEqual(released.count(), 1)
@@ -1948,7 +1951,7 @@ os._exit(9)
         dialog.checks["yolo11n.onnx"].setCheckState(Qt.Checked)
         dialog.accept()
         self.assertEqual(panel.detector.currentData(), "yolo11n.onnx")
-        self.assertFalse(panel.run_all.isEnabled())
+        self.assertTrue(panel.run_all.isEnabled())
         w.set_processing(False)
         self.assertTrue(panel.run_all.isEnabled())
         w.set_packing(True)
@@ -2186,6 +2189,149 @@ os._exit(9)
         w.sources.refresh_media.click()
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
         self.assertIn("1 updated", w.activity.status.text())
+
+    def test_manual_queue_yields_and_selected_requests_append(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "media"
+        source.mkdir()
+        write_clip(source / "clip.mp4")
+        paths = [source / "blue.png", source / "red.png"]
+        for path in paths:
+            Image.new("RGB", (96, 96), path.stem).save(path)
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning)
+        w.face_threads.setValue(1)
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+
+        def detect(*args):
+            started.set()
+            release.wait(10)
+            return []
+
+        scores = dict.fromkeys(w.audio.labels.values(), 0.1)
+        with (patch("footagefinder.catalog.Models") as models,
+              patch.object(ScanTasks, "audio", return_value=scores) as audio):
+            models.return_value.faces.side_effect = detect
+            models.return_value.objects.return_value = []
+            models.return_value.poses.return_value = []
+            w.run_casting.click()
+            self.wait_for(started.is_set)
+            token = w.stop
+            w.audio.run_all.click()
+            self.assertIs(w.stop, token)
+            self.assertFalse(token.is_set())
+            self.assertIn("Waiting", w.activity.labels[1].text())
+            w.activity.controls[0].pause.click()
+            release.set()
+            self.wait_for(lambda: not w.scanning and "audio" not in w.manual)
+            audio.assert_called_once()
+            self.assertTrue(w.manual["faces"].paused)
+            w.activity.controls[0].clear.click()
+            self.assertFalse(w.manual)
+            for processor in ("objects", "poses"):
+                for path in [*paths, paths[0]]:
+                    w.scan("Selected", "Detecting", {processor}, selected=[str(path)])
+                job = w.manual[processor]
+                self.assertEqual(job.task.total, 3)
+                self.wait_for(lambda: processor not in w.manual)
+                self.assertEqual(job.task.done, 3)
+            self.assertEqual(models.return_value.objects.call_count, 2)
+            self.assertEqual(models.return_value.poses.call_count, 2)
+            self.assertEqual(w.grid.cards.rowCount(), 3)
+
+    def test_refresh_pause_clear_and_resume(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "images"
+        source.mkdir()
+        Image.new("RGB", (96, 96), "red").save(source / "red.png")
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning)
+        for color in ("blue", "green"):
+            Image.new("RGB", (96, 96), color).save(source / f"{color}.png")
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+        original = ScanTasks.discover
+
+        def discover(tasks, roots):
+            started.set()
+            release.wait(10)
+            return original(tasks, roots)
+
+        with patch.object(ScanTasks, "discover", discover):
+            w.load_media()
+            self.wait_for(started.is_set)
+            w.activity.controls[0].clear.click()
+            release.set()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(w.grid.cards.rowCount(), 1)
+        w.load_media()
+        controls = w.activity.controls[0]
+        controls.pause.click()
+        self.wait_for(lambda: w.scan_counts == (1, 3, 0))
+        self.assertEqual(controls.pause.text(), "Resume")
+        controls.clear.click()
+        self.wait_for(lambda: not w.scanning)
+        self.assertEqual(w.scan_counts, (1, 3, 0))
+        w.load_media()
+        controls.pause.click()
+        self.wait_for(lambda: w.scan_counts == (1, 3, 0))
+        controls.pause.click()
+        self.wait_for(lambda: not w.scanning)
+        self.assertEqual(w.scan_counts, (3, 3, 2))
+
+    def test_detector_controls_leave_other_queues_running(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "images"
+        source.mkdir()
+        for color in ("red", "blue"):
+            Image.new("RGB", (96, 96), color).save(source / f"{color}.png")
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning)
+        w.sources.auto_faces.setChecked(True)
+        w.sources.auto_labels.setChecked(True)
+        w.sources.auto_poses.setChecked(True)
+        w.face_threads.setValue(1)
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+
+        def faces(*args):
+            started.set()
+            release.wait(10)
+            return []
+
+        with patch("footagefinder.catalog.Models") as models:
+            detector = models.return_value
+            detector.faces.side_effect = faces
+            detector.objects.return_value = detector.poses.return_value = []
+            w.sources.refresh_media.click()
+            self.wait_for(started.is_set)
+            self.wait_for(lambda: len(w.activity.active) == 2 and w.queues["faces"].task.total == 2)
+            self.assertEqual(w.queues["objects"].task.done, 2)
+            self.assertEqual(w.queues["poses"].task.done, 2)
+            self.assertTrue(w.scanning)
+            self.assertFalse(w.sources.refresh_media.isEnabled())
+            controls = w.activity.controls[1]
+            self.assertIs(controls.job, w.queues["faces"])
+            controls.pause.click()
+            controls.clear.click()
+            self.assertIn("Clearing", w.activity.labels[1].text())
+            release.set()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(detector.faces.call_count, 1)
+            self.assertIn("Faces Cleared 1/2", w.activity.output.toPlainText())
+            self.assertIn("queue_db_ms=", w.activity.output.toPlainText())
+            w.sources.refresh_media.click()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(detector.faces.call_count, 2)
+            self.assertEqual(detector.objects.call_count, 2)
+            self.assertEqual(detector.poses.call_count, 2)
 
     def test_parallel_face_detection(self):
         self.use_local_tasks()

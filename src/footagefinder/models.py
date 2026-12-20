@@ -9,6 +9,7 @@ from functools import cache, cached_property
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
+from threading import Lock
 
 import cv2
 import numpy as np
@@ -71,6 +72,9 @@ def cuda_available(data):
     return cuda.cudaGetDeviceCount(ctypes.byref(count)) == 0 and count.value > 0
 
 
+cuda_lock = Lock()
+
+
 @cache
 def preload_cuda(data):
     ort.preload_dlls(directory=str(cuda_libraries(data)))
@@ -80,7 +84,8 @@ def session(path, device="CPU", threads=4):
     options = ort.SessionOptions()
     options.intra_op_num_threads = threads
     if device == "CUDA":
-        preload_cuda(path.parent)
+        with cuda_lock:
+            preload_cuda(path.parent)
     return ort.InferenceSession(
         str(path), options, providers=[f"{device}ExecutionProvider"], enable_fallback=False
     )
@@ -229,15 +234,50 @@ class Models:
         if model != self.active_pose_model:
             self.pose_yolo, self.pose_labels = self.open_detector(model)
             self.active_pose_model = model
-        for _, score, box, (raw, scale, offset) in self.detections(rgb, self.pose_yolo, self.pose_labels):
+        yield from self.pose_points(self.detections(rgb, self.pose_yolo, self.pose_labels))
+
+    @staticmethod
+    def pose_points(detections):
+        for _, score, box, (raw, scale, offset) in detections:
             points = raw.reshape(17, 3).copy()
             points[:, :2] = (points[:, :2] - offset) / scale
             yield score, box, points
+
+    def batch(self, images, model, poses):
+        if poses:
+            if model != self.active_pose_model:
+                self.pose_yolo, self.pose_labels = self.open_detector(model)
+                self.active_pose_model = model
+            detector, names = self.pose_yolo, self.pose_labels
+        else:
+            if model != self.active_model:
+                self.load_detector(model)
+            detector, names = self.yolo, self.labels
+        spec = detector.get_inputs()[0]
+        if spec.shape[0] == 1 or detector.get_modelmeta().custom_metadata_map["task"] == "classify":
+            detect = self.poses if poses else self.objects
+            return [list(detect(image, model)) for image in images]
+
+        prepared = [letterbox(image, True) for image in images]
+        tensor = np.stack([image.transpose(2, 0, 1) for image, _, _ in prepared])
+        outputs = detector.run(None, {spec.name: np.ascontiguousarray(tensor / 255)})[0]
+        batches = []
+        for rows, (_, scale, offset) in zip(outputs, prepared, strict=True):
+            hits = self.decode(rows.T, names, scale, offset)
+            if poses:
+                batches.append(list(self.pose_points(hits)))
+            else:
+                batches.append([(label, score, box) for label, score, box, _ in hits])
+        return batches
 
     @staticmethod
     def detections(rgb, detector, names):
         image, scale, offset = letterbox(rgb, True)
         rows = infer(detector, image / 255)[0][0].T
+        yield from Models.decode(rows, names, scale, offset)
+
+    @staticmethod
+    def decode(rows, names, scale, offset):
         end = 4 + len(names)
         rows = rows[rows[:, 4:end].max(axis=1) > 0.35]
         labels = rows[:, 4:end].argmax(axis=1).tolist()

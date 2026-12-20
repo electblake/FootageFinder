@@ -353,7 +353,6 @@ class Labels(FilterPanel):
         super().__init__("label")
         self.data = data
         self.manager = None
-        self.processing = False
         self.packing = False
         self.pose_models = POSE_MODELS.copy()
         self.filters = {}
@@ -434,7 +433,7 @@ class Labels(FilterPanel):
         yield from sorted((self.included | self.excluded) - self.index.keys())
 
     def update_run(self):
-        self.run_all.setEnabled(bool(self.label_models) and not self.processing and not self.packing)
+        self.run_all.setEnabled(bool(self.label_models) and not self.packing)
 
     def caption(self, key):
         count = self.index[key]["count"] if key in self.index else 0

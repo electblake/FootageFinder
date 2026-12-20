@@ -6,7 +6,7 @@ from itertools import count
 from math import ceil
 from time import monotonic
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
@@ -50,17 +50,59 @@ class Trace:
         self.activity.log(f"{self.task} id={self.id} {message} run_ms={elapsed:.2f}")
 
 
+class QueueControls(QWidget):
+    def __init__(self, activity):
+        super().__init__()
+        self.activity = activity
+        self.job = None
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.pause = QPushButton("Pause")
+        self.stop = QPushButton("Stop")
+        self.clear = QPushButton("Clear")
+        self.clear.setToolTip("Remove waiting items and let active items finish.")
+        self.stop.setToolTip("Remove waiting items and cancel active work.")
+        self.pause.setToolTip("Pause dispatch after active items finish.")
+        for button, action in ((self.pause, "pause"), (self.stop, "stop"), (self.clear, "clear")):
+            layout.addWidget(button)
+            button.clicked.connect(lambda checked, action=action: self.invoke(action))
+
+    def invoke(self, action):
+        getattr(self.job, action)()
+        self.activity.controlled.emit(self.job)
+        self.activity.display()
+
+    def bind(self, job):
+        self.job = job
+        self.setVisible(job is not None and job.ending != "Stopping")
+        if job is not None:
+            self.pause.setText("Resume" if job.paused else "Pause")
+            self.pause.setEnabled(not job.ending)
+            self.clear.setEnabled(not job.ending)
+
+
 class Activity(QDockWidget):
+    controlled = Signal(object)
+
     def __init__(self, parent):
         super().__init__("Activity", parent)
         self.setObjectName("Activity")
         body = QWidget()
         self.setWidget(body)
         layout = QVBoxLayout(body)
-        self.bar = QProgressBar()
+        self.rows = QVBoxLayout()
+        layout.addLayout(self.rows)
+        self.active = {}
+        self.controls = []
+        self.labels = []
+        self.bars = []
+        self.add_row()
+        self.bar = self.bars[0]
         self.bar.setAccessibleName("Activity progress")
         self.bar.setValue(0)
-        layout.addWidget(self.bar)
+        self.display()
+        self.clock = QTimer(self, interval=1000)
+        self.clock.timeout.connect(self.display)
 
         controls = QHBoxLayout()
         layout.addLayout(controls)
@@ -83,6 +125,83 @@ class Activity(QDockWidget):
         layout.addWidget(self.output, 1)
         self.copy.clicked.connect(self.copy_output)
         self.clear.clicked.connect(self.output.clear)
+
+    def begin(self, job, *, controllable=True, locked=None):
+        self.active[job] = controllable, locked
+        if locked is not None:
+            locked.setEnabled(False)
+        self.log(f"[{job.task.name}] Started")
+        self.clock.start()
+        self.display()
+
+    def update_task(self, job, done, total, step=None):
+        task = job.task
+        task.done, task.total, task.step = done, total, step
+        self.display()
+
+    def finish(self, job, outcome="Completed"):
+        _, locked = self.active.pop(job)
+        if locked is not None and all(other is not locked for _, other in self.active.values()):
+            locked.setEnabled(True)
+        task = job.task
+        if job.ending == "Stopping":
+            outcome = "Stopped"
+        elif job.ending == "Clearing":
+            outcome = "Cleared"
+        summary = f"{task.name} {outcome} {task.done}/{task.total} in {monotonic()-task.start:.2f}s"
+        self.log(summary)
+        if not self.active:
+            self.clock.stop()
+            if not task.log_only:
+                self.status.setText(summary)
+        self.display()
+
+    def add_row(self):
+        row = QHBoxLayout()
+        self.rows.addLayout(row)
+        controls = QueueControls(self)
+        label = QLabel()
+        bar = QProgressBar()
+        row.addWidget(label)
+        row.addWidget(bar, 1)
+        row.addWidget(controls)
+        self.labels.append(label)
+        self.controls.append(controls)
+        self.bars.append(bar)
+
+    def display(self):
+        jobs = sorted((job for job in self.active if not job.task.log_only),
+                      key=lambda job: job.task.background)
+        rows = []
+        for job in jobs:
+            task = job.task
+            elapsed = int(monotonic() - task.start)
+            state = job.ending or ("Paused" if job.paused else task.stage)
+            name = f"{task.name} {state}  {elapsed // 60:02}:{elapsed % 60:02}"
+            if len(jobs) > 1 and task.step:
+                unit, done, total = task.step
+                name += f"  {unit} {done}/{total}"
+            rows.append((job if self.active[job][0] else None, name, task.done, task.total))
+            if len(jobs) == 1 and task.step:
+                rows.append((None, *task.step))
+        while len(self.bars) < len(rows):
+            self.add_row()
+        for i, bar in enumerate(self.bars):
+            visible = i < len(rows)
+            bar.setVisible(visible or i == 0)
+            self.labels[i].setVisible(visible)
+            if visible:
+                job, name, done, total = rows[i]
+                self.labels[i].setText(name)
+                bar.setAccessibleName(name)
+                bar.setRange(0, total)
+                bar.setValue(done)
+                bar.setFormat("%v / %m  (%p%)")
+                self.controls[i].bind(job)
+            else:
+                self.controls[i].bind(None)
+                if i == 0 and bar.maximum() == 0:
+                    self.progress(0, 1)
 
     def copy_output(self):
         QApplication.clipboard().setText(self.output.toPlainText())

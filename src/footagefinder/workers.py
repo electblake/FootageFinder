@@ -10,7 +10,8 @@ from time import monotonic
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from send2trash import send2trash
 
-from .catalog import Catalog, FaceQueue, in_sources
+from .catalog import Catalog, Detections, ScanFile, VIDEOS, in_sources
+from .jobs import NAMES, QueueJob
 from .pack import pack_files
 from .scan_process import ScanManager
 from .search import NO_IDENTITY, Batch, Library, face_tree
@@ -22,6 +23,9 @@ class Indexer(QObject):
     progress = Signal(object, int, int, int)
     batch = Signal(object, object)
     finished = Signal(object)
+    queues_started = Signal(object, object)
+    queue_finished = Signal(object, object)
+    queue_progress = Signal(object, object, int, int)
     scan_detail = Signal(object, str)
     deleted = Signal(object, int, int)
     pack_progress = Signal(bool, str)
@@ -33,6 +37,7 @@ class Indexer(QObject):
         self.in_memory = in_memory
         self.catalog = None
         self.manager = None
+        self.pool = None
         self.paths = []
 
     def start_tasks(self, cleanup):
@@ -44,6 +49,10 @@ class Indexer(QObject):
         self.catalog.tasks = self.catalog.models = manager.tasks(self.data)
 
     def stop_tasks(self, *, complete=False):
+        if self.pool is not None:
+            self.pool.shutdown(wait=False, cancel_futures=True)
+            self.pool = None
+            self.detections.close()
         if self.manager is not None:
             if complete:
                 self.manager.shutdown()
@@ -73,32 +82,39 @@ class Indexer(QObject):
         self.restored.emit(stop, self.paths)
         self.snapshot()
 
-    @Slot(object, object, int, int, str, object, float, int, int, object, bool, object, object)
-    def scan(
-        self, roots, stop, distance, frame_count, frame_quality, yolo, face_confidence, face_threads,
-        scan_threads, processors, missing_only, audio_prompts, overlays,
-    ):
-        self.face_threads = face_threads
-        self.scan_threads = scan_threads
-        self.begin(roots, stop, distance)
-        self.catalog.processors = processors
-        self.catalog.audio_prompts = audio_prompts
-        self.catalog.overlay_keys = set(overlays)
-        self.overlays = overlays
-        self.catalog.missing_only = missing_only
-        self.catalog.object_model = yolo.model
-        self.catalog.pose_model = yolo.pose_model
-        self.scan_yolo = yolo
-        self.catalog.face_confidence = face_confidence
-        self.frame_count = frame_count
-        self.catalog.frame_quality = frame_quality
+    @Slot(object, object, object)
+    def scan(self, request, stop, job):
+        self.request = request
+        self.job = job
+        self.scan_threads = request.scan_threads
+        self.begin(request.roots, stop, request.distance)
+        self.queues = {
+            name: QueueJob(name, request.face_threads if name == "faces" else 1)
+            for name in NAMES if name in request.processors
+        }
+        self.queues_started.emit(stop, self.queues)
+        self.catalog.processors = request.processors
+        self.catalog.audio_prompts = request.audio_prompts
+        self.catalog.overlay_keys = set(request.overlays)
+        self.overlays = request.overlays
+        self.catalog.missing_only = request.missing_only
+        self.catalog.object_model = request.yolo.model
+        self.catalog.pose_model = request.yolo.pose_model
+        self.scan_yolo = request.yolo
+        self.catalog.face_confidence = request.face_confidence
+        self.frame_count = request.frame_count
+        self.catalog.frame_quality = request.frame_quality
         self.advance(stop, first=True)
 
     def plan_scan(self, stop):
+        if self.request.selected:
+            self.detect_selected(stop)
+            return
         roots = self.roots
         # A network directory read can block even after Stop. Only the filesystem
         # task owns that read, so the indexer can still publish the local catalog.
         pool = ThreadPoolExecutor(max_workers=1)
+        started = monotonic()
         discovery = pool.submit(self.catalog.tasks.discover, roots)
         pool.shutdown(wait=False)
         if not stop.is_set():
@@ -114,7 +130,15 @@ class Indexer(QObject):
         if not stop.is_set():
             discovered = discovery.result()
             self.scan_detail.emit(stop, f"discovery files={len(discovered)} planning_cache=True")
+            if self.job.ending == "Clearing":
+                self.total = self.last_processed = len(self.paths)
+                self.last_updated = 0
+                self.snapshot()
+                return
+            planning = monotonic()
             cached, pending = self.catalog.plan(discovered, stop, self.frame_count)
+            self.scan_detail.emit(stop, f"discovery_wall_ms={(planning-started)*1000:.1f} "
+                                  f"plan_ms={(monotonic()-planning)*1000:.1f}")
         if stop.is_set():
             self.total = len(self.paths)
             if not self.paths:
@@ -136,6 +160,8 @@ class Indexer(QObject):
         self.paths = cached
         self.total = len(cached) + len(pending)
         self.pending = deque(pending)
+        self.last_updated = 0
+        self.last_processed = len(cached)
         self.progress.emit(stop, len(cached), self.total, 0)
         if not reuse_snapshot:
             self.snapshot()
@@ -164,6 +190,12 @@ class Indexer(QObject):
             cleanup.callback(self.released.emit, stop)
             if first:
                 self.start_tasks(cleanup)
+                self.pool = ThreadPoolExecutor(max_workers=self.scan_threads)
+                self.detections = Detections(self.catalog, self.queues)
+                self.reported = {}
+                self.catalog.feature_seconds = self.publish_seconds = 0.0
+                self.next_report = monotonic() + 5
+                self.drained = set()
                 self.plan_scan(stop)
                 if not stop.is_set() and "overlays" in self.catalog.processors:
                     self.catalog.tasks.configure_overlays(self.overlays)
@@ -173,30 +205,68 @@ class Indexer(QObject):
                 cleanup.callback(self.stop_tasks)
             if not first or not stop.is_set():
                 self.index_batch(stop)
-            if self.pending and not stop.is_set():
-                QTimer.singleShot(0, self, lambda: self.advance(stop))
+            busy = self.pending or self.detections.busy()
+            # Paused manual detectors yield the catalog after active results commit.
+            # A fresh plan on resume skips previously committed samples.
+            if (busy and not self.request.missing_only and self.job.paused
+                    and not any(q.active for q in self.queues.values())):
+                self.job.suspended = True
+            elif busy and not stop.is_set():
+                delay = 0 if self.pending and not self.job.paused else 16
+                QTimer.singleShot(delay, self, lambda: self.advance(stop))
                 # Only a queued continuation keeps the model sessions alive.
                 cleanup.pop_all()
                 return
+            if not stop.is_set():
+                self.report_stages(stop)
             self.stop_tasks(complete=not stop.is_set())
             cleanup.pop_all()
         self.finished.emit(stop)
 
+    def report_stages(self, stop):
+        self.scan_detail.emit(
+            stop, f"stages {self.catalog.tasks.timings()} "
+            f"features_ms={self.catalog.feature_seconds * 1000:.1f} "
+            f"queue_db_ms={self.detections.write_seconds * 1000:.1f} "
+            f"publish_ms={self.publish_seconds * 1000:.1f}"
+        )
+        self.next_report = monotonic() + 5
+
+    def pump(self, stop):
+        if not self.request.missing_only:
+            for queue in self.queues.values():
+                queue.paused = self.job.paused
+                queue.ending = self.job.ending
+        self.detections.pump()
+        for queue in self.queues.values():
+            counts = queue.offset, queue.total
+            if self.reported.get(queue) != counts:
+                self.reported[queue] = counts
+                self.queue_progress.emit(stop, queue, *counts)
+            if (not self.pending or queue.ending) and not queue.waiting and not queue.active:
+                if queue not in self.drained:
+                    self.drained.add(queue)
+                    self.queue_finished.emit(stop, queue)
+
     def index_batch(self, stop):
-        faces = FaceQueue(self.catalog, self.face_threads, stop)
-        pool = ThreadPoolExecutor(max_workers=self.scan_threads)
-        while self.pending and not stop.is_set():
+        pool = self.pool
+        self.pump(stop)
+        while self.pending and not stop.is_set() and not self.job.paused and not self.job.ending:
             paths = list(islice(self.pending, self.scan_threads))
-            started = monotonic()
             for i, path in enumerate(paths, len(self.paths) + 1):
                 self.scan_detail.emit(stop, f"index start file={i}/{self.total} path={path}")
-            for file in self.catalog.prepare(paths, pool, stop, self.frame_count):
+            files = self.catalog.prefetch(paths, pool, stop)
+            self.catalog.prepare(files, pool, stop, self.frame_count)
+            for file in files:
                 if stop.is_set():
                     break
                 self.scan_detail.emit(
                     stop, f"index processing file={len(self.paths) + 1}/{self.total} path={file.path}"
                 )
-                changed = self.catalog.index(file, self.frame_count, stop, faces, pool)
+                started = monotonic()
+                changed = self.catalog.index(file, self.frame_count, stop, self.detections, pool)
+                if not stop.is_set():
+                    self.pump(stop)
                 result = "updated" if changed else "interrupted" if stop.is_set() else "reused"
                 self.scan_detail.emit(
                     stop, f"index file={len(self.paths) + 1}/{self.total} result={result} "
@@ -208,23 +278,31 @@ class Indexer(QObject):
                 self.waiting.discard(file.path)
                 self.paths.append(file.path)
                 self.completed.append(file.path)
-                if changed:
+                if file.indexed:
                     self.updated.add(file.path)
             if monotonic() - self.published >= 0.4:
                 break
-        pool.shutdown(wait=False, cancel_futures=True)
-        faces.finish()
+        self.updated.update(self.detections.completed)
+        self.completed = list(dict.fromkeys([*self.completed, *self.detections.completed]))
+        self.detections.completed.clear()
         processed = len(self.paths)
-        if stop.is_set():
+        if stop.is_set() or self.job.ending == "Clearing":
             self.paths.extend(self.waiting)
             self.waiting.clear()
             self.pending.clear()
         if self.completed:
+            started = monotonic()
             self.catalog.set_scope(self.completed)
             self.batch.emit(stop, Batch(self.catalog.db))
             self.completed.clear()
             self.published = monotonic()
-        self.progress.emit(stop, processed, self.total, len(self.updated))
+            self.publish_seconds += self.published - started
+        if not stop.is_set() and monotonic() >= self.next_report and (self.pending or self.detections.busy()):
+            self.report_stages(stop)
+        if processed != self.last_processed or len(self.updated) != self.last_updated or stop.is_set():
+            self.progress.emit(stop, processed, self.total, len(self.updated))
+            self.last_processed = processed
+            self.last_updated = len(self.updated)
 
     @Slot(object, str, bool, object, object)
     def pack(self, groups, name, copy_mode, ask, preview_pool):
@@ -285,23 +363,22 @@ class Indexer(QObject):
         self.catalog.name_group(face_ids, name)
         self.snapshot()
 
-    @Slot(int, str, str, object)
-    def relabel(self, media, path, kind, yolo):
-        self.detect_selected(media, path, kind, yolo, poses=False)
-
-    @Slot(int, str, str, object)
-    def pose_selected(self, media, path, kind, yolo):
-        self.detect_selected(media, path, kind, yolo, poses=True)
-
-    def detect_selected(self, media, path, kind, yolo, *, poses):
-        with ExitStack() as cleanup:
-            self.start_tasks(cleanup)
-            self.catalog.models.configure_yolo(yolo)
-            model = yolo.pose_model if poses else yolo.model
-            self.catalog.relabel(media, path, kind, model, poses=poses)
-            cleanup.pop_all()
-        self.stop_tasks(complete=True)
+    def detect_selected(self, stop):
+        # Use saved samples and the same detector queue as full-folder requests.
+        self.paths = self.known_paths()
         self.snapshot()
+        self.total = self.last_processed = len(self.paths)
+        self.last_updated = 0
+        selected = set(map(Path, self.request.selected))
+        for path in self.paths:
+            if stop.is_set() or self.job.ending:
+                break
+            if path in selected:
+                media, = self.catalog.db.execute(
+                    "SELECT media FROM files WHERE path=?", (str(path),)
+                ).fetchone()
+                self.detections.enqueue(media, ScanFile(path, (), None), path.suffix.lower() in VIDEOS)
+        self.progress.emit(stop, self.total, self.total, 0)
 
     @Slot()
     def close(self):

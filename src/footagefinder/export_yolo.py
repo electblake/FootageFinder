@@ -19,6 +19,7 @@ if __name__ == "__main__":
         imgsz=224 if model.task == "classify" else 640,
         opset=17,
         simplify=False,
+        dynamic=model.task != "classify",
         device="cpu" if torch.version.cuda is None else 0,
         end2end=False,
     )

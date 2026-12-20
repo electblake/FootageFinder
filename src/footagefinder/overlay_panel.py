@@ -118,7 +118,7 @@ class Overlays(FilterPanel):
     def set_processing(self, active):
         self.processing = active
         self.import_button.setEnabled(not active)
-        self.run_all.setEnabled(not active and bool(self.included or self.excluded))
+        self.run_all.setEnabled(bool(self.included or self.excluded))
 
     def populate(self):
         super().populate()
