@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import explorer
-from .jobs import ItemQueue, Job, ScanJob, ScanRequest
+from .jobs import ItemQueue, ScanJob, ScanRequest
 from .activity import Activity, LoadRate, Trace
 from .audio_panel import Audio
 from .overlay_panel import Overlays
@@ -93,7 +93,7 @@ class Window(QMainWindow):
     packRequested = Signal(object, object, object)
     publishPack = Signal()
     deleteRequested = Signal(object, object, object)
-    regroupRequested = Signal(int)
+    regroupRequested = Signal(int, object)
     nameRequested = Signal(object, str)
     scanRequested = Signal(object, object, object)
     queryRequested = Signal(object, object)
@@ -164,6 +164,9 @@ class Window(QMainWindow):
         self.last_query = None
         self.sort_trace = None
         self.sort_query = None
+        self.restore_job = None
+        self.regroup_job = None
+        self.group_jobs = {}
         self.worker = Worker(self.preference("faceDistance", DEFAULT_DISTANCE))
         distance = self.worker.distance
         self.indexer = Indexer(data, in_memory=no_profile)
@@ -189,6 +192,9 @@ class Window(QMainWindow):
         self.queryRequested.connect(self.worker.search)
         self.closing.connect(self.indexer.close)
         self.closing.connect(self.worker.close)
+        for owner in (self.indexer, self.worker):
+            owner.grouping.connect(self.group_started)
+            owner.grouped_count.connect(self.group_finished)
         self.worker.cluster.connect(self.grouper.group)
         self.grouper.grouped.connect(self.worker.grouped)
         self.indexer.progress.connect(self.progress)
@@ -405,9 +411,7 @@ class Window(QMainWindow):
         self.distance_value = QLabel(f"{distance / 100:.2f}")
         row(cast, QLabel("Face distance"), self.distance, self.distance_value)
         self.group_timer = QTimer(self, interval=120, singleShot=True)
-        self.group_timer.timeout.connect(
-            lambda: self.regroupRequested.emit(self.distance.value())
-        )
+        self.group_timer.timeout.connect(self.regroup_faces)
         self.distance.valueChanged.connect(self.distance_changed)
         self.cast = CastingGrid(108, 152)
         self.cast.setSelectionMode(CastingGrid.NoSelection)
@@ -493,7 +497,7 @@ class Window(QMainWindow):
             self.load_media()
         elif saved_folders:
             self.scan_roots = self.sources.enabled_roots()
-            self.activity.status.setText("Opening saved catalog")
+            self.restore_job = self.activity.observe("Catalog restore", "Opening saved catalog")
             self.restoreRequested.emit(self.scan_roots, self.stop, self.distance.value())
 
     def catalog_restored(self, stop, paths):
@@ -506,10 +510,8 @@ class Window(QMainWindow):
             for child in sorted(children):
                 groups.setdefault(child.name.casefold(), []).append(child)
         self.subdirs.set_groups(groups)
-        message = f"Saved catalog opened ({len(paths)} reused). Click Refresh Media to scan for changes."
-        self.activity.log(message)
-        self.activity.status.setText(message)
-        self.activity.progress(len(paths), len(paths))
+        self.restore_job.task.stage = "Loading saved media"
+        self.activity.update_task(self.restore_job, 0, len(paths))
 
     def setup_group_controls(self):
         layout = self.groups.layout()
@@ -727,7 +729,30 @@ class Window(QMainWindow):
 
     def distance_changed(self, value):
         self.distance_value.setText(f"{value / 100:.2f}")
+        if self.regroup_job is not None:
+            self.activity.finish(self.regroup_job, "Superseded")
+            self.regroup_job = None
         self.group_timer.start()
+
+    def regroup_faces(self):
+        distance = self.distance.value()
+        if self.ready:
+            self.regroup_job = self.activity.observe("Face regrouping", f"Distance {distance / 100:.2f}")
+        self.regroupRequested.emit(distance, self.regroup_job)
+
+    def group_started(self, stop, token, count):
+        if stop is self.stop:
+            job = self.activity.observe("Face grouping", "Clustering", background=True)
+            self.group_jobs[token] = job
+            self.activity.update_task(job, 0, count)
+
+    def group_finished(self, token, count, current):
+        if token in self.group_jobs:
+            job = self.group_jobs.pop(token)
+            if current:
+                self.activity.complete(job, count)
+            else:
+                self.activity.finish(job, "Superseded")
 
     def update_subdirs(self):
         self.subdirs.scan(self.sources.subdir_roots())
@@ -819,6 +844,15 @@ class Window(QMainWindow):
         self.update_pack_action()
 
     def start_scan(self, job):
+        if self.restore_job is not None:
+            self.activity.finish(self.restore_job, "Superseded")
+            self.restore_job = None
+        if self.regroup_job is not None:
+            self.activity.finish(self.regroup_job, "Superseded")
+            self.regroup_job = None
+        for grouping in self.group_jobs.values():
+            self.activity.finish(grouping, "Superseded")
+        self.group_jobs.clear()
         if self.sort_trace:
             self.finish_sort("superseded")
         request = self.request = job.batches.popleft()
@@ -992,10 +1026,23 @@ class Window(QMainWindow):
 
     def loaded(
         self, stop, identities, faces, objects, colors, quality_counts, media_ids,
-        audio_scores, no_identity_count, overlay_scores,
+        audio_scores, no_identity_count, overlay_scores, request, face_count,
     ):
         if stop is not self.stop:
             return
+        if request is not None:
+            if request is not self.regroup_job:
+                return
+            self.activity.complete(request, face_count)
+            self.regroup_job = None
+        if self.restore_job is not None:
+            count = self.restore_job.task.total
+            self.activity.complete(self.restore_job, count)
+            self.restore_job = None
+            message = f"Saved catalog opened ({count} reused). Click Refresh Media to scan for changes."
+            self.activity.log(message)
+            if not self.activity.active:
+                self.activity.status.setText(message)
         self.active = stop
         self.labels.set_index(objects)
         self.audio.set_scores(audio_scores)
@@ -1081,15 +1128,18 @@ class Window(QMainWindow):
                 reverse_match=self.reverse_match,
                 orientation=self.orientation.currentData(),
             )
-            if self.sort_trace and self.sort_query is None and self.active is self.stop:
+            if self.sort_trace and self.active is self.stop:
                 self.sort_query = query
+            if self.pack_query is not None:
+                self.pack_query = query
+            self.latest_query = query
             self.queryRequested.emit(self.active, query)
             return query
 
     def show_results(self, stop, query, items, group_index, groups, pose_groups):
         if stop is not self.stop:
             return
-        if self.sort_trace and query is not self.sort_query:
+        if query is not self.latest_query:
             return
         moved = None
         if self.packing:
@@ -1114,6 +1164,7 @@ class Window(QMainWindow):
         if moved is not None and self.packing:
             self.dispatch_pack()
         if query is self.sort_query:
+            self.activity.update_task(self.sort_job, len(items), len(items))
             self.finish_sort("complete")
 
     def display_items(self, items, preserve, moved=None):
@@ -1525,8 +1576,7 @@ class Window(QMainWindow):
 
     def deleted(self, trace, count, total):
         trace(f"recycled={count} remaining={total}")
-        if not self.scanning:
-            self.activity.status.setText(f"{count} moved to Recycle Bin ({total} remaining)")
+        self.activity.log(f"{count} moved to Recycle Bin ({total} remaining)")
 
     def filter_from_preview(self, kind, key, action):
         if kind == "Identity":
@@ -1697,16 +1747,13 @@ class Window(QMainWindow):
         if self.sort_trace:
             self.finish_sort("superseded")
         if self.ready or self.scanning:
-            self.sort_job = Job("Sort", log_only=self.scanning)
-            self.activity.begin(self.sort_job, controllable=False)
+            self.sort_job = self.activity.observe("Sort", self.sort.currentText())
             self.sort_trace = Trace(self.activity, "Sort")
             self.sort_trace("start")
             self.sort.setCursor(Qt.BusyCursor)
             self.grid.viewport().setCursor(Qt.BusyCursor)
-            self.sort_owns_activity = not self.scanning
-            if self.sort_owns_activity:
+            if len(self.activity.active) == 1:
                 self.activity.status.setText("Sorting")
-                self.activity.bar.setRange(0, 0)
         self.refresh()
 
     def finish_sort(self, result):
@@ -1716,8 +1763,7 @@ class Window(QMainWindow):
         self.sort_query = None
         self.sort.unsetCursor()
         self.grid.viewport().unsetCursor()
-        if self.sort_owns_activity and result == "complete":
-            self.activity.progress(1, 1)
+        if not self.activity.active and result == "complete":
             self.activity.status.setText("Sort complete")
 
     def cluster(self):

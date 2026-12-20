@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .jobs import Job
+
 
 class LoadRate:
     def __init__(self):
@@ -126,6 +128,16 @@ class Activity(QDockWidget):
         self.copy.clicked.connect(self.copy_output)
         self.clear.clicked.connect(self.output.clear)
 
+    def observe(self, name, stage, *, background=False):
+        job = Job(name, background=background)
+        job.task.stage = stage
+        self.begin(job, controllable=False)
+        return job
+
+    def complete(self, job, count):
+        self.update_task(job, count, count)
+        self.finish(job)
+
     def begin(self, job, *, controllable=True, locked=None):
         self.active[job] = controllable, locked
         if locked is not None:
@@ -140,7 +152,7 @@ class Activity(QDockWidget):
         self.display()
 
     def finish(self, job, outcome="Completed"):
-        _, locked = self.active.pop(job)
+        controllable, locked = self.active.pop(job)
         if locked is not None and all(other is not locked for _, other in self.active.values()):
             locked.setEnabled(True)
         task = job.task
@@ -152,7 +164,7 @@ class Activity(QDockWidget):
         self.log(summary)
         if not self.active:
             self.clock.stop()
-            if not task.log_only:
+            if not task.log_only and (controllable or not task.background):
                 self.status.setText(summary)
         self.display()
 
@@ -212,5 +224,7 @@ class Activity(QDockWidget):
         self.output.appendPlainText(f"{datetime.now().isoformat(timespec='milliseconds')}  {message}")
 
     def progress(self, done, total):
+        if self.active:
+            return
         self.bar.setRange(0, max(1, total))
         self.bar.setValue(done)

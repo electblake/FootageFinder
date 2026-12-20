@@ -46,7 +46,7 @@ from test_library import raised_arm, standing_pose, write_clip
 
 from footagefinder import APP_ICON
 from footagefinder.activity import LoadRate
-from footagefinder.jobs import ScanJob, ScanRequest
+from footagefinder.jobs import Job, ScanJob, ScanRequest
 from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview, jpeg, segment_frame
 from footagefinder.gpu import GpuDialog
 from footagefinder.grid import MediaGrid, exclusion_brush
@@ -286,18 +286,42 @@ class SessionTest(unittest.TestCase):
         )
         self.assertEqual(dialog.backend.currentData(), "cu130")
         dialog.backend.setCurrentIndex(2)
+        queue = Job("Background work", background=True)
+        w.activity.begin(queue)
+        w.activity.update_task(queue, 3, 7)
         with (
             patch("footagefinder.gpu.winreg") as registry,
             patch("footagefinder.gpu.subprocess.Popen") as popen,
         ):
             registry.QueryValueEx.return_value = (r"C:\FootageFinder", 1)
             process = popen.return_value.__enter__.return_value
-            process.stdout = ["Progress 2500000000 of 5000000000\n"]
+            process.stdout = [
+                "@step 1 Preparing runtime\n", "Progress 2500000000 of 5000000000\n",
+                "@step 2 Installing runtime\n", "@activity 4 0:12\n",
+            ]
             process.wait.return_value = 0
             values = QSignalSpy(dialog.progress.valueChanged)
-            dialog.install.click()
-            self.assertFalse(dialog.install.isEnabled())
-            self.wait_for(dialog.close_button.isEnabled)
+            seen = []
+            update = w.activity.update_task
+
+            def record(job, done, total):
+                update(job, done, total)
+                seen.append((job.task.stage, done, total, w.activity.controls[1].job))
+
+            with patch.object(w.activity, "update_task", record):
+                dialog.install.click()
+                dialog.install.click()
+                self.assertFalse(dialog.install.isEnabled())
+                self.assertIn("GPU setup", w.activity.labels[0].text())
+                self.assertIsNone(w.activity.controls[0].job)
+                self.wait_for(dialog.close_button.isEnabled)
+            self.assertIn(("Preparing runtime", 50, 100, queue), seen)
+            self.assertIn(("Installing runtime", 0, 0, queue), seen)
+            self.assertEqual(list(w.activity.active), [queue])
+            self.assertEqual(w.activity.bar.value(), 3)
+            self.assertIs(w.activity.controls[0].job, queue)
+            w.activity.finish(queue)
+            popen.assert_called_once()
             self.assertIn([50], [values.at(i) for i in range(values.count())])
             self.assertEqual(dialog.progress.value(), 100)
             self.assertIn("Restart FootageFinder", dialog.status.text())
@@ -1552,6 +1576,62 @@ os._exit(9)
                 rate.status(done, 240)
             self.assertEqual(rate.status(114, 240), "2 files/s, 0:01:03 remaining")
 
+    def test_restore_sort_and_regroup_keep_background_queue(self):
+        self.use_local_tasks()
+        first = self.open_window([str(self.sample_library())])
+        self.wait_for(lambda: not first.scanning)
+        first.close()
+        w = Window([], data=self.config, config=self.config)
+        self.addCleanup(w.close)
+        w.setAttribute(Qt.WA_DontShowOnScreen)
+        activity = w.activity
+        restore = w.restore_job
+        self.assertIn(restore, activity.active)
+        queue = Job("Background work", background=True)
+        activity.begin(queue)
+        activity.update_task(queue, 2, 8)
+        w.show()
+        self.wait_for(lambda: w.last_query is not None)
+        self.assertEqual((restore.task.done, restore.task.total), (3, 3))
+        self.assertNotIn(restore, activity.active)
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+        original = Library.regroup
+
+        def hold(library, distance):
+            if distance == 31:
+                started.set()
+                release.wait(10)
+            original(library, distance)
+
+        with patch.object(Library, "regroup", hold):
+            w.distance.setValue(31)
+            self.wait_for(started.is_set)
+            older = w.regroup_job
+            w.distance.setValue(32)
+            self.wait_for(lambda: w.regroup_job is not None and w.regroup_job is not older)
+            latest = w.regroup_job
+            self.assertNotIn(older, activity.active)
+            for order in ("Newest", "Hue"):
+                w.sort.setCurrentText(order)
+                w.sort.activated.emit(w.sort.currentIndex())
+            self.assertIn(latest, activity.active)
+            self.assertIn(w.sort_job, activity.active)
+            self.assertIs(activity.controls[2].job, queue)
+            self.assertEqual(activity.bars[2].value(), 2)
+            before = activity.status.text()
+            w.deleted(lambda _: None, 1, 2)
+            self.assertEqual(activity.status.text(), before)
+            self.assertIn("1 moved to Recycle Bin", activity.output.toPlainText())
+            release.set()
+            self.wait_for(lambda: w.regroup_job is None and w.sort_trace is None)
+        self.assertEqual(w.last_query.order, "Hue")
+        self.assertEqual(w.worker.library.distance, 32)
+        self.assertEqual(list(activity.active), [queue])
+        self.assertIs(activity.controls[0].job, queue)
+        self.assertEqual((activity.bar.value(), activity.bar.maximum()), (2, 8))
+        activity.finish(queue)
+
     def test_sort_activity_tracks_latest_request(self):
         w = self.open_window([str(self.sample_library())])
         self.addCleanup(w.close)
@@ -2476,6 +2556,8 @@ os._exit(9)
             w.run_casting.click()
             self.wait_for(lambda: not w.scanning and len(w.faces) == 2)
             self.assertEqual(len(workers), 2)
+            self.wait_for(lambda: not w.group_jobs)
+            self.assertIn("Face grouping Completed 2/2", w.activity.output.toPlainText())
             w.run_casting.click()
             self.wait_for(lambda: not w.scanning)
             self.assertEqual(models.return_value.faces.call_count, 2)

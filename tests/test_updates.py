@@ -14,6 +14,8 @@ from unittest.mock import patch
 from PySide6.QtWidgets import QApplication, QWidget
 
 from footagefinder import updates
+from footagefinder.activity import Activity
+from footagefinder.jobs import Job
 
 
 class UpdateTests(unittest.TestCase):
@@ -24,6 +26,7 @@ class UpdateTests(unittest.TestCase):
 
     def setUp(self):
         self.parent = QWidget()
+        self.parent.activity = Activity(self.parent)
         with patch.object(updates, "version", return_value="0.1.2"):
             self.dialog = updates.UpdateDialog(self.parent)
         self.addCleanup(self.parent.close)
@@ -49,6 +52,10 @@ class UpdateTests(unittest.TestCase):
 
     def test_staged_buttons_numeric_versions_and_shutdown_order(self):
         dialog = self.dialog
+        activity = self.parent.activity
+        queue = Job("Detector", background=True)
+        activity.begin(queue)
+        activity.update_task(queue, 4, 9)
         self.assertFalse(dialog.download_button.isEnabled())
         self.assertFalse(dialog.install_button.isEnabled())
         pending = Future()
@@ -56,6 +63,10 @@ class UpdateTests(unittest.TestCase):
             dialog.check()
         self.assertFalse(dialog.check_button.isEnabled())
         self.assertEqual(dialog.progress.maximum(), 0)
+        self.assertIn("Update check", activity.labels[0].text())
+        self.assertIsNone(activity.controls[0].job)
+        self.assertEqual(activity.bars[0].maximum(), 0)
+        self.assertIs(activity.controls[1].job, queue)
         self.finish(self.release())
         self.assertTrue(dialog.download_button.isEnabled())
         self.assertFalse(dialog.install_button.isEnabled())
@@ -64,13 +75,23 @@ class UpdateTests(unittest.TestCase):
         dialog.transferred[0] = 1048576
         dialog.poll()
         self.assertEqual(dialog.progress.value(), 499)
+        self.assertIn("Update download", activity.labels[0].text())
+        self.assertEqual(activity.bars[0].value(), 1048576)
+        self.assertEqual(activity.bars[0].maximum(), 2097155)
+        self.assertIs(activity.controls[1].job, queue)
+        self.assertEqual(activity.bars[1].value(), 4)
         self.assertFalse(dialog.install_button.isEnabled())
         installer = (
             Path(self.enterContext(tempfile.TemporaryDirectory())) / "test-setup.exe"
         )
         partial = installer.with_suffix(".part")
         partial.touch()
+        dialog.transferred[0] = dialog.asset["size"]
         self.finish((partial, dialog.asset["digest"]))
+        self.assertEqual(list(activity.active), [queue])
+        self.assertIs(activity.controls[0].job, queue)
+        self.assertEqual(activity.bars[0].value(), 4)
+        activity.finish(queue)
         self.assertTrue(dialog.install_button.isEnabled())
         self.assertEqual(dialog.progress.value(), 1000)
         sequence = []
@@ -88,15 +109,18 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(sequence, [installer, "close"])
 
     def test_unverified_download_cannot_install(self):
-        self.dialog.operation = "check"
+        with patch.object(self.dialog.executor, "submit", return_value=Future()):
+            self.dialog.check()
         self.finish(self.release())
-        self.dialog.operation = "download"
+        with patch.object(self.dialog.executor, "submit", return_value=Future()):
+            self.dialog.download()
         self.finish((Path("setup.exe"), "sha256:" + "0" * 64))
         self.assertFalse(self.dialog.install_button.isEnabled())
 
     def test_same_or_older_release_does_not_enable_download(self):
         for version in ("0.1.2", "0.1.1"):
-            self.dialog.operation = "check"
+            with patch.object(self.dialog.executor, "submit", return_value=Future()):
+                self.dialog.check()
             self.finish(self.release(version))
             self.assertFalse(self.dialog.download_button.isEnabled())
             self.assertFalse(self.dialog.install_button.isEnabled())

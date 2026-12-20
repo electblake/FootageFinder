@@ -68,6 +68,7 @@ class RuntimeInstall(QThread):
 class GpuDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
+        self.activity = parent.activity
         self.setWindowTitle("Install GPU support")
         self.setMinimumWidth(480)
         layout = QVBoxLayout(self)
@@ -105,7 +106,8 @@ class GpuDialog(QDialog):
         self.install.setEnabled(False)
         self.close_button.setEnabled(False)
         self.backend.setEnabled(False)
-        self.status.setText("Preparing installationâ€¦")
+        self.status.setText("Preparing installation")
+        self.job = self.activity.observe("GPU setup", self.status.text())
         self.status.show()
         self.log.show()
         self.progress.setRange(0, 0)
@@ -119,22 +121,27 @@ class GpuDialog(QDialog):
     def update_progress(self, line):
         if line.startswith("@step "):
             self.status.setText(line.split(" ", 2)[2])
+            self.progress.setRange(0, 0)
         elif line.startswith("@activity "):
             _, count, elapsed = line.split()
-            self.status.setText(f"Elapsed time {elapsed} Â· Packages installed {count}")
+            self.status.setText(f"Elapsed time {elapsed} · Packages installed {count}")
         elif line.startswith("Progress "):
             current, total = map(int, line[9:].split(" of "))
-            if total > 0:
-                self.progress.setRange(0, 100)
+            self.progress.setRange(0, 100 if total else 0)
+            if total:
                 self.progress.setValue(current * 100 // total)
         else:
             self.progress.setRange(0, 0)
             self.log.appendPlainText(line)
+        self.job.task.stage = self.status.text()
+        total = self.progress.maximum()
+        self.activity.update_task(self.job, self.progress.value() if total else 0, total)
 
     def installed(self):
         self.progress.setRange(0, 100)
         self.progress.setValue(100)
         self.status.setText("Installation complete. Restart FootageFinder to use the new runtime.")
+        self.activity.complete(self.job, 100)
 
     def finished_install(self):
         self.close_button.setEnabled(True)

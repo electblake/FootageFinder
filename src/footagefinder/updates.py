@@ -94,6 +94,7 @@ Start-Process -FilePath '{setup_path}'
 class UpdateDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
+        self.activity = parent.activity
         self.setWindowTitle("Check for updates")
         self.setMinimumWidth(480)
         self.current_version = version("footagefinder")
@@ -132,6 +133,7 @@ class UpdateDialog(QDialog):
         self.install_button.setEnabled(False)
         self.status.setText("Checking GitHub releases…")
         self.progress.setRange(0, 0)
+        self.job = self.activity.observe("Update check", "Checking GitHub releases")
         self.operation = "check"
         self.future = self.executor.submit(latest_release)
         self.timer.start()
@@ -140,28 +142,36 @@ class UpdateDialog(QDialog):
         self.check_button.setEnabled(False)
         self.download_button.setEnabled(False)
         self.status.setText(f"Downloading FootageFinder {self.release_version}…")
-        self.progress.setRange(0, 1000)
-        self.progress.setValue(0)
+        self.job = self.activity.observe("Update download", f"Downloading {self.release_version}")
         self.transferred[0] = 0
+        self.download_progress()
         self.operation = "download"
         self.future = self.executor.submit(
             download_release, self.asset, self.transferred
         )
         self.timer.start()
 
+    def download_progress(self):
+        total = self.asset["size"]
+        done = self.transferred[0]
+        self.progress.setRange(0, 1000 if total else 0)
+        if total:
+            self.progress.setValue(done * 1000 // total)
+        self.activity.update_task(self.job, done, total)
+
     def poll(self):
         if self.operation == "download":
-            self.progress.setValue(self.transferred[0] * 1000 // self.asset["size"])
+            self.download_progress()
         if not self.future.done():
             return
         self.timer.stop()
         future = self.future
         self.future = None
         result = future.result()
-        self.progress.setRange(0, 1000)
-        self.progress.setValue(1000)
         self.check_button.setEnabled(True)
         if self.operation == "check":
+            self.progress.setRange(0, 1000)
+            self.progress.setValue(1000)
             self.release_version = result["tag_name"].removeprefix("v")
             if tuple(map(int, self.release_version.split("."))) > tuple(
                 map(int, self.current_version.split("."))
@@ -178,6 +188,7 @@ class UpdateDialog(QDialog):
                 self.download_button.setEnabled(True)
             else:
                 self.status.setText("FootageFinder is up to date.")
+            self.activity.complete(self.job, 1)
         else:
             partial, digest = result
             verified = digest == self.asset["digest"]
@@ -188,6 +199,10 @@ class UpdateDialog(QDialog):
                     "Download verified. Quit and install to update FootageFinder."
                 )
             self.install_button.setEnabled(verified)
+            self.download_progress()
+            self.progress.setRange(0, 1000)
+            self.progress.setValue(1000)
+            self.activity.finish(self.job, "Verified" if verified else "SHA-256 mismatch")
 
     def install(self):
         self.install_button.setEnabled(False)

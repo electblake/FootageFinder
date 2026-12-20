@@ -377,11 +377,13 @@ class PoseGroups:
 
 
 class Library(Batch):
-    def __init__(self, db, distance=DEFAULT_DISTANCE):
+    def __init__(self, db, distance=DEFAULT_DISTANCE, *, grouping_started=None):
         super().__init__(db)
         self.group_params = None
         self.group_index = None
         self.pose_tree = self.pose_groups = None
+        if self.raw_faces and grouping_started is not None:
+            grouping_started(len(self.raw_faces))
         self.tree = face_tree(self.raw_faces)
         self.by_path = {item["path"]: item for item in self.items}
         self.regroup(distance)

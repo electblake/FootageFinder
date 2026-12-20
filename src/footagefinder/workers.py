@@ -19,6 +19,8 @@ from .search import NO_IDENTITY, Batch, Library, face_tree
 
 class Indexer(QObject):
     restored = Signal(object, object)
+    grouping = Signal(object, object, int)
+    grouped_count = Signal(object, int, bool)
     released = Signal(object)
     progress = Signal(object, int, int, int)
     batch = Signal(object, object)
@@ -179,7 +181,14 @@ class Indexer(QObject):
 
     def snapshot(self):
         self.catalog.set_scope([*self.paths, *self.waiting])
-        self.batch.emit(self.stop, Library(self.catalog.db, self.distance))
+        token = object()
+        library = Library(
+            self.catalog.db, self.distance,
+            grouping_started=lambda count: self.grouping.emit(self.stop, token, count),
+        )
+        if library.raw_faces:
+            self.grouped_count.emit(token, len(library.raw_faces), True)
+        self.batch.emit(self.stop, library)
         self.completed.clear()
 
     def advance(self, stop, *, first=False):
@@ -392,9 +401,11 @@ class Grouper(QObject):
 
 
 class Worker(QObject):
-    loaded = Signal(object, object, object, object, object, object, object, object, int, object)
+    loaded = Signal(object, object, object, object, object, object, object, object, int, object, object, int)
     results = Signal(object, object, object, object, object, object)
     cluster = Signal(object, object)
+    grouping = Signal(object, object, int)
+    grouped_count = Signal(object, int, bool)
 
     def __init__(self, distance):
         super().__init__()
@@ -435,6 +446,7 @@ class Worker(QObject):
     @Slot(object)
     def finish(self, stop):
         if self.library is not None and self.stop is stop:
+            self.timer.stop()
             self.group()
 
     @Slot()
@@ -443,27 +455,31 @@ class Worker(QObject):
             self.timer.stop()
             self.busy = True
             self.dirty = False
+            self.group_token = object()
+            self.grouping.emit(self.stop, self.group_token, len(self.raw))
             self.cluster.emit(self.library, [self.raw[i] for i in sorted(self.raw)])
 
     @Slot(object, object, object)
     def grouped(self, library, faces, tree):
         self.busy = False
-        if self.library is library:
+        current = self.library is library and not self.dirty
+        if current:
             library.raw_faces = faces
             library.tree = tree
             library.regroup(self.distance)
             self.publish()
+        self.grouped_count.emit(self.group_token, len(faces), current)
         if not self.timer.isActive():
             self.group()
 
-    @Slot(int)
-    def regroup(self, distance):
+    @Slot(int, object)
+    def regroup(self, distance, request):
         self.distance = distance
         if self.library is not None:
             self.library.regroup(distance)
-            self.publish()
+            self.publish(request)
 
-    def publish(self):
+    def publish(self, request=None):
         self.loaded.emit(
             self.stop,
             self.library.identities,
@@ -475,6 +491,7 @@ class Worker(QObject):
             [(i["media"], i["audio"]) for i in self.library.items if i["audio"]],
             len(self.library.people[NO_IDENTITY]),
             [(i["media"], i["overlays"]) for i in self.library.items if i["overlays"]],
+            request, len(self.library.raw_faces),
         )
 
     @Slot(object, object)
