@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.28.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.28.0/FootageFinder-Windows-x64-Setup-0.28.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.29.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.29.0/FootageFinder-Windows-x64-Setup-0.29.0.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -50,7 +50,20 @@ When you open FootageFinder or add a folder, the grid shows cached media from th
 
 Choose **Grid** for uniform tiles or **Masonry** for tiles that follow each image’s proportions. FootageFinder remembers the layout between sessions. Hover over a thumbnail to see its file path.
 
-Use **Stop** in **Source folders** or **Activity** to terminate the scan, including active video decoding and CPU or GPU detection. Completed results stay in the catalog. Use **Refresh Media** to check the folders again.
+Use **Stop** in **Source folders** or the main **Stop** button in **Activity** to terminate the scan, including active video decoding and CPU or GPU detection. Completed results stay in the catalog. Use **Refresh Media** to check the folders again.
+
+During a refresh, **Activity** shows file progress first, followed by a row for each enabled detector. Queue totals grow as indexing finds missing work. Faces, labels and poses can run at the same time. Each row counts completed samples, or clips for audio.
+
+- **Pause** holds waiting items. **Resume** starts dispatching them again.
+- **Clear** drops waiting work and lets the active batch finish.
+- **Stop** on a detector row requests cancellation and discards its unfinished results. Other queues keep running. A native inference call already in progress can finish before it releases resources.
+- **Clear logs** leaves all jobs running.
+
+You can request another detector while a run is active. Manual requests wait for the catalog worker and keep the settings you chose when you queued them. Right-click selected files in the grid and choose **Detect Labels** or **Detect Poses** to process just those files. Requests for the same detector share a progress bar. A folder request counts as one unit and a selection counts each file. The step bar shows progress within the current request.
+
+Changing the enabled sources replaces the current scan and drops requests for the old source folders. Pausing a manual detector lets its active work finish before another detector starts. Resuming checks the catalog for remaining work.
+
+Look for `stages` in the Activity log for cumulative milliseconds and call counts, updated during scanning and at completion. `demux` includes packet reads, `hash` measures SHA-256 work and remaining reads, and `next_samples` measures video seeking, decoding and JPEG preparation. Detector totals include model startup. Multiple stages and face workers overlap, so their times can add up to more than the elapsed time. Use **Copy output** to compare runs.
 
 FootageFinder loads models as needed in a separate process for each run. When the run finishes, fails, or stops, the process exits and releases its GPU memory. Closing the app also ends active scan processes. Each new run includes model startup time.
 
@@ -64,7 +77,7 @@ FootageFinder loads models as needed in a separate process for each run. When th
 | Low | 640 px | 75 |
 | Fastest | 480 px | 70 |
 
-**Scan threads** sets how many files can be hashed, prepared for image previews or read for video bitrate in parallel. It defaults to one and takes effect on the next scan. Higher values can increase memory and disk usage.
+**Scan threads** sets how many files can be hashed, sampled or prepared for previews in parallel. Video scans collect keyframe positions while measuring bitrate and reuse them when the sample count changes. It defaults to one and takes effect on the next scan. Higher values can increase memory and disk usage.
 
 Launching FootageFinder without a folder opens the saved catalog without scanning. Click **Refresh Media** to pick up changes or continue an interrupted scan.
 
@@ -87,7 +100,7 @@ All three actions include new files in enabled source folders and reuse complete
 
 If you installed the Windows CPU build, finish any active scan and open **Help → Install GPU support…**. Choose **CUDA 13.0 (export and inference)** for Labels and Poses, click **Install**, then restart FootageFinder when installation finishes. CUDA requires a compatible NVIDIA driver and several GB of disk space.
 
-**CPU threads** controls parallel work inside each YOLO inference. It starts at four. Set it to **Auto** to let ONNX Runtime choose. Scan and face detection threads are independent.
+CUDA can process up to four images together for dynamic-batch YOLO detection and pose models. Existing fixed-size models keep their original input shape. **CPU threads** controls parallel work inside each YOLO inference. It starts at four. Set it to **Auto** to let ONNX Runtime choose. Scan and face detection threads are independent.
 
 Open **Manage YOLO** from **Labels** or **Poses**, check the models you want and click **Save**. The **Task** column identifies the model type. Detection, segmentation and classification models appear in **Labels**. Pose models appear in **Poses**. The built-in list includes YOLOv8, YOLO11 and YOLO26 models in sizes n, s, m, l and x. Weights download only when you click the download icon or first run a model.
 

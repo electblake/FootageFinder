@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-20
+
+### Added
+
+- Added separate progress bars, elapsed times and Pause, Resume, Clear and Stop controls for media refresh and detector queues in **Activity**.
+- Added **Detect Labels** and **Detect Poses** to the grid's right-click menu for selected files.
+- Added scan timings to the Activity log.
+
+### Changed
+
+- Queued manual face, label, pose, audio and overlay requests with their original settings so starting another detector keeps the current run intact.
+- Allowed automatic face, label and pose detection to run concurrently during refresh.
+- Saved video keyframe positions during indexing for reuse when the sample count changes.
+- Shared decoded images across detectors and batched up to four images on CUDA for compatible YOLO models.
+
 ## [0.28.0] - 2026-12-18
 
 ### Added
