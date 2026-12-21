@@ -210,6 +210,7 @@ class ManageYolo(QDialog):
         layout.addWidget(table)
         self.checks = {}
         self.pose_models = parent.pose_models.copy()
+        self.segment_models = parent.segment_models.copy()
         self.download_icon = download_icon(table.palette().buttonText().color())
         installed = []
         for name, title in detectors(data).items():
@@ -282,6 +283,7 @@ class ManageYolo(QDialog):
         actions.addWidget(self.buttons)
         self.update_downloads()
         if installed:
+            self.buttons.button(QDialogButtonBox.Save).setEnabled(False)
             self.status.setText("Reading model labels")
             self.reader = ModelJob(
                 lambda progress, stopped: ((path.name, *model_details(path)) for path in installed),
@@ -295,6 +297,7 @@ class ManageYolo(QDialog):
         return self.queue is not None or self.reader is not None
 
     def finished_reading(self):
+        self.buttons.button(QDialogButtonBox.Save).setEnabled(True)
         self.reader.deleteLater()
         self.reader = None
         if self.queue is None:
@@ -325,10 +328,11 @@ class ManageYolo(QDialog):
         self.table.setSortingEnabled(True)
 
     def set_task(self, name, task):
-        if task == "pose":
-            self.pose_models.add(name)
-        else:
-            self.pose_models.discard(name)
+        for kind, models in (("pose", self.pose_models), ("segment", self.segment_models)):
+            if task == kind:
+                models.add(name)
+            else:
+                models.discard(name)
         self.table.setItem(self.checks[name].row(), 4, QTableWidgetItem(task.capitalize()))
 
     def add_model(self, name, title, enabled, size, count=None):

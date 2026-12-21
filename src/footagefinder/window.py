@@ -52,7 +52,7 @@ from .overlay_panel import Overlays
 from .catalog import DATA, DEFAULT_FRAME_QUALITY, in_sources
 from .gpu import GpuDialog
 from .grid import CastingGrid, MediaGrid
-from .labels import Colors, Groups, Labels
+from .labels import Colors, Groups, Labels, Segments
 from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL, POSE_MODEL, POSE_MODELS, cuda_available
 from .poses import Poses
 from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog, pack_files
@@ -256,7 +256,7 @@ class Window(QMainWindow):
         self.sort.setCurrentText(self.preference("sort", "Name"))
         self.invert_all = QCheckBox("Invert filters")
         self.invert_all.setToolTip(
-            "Swap included and excluded subdirs, identities, labels, audio, overlays, poses, colors, groups and quality filters"
+            "Swap included and excluded subdirs, identities, labels, segments, audio, overlays, poses, colors, groups and quality filters"
         )
         self.grid = MediaGrid()
         self.display.currentTextChanged.connect(self.grid.set_layout)
@@ -324,6 +324,11 @@ class Window(QMainWindow):
         self.labels.models_changed.connect(
             lambda: self.sources.auto_labels.setEnabled(bool(self.labels.label_models))
         )
+        self.segments = Segments(self.labels, self.preference("segments/detector", ""), self.settings)
+        self.update_segment_models()
+        self.labels.models_changed.connect(self.update_segment_models)
+        self.segments.run_all.clicked.connect(lambda: self.run_segments())
+        self.segments.changed.connect(self.refresh)
         self.labels.run_all.clicked.connect(self.run_labels)
         self.labels.changed.connect(self.refresh)
         self.color_filters = Colors(self.preference("colors/distance", 12))
@@ -342,10 +347,11 @@ class Window(QMainWindow):
             lambda: self.sources.auto_poses.setEnabled(bool(self.poses.detector.count()))
         )
         cuda = cuda_available(data)
-        for panel in (self.labels, self.poses):
+        for panel in (self.labels, self.segments, self.poses):
             panel.yolo = YoloControls(cuda)
             panel.layout().insertWidget(2, panel.yolo)
         self.labels.yolo.sync_with(self.poses.yolo)
+        self.labels.yolo.sync_with(self.segments.yolo)
         device = self.labels.yolo.device
         device.setCurrentIndex(device.findData(self.preference("yolo/device", "Auto")))
         self.labels.yolo.threads.setValue(self.preference("yolo/threads", 4))
@@ -364,6 +370,7 @@ class Window(QMainWindow):
         panels = {
             "Casting": self.casting_panel,
             "Labels": self.labels,
+            "Segments": self.segments,
             "Colors": self.color_filters,
             "Groups": self.groups,
             "Quality": self.quality,
@@ -371,7 +378,14 @@ class Window(QMainWindow):
             "Audio": self.audio,
             "Overlays": self.overlays,
         }
-        for name in dict.fromkeys([*self.preference("panelOrder", []), *panels]):
+        order = self.preference("panelOrder", [])
+        selected_panel = self.preference("panel", 0)
+        if "Labels" in order and "Segments" not in order:
+            position = order.index("Labels") + 1
+            order.insert(position, "Segments")
+            if selected_panel >= position:
+                selected_panel += 1
+        for name in dict.fromkeys([*order, *panels]):
             index = self.tabs.addTab(panels[name], name)
             self.tabs.tabBar().setTabData(index, name)
         self.poses.run_all.clicked.connect(self.run_poses)
@@ -380,7 +394,7 @@ class Window(QMainWindow):
             self.labels.models_changed.connect(self.save_models)
         self.tabs.setMinimumWidth(self.tabs.tabBar().sizeHint().width() + 32)
         self.quality.changed.connect(self.refresh)
-        self.tabs.setCurrentIndex(self.preference("panel", 0))
+        self.tabs.setCurrentIndex(selected_panel)
         cast = QVBoxLayout(self.casting_panel)
         self.casting = QLabel()
         self.face_confidence = QDoubleSpinBox()
@@ -603,6 +617,7 @@ class Window(QMainWindow):
         orientation = s.value("session/orientation", "All", type=str)
         self.orientation.setCurrentIndex(self.orientation.findData(orientation))
         self.invert_all.setChecked(s.value("session/invertFilters", False, type=bool))
+        self.segments.search.setText(s.value("session/segmentSearch", type=str))
         self.labels.search.setText(s.value("session/labelSearch", type=str))
         self.audio.search.setText(s.value("session/audioSearch", type=str))
         self.audio.included = set(self.preference("session/includedAudio", []))
@@ -651,6 +666,7 @@ class Window(QMainWindow):
             "media": self.grid,
             "casting": self.cast,
             "labels": self.labels.list,
+            "segments": self.segments.list,
             "poses": self.poses.list,
             "audio": self.audio.list,
             "overlays": self.overlays.list,
@@ -674,6 +690,7 @@ class Window(QMainWindow):
         s.setValue("session/invertFilters", self.invert_all.isChecked())
         s.setValue("session/isolated", self.isolated)
         s.setValue("session/reverseMatch", self.reverse_match)
+        s.setValue("session/segmentSearch", self.segments.search.text())
         s.setValue("session/labelSearch", self.labels.search.text())
         s.setValue("session/audioSearch", self.audio.search.text())
         s.setValue("session/includedAudio", sorted(self.audio.included))
@@ -724,6 +741,7 @@ class Window(QMainWindow):
         dialog = ThemeDialog(self.themes, self.settings, self)
         dialog.exec()
         self.labels.populate()
+        self.segments.populate()
         self.color_filters.populate()
         self.groups.populate()
         self.quality.populate()
@@ -784,6 +802,12 @@ class Window(QMainWindow):
         self.confidence_hint.hide()
         self.scan("Face detection", "Detecting faces", {"faces"})
 
+    def update_segment_models(self):
+        self.indexer.segment_models = frozenset(self.labels.segment_models)
+
+    def run_segments(self, selected=()):
+        self.scan("Segment detection", "Detecting segments", {"objects"}, selected=selected, segments=True)
+
     def run_labels(self):
         self.scan("Label detection", "Detecting labels", {"objects"})
 
@@ -802,8 +826,9 @@ class Window(QMainWindow):
         self.overlays.set_processing(active)
         self.audio.manage.setEnabled(not active)
 
-    def scan(self, task, action, processors, *, missing_only=False, selected=()):
-        model = self.labels.detector.currentData() if "objects" in processors else None
+    def scan(self, task, action, processors, *, missing_only=False, selected=(), segments=False):
+        panel = self.segments if segments else self.labels
+        model = panel.detector.currentData() if "objects" in processors else None
         pose_model = self.poses.detector.currentData() if "poses" in processors else None
         request = ScanRequest(
             task, action, self.sources.enabled_roots(), self.distance.value(),
@@ -811,10 +836,10 @@ class Window(QMainWindow):
             self.labels.yolo.run(model, pose_model), self.applied_confidence,
             self.face_threads.value(), self.sources.scan_threads.value(),
             frozenset(processors), missing_only, tuple(sorted(self.audio.labels.values())),
-            self.overlays.templates() if "overlays" in processors else {}, tuple(selected),
+            self.overlays.templates() if "overlays" in processors else {}, tuple(selected), segments,
         )
         if not missing_only:
-            processor, = processors
+            processor = request.queue_key
             if processor in self.manual and not self.manual[processor].ending:
                 self.manual[processor].append(request)
                 self.activity.display()
@@ -977,7 +1002,7 @@ class Window(QMainWindow):
         job.cancel = None
         job.task.step = None
         if not self.request.missing_only:
-            processor, = self.request.processors
+            processor = self.request.queue_key
             if not job.ending and result == "Completed":
                 if job.suspended:
                     job.batches.appendleft(self.request)
@@ -1048,7 +1073,9 @@ class Window(QMainWindow):
             if not self.activity.active:
                 self.activity.status.setText(message)
         self.active = stop
-        self.labels.set_index(objects)
+        labels, segments = objects
+        self.labels.set_index(labels)
+        self.segments.set_indexes(segments)
         self.audio.set_scores(audio_scores)
         self.overlays.set_scores(overlay_scores)
         self.color_filters.set_index(colors)
@@ -1076,6 +1103,7 @@ class Window(QMainWindow):
     def update_filter_tabs(self):
         for name, panel in (
             ("Labels", self.labels),
+            ("Segments", self.segments),
             ("Audio", self.audio),
             ("Overlays", self.overlays),
             ("Poses", self.poses),
@@ -1107,6 +1135,9 @@ class Window(QMainWindow):
                 tuple(self.included_faces),
                 self.face,
                 self.threshold.value(),
+                segment_model=self.segments.detector.currentData(),
+                included_segments=frozenset(self.segments.included),
+                excluded_segments=frozenset(self.segments.excluded),
                 included_labels=frozenset(self.labels.included),
                 excluded_labels=frozenset(self.labels.excluded),
                 included_audio=self.audio.media(self.audio.included) if self.audio.included else None,
@@ -1183,6 +1214,7 @@ class Window(QMainWindow):
                 self.selected()
             elif previous:
                 self.labels.update_run()
+                self.segments.update_run()
             return
         self.grid.cards.replace(items)
         self.update_pack_action()
@@ -1419,10 +1451,11 @@ class Window(QMainWindow):
             control.setEnabled(not active)
         for i in range(self.tabs.count()):
             panel = self.tabs.widget(i)
-            if panel not in (self.labels, self.poses):
+            if panel not in (self.labels, self.segments, self.poses):
                 panel.setEnabled(not active)
-        self.labels.packing = active
-        self.labels.update_run()
+        for panel in (self.labels, self.segments):
+            panel.packing = active
+            panel.update_run()
         self.poses.update_run()
         self.sources.setEnabled(not active)
         self.add_source.setEnabled(not active)
@@ -1554,6 +1587,8 @@ class Window(QMainWindow):
             menu.addAction("Detect Labels", lambda: self.scan(
                 "Label detection", "Detecting labels", {"objects"}, selected=paths
             ))
+        if not self.packing and self.segments.detector.count():
+            menu.addAction("Detect Segments", lambda: self.run_segments(paths))
         if not self.packing and self.poses.detector.count():
             menu.addAction("Detect Poses", lambda: self.scan(
                 "Pose detection", "Detecting poses", {"poses"}, selected=paths
@@ -1684,6 +1719,7 @@ class Window(QMainWindow):
         with (
             QSignalBlocker(self.subdirs),
             QSignalBlocker(self.labels),
+            QSignalBlocker(self.segments),
             QSignalBlocker(self.audio),
             QSignalBlocker(self.overlays),
             QSignalBlocker(self.poses),
@@ -1693,6 +1729,7 @@ class Window(QMainWindow):
         ):
             self.subdirs.swap()
             self.labels.swap()
+            self.segments.swap()
             self.audio.swap()
             self.overlays.swap()
             self.poses.swap()
@@ -1852,12 +1889,15 @@ class Window(QMainWindow):
         self.settings.setValue("poses/model", self.poses.detector.currentData())
         self.settings.setValue("poses/distance", self.poses.distance.value())
         self.settings.setValue("labels/enabled", self.labels.enabled)
-        self.settings.setValue("labels/detector", self.labels.detector.currentData())
-        for name, (included, excluded) in self.labels.filters.items():
-            if name is not None:
-                prefix = f"labels/filters/{name}"
-                self.settings.setValue(f"{prefix}/included", sorted(included))
-                self.settings.setValue(f"{prefix}/excluded", sorted(excluded))
+        self.settings.setValue("segments/models", sorted(self.labels.segment_models))
+        self.settings.setValue("segments/ignore", self.segments.ignore.isChecked())
+        for group, panel in (("labels", self.labels), ("segments", self.segments)):
+            self.settings.setValue(f"{group}/detector", panel.detector.currentData())
+            for name, (included, excluded) in panel.filters.items():
+                if name is not None:
+                    prefix = f"{group}/filters/{name}"
+                    self.settings.setValue(f"{prefix}/included", sorted(included))
+                    self.settings.setValue(f"{prefix}/excluded", sorted(excluded))
 
     def save_frame_preferences(self):
         self.settings.setValue("framesPerVideo", self.sources.frame_count.value())

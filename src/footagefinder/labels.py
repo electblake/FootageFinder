@@ -7,6 +7,7 @@ import numpy as np
 from PySide6.QtCore import QAbstractListModel, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QInputDialog,
@@ -23,8 +24,8 @@ from PySide6.QtWidgets import (
 from scipy.spatial import cKDTree
 
 from .grid import exclusion_brush, thumbnail
-from .models import POSE_MODELS
-from .yolo import ManageYolo, detectors
+from .models import BUILTINS, POSE_MODELS
+from .yolo import ManageYolo, detectors, model_details
 
 
 class FilterModel(QAbstractListModel):
@@ -346,19 +347,14 @@ class Colors(FilterPanel):
         return QColor(key)
 
 
-class Labels(FilterPanel):
-    models_changed = Signal()
-
-    def __init__(self, data, enabled, current, settings):
-        super().__init__("label")
+class YoloFilters(FilterPanel):
+    def __init__(self, noun, data, settings):
+        super().__init__(noun)
         self.data = data
-        self.manager = None
         self.packing = False
-        self.pose_models = POSE_MODELS.copy()
         self.filters = {}
         if settings is not None:
-            self.pose_models.update(settings.value("poses/customModels", [], type=list))
-            settings.beginGroup("labels/filters")
+            settings.beginGroup(f"{noun}s/filters")
             for name in settings.childGroups():
                 self.filters[name] = (
                     set(settings.value(f"{name}/included", type=list)),
@@ -366,31 +362,28 @@ class Labels(FilterPanel):
                 )
             settings.endGroup()
         self.detector = QComboBox()
-        self.detector.setAccessibleName("YOLO label model")
+        self.detector.setAccessibleName(f"YOLO {noun} model")
         self.detector.setToolTip(
-            "Used for label detection in enabled source folders. New models download on first use. Labels from earlier models are kept."
+            f"Used for {noun} detection in enabled source folders. "
+            f"New models download on first use. {noun.title()}s from earlier models are kept."
         )
         self.layout().insertWidget(0, self.detector)
         self.manage = QPushButton("Manage YOLO")
-        self.manage.clicked.connect(self.manage_models)
         self.layout().insertWidget(1, self.manage)
-        self.run_all = QPushButton("Detect Labels")
-        self.run_all.setToolTip("Detect labels in enabled source folders using the selected model.")
+        self.run_all = QPushButton(f"Detect {noun.title()}s")
+        self.run_all.setToolTip(f"Detect {noun}s in enabled source folders using the selected model.")
         self.layout().addWidget(self.run_all)
         self.detector.currentIndexChanged.connect(self.select_model)
-        self.set_models(enabled, current)
 
-    def set_models(self, enabled, current):
-        self.enabled = enabled
-        self.label_models = [name for name in enabled if name not in self.pose_models]
+    def populate_models(self, models, current):
         with QSignalBlocker(self.detector):
             self.detector.clear()
             for name, title in detectors(self.data).items():
-                if name in self.label_models:
+                if name in models:
                     self.detector.addItem(title, name)
-            if self.label_models:
-                self.detector.setCurrentIndex(self.detector.findData(current) if current in self.label_models else 0)
-        self.detector.setEnabled(bool(self.label_models))
+            if self.detector.count():
+                self.detector.setCurrentIndex(self.detector.findData(current) if current in models else 0)
+        self.detector.setEnabled(bool(self.detector.count()))
         self.detector.setPlaceholderText("No models enabled")
         self.select_model()
 
@@ -404,6 +397,52 @@ class Labels(FilterPanel):
         self.filters[self.detector.currentData()] = self.included, self.excluded
         super().apply_filters()
 
+    def set_index(self, index):
+        self.index = dict(sorted(index.items(), key=lambda pair: (-pair[1]["count"], pair[0])))
+        self.populate()
+
+    def visible_keys(self):
+        yield from self.index
+        yield from sorted((self.included | self.excluded) - self.index.keys())
+
+    def update_run(self):
+        self.run_all.setEnabled(bool(self.detector.count()) and not self.packing)
+
+    def caption(self, key):
+        count = self.index[key]["count"] if key in self.index else 0
+        return f"{self.search_text(key)} ({count})"
+
+    def decoration(self, key):
+        if key in self.index:
+            return thumbnail(self.index[key]["thumb"])
+
+
+class Labels(YoloFilters):
+    models_changed = Signal()
+
+    def __init__(self, data, enabled, current, settings):
+        super().__init__("label", data, settings)
+        self.manager = None
+        self.manage.clicked.connect(self.manage_models)
+        self.pose_models = POSE_MODELS.copy()
+        self.segment_models = set()
+        if settings is not None:
+            self.pose_models.update(settings.value("poses/customModels", [], type=list))
+            self.segment_models.update(settings.value("segments/models", [], type=list))
+        for name in set(enabled) - BUILTINS.keys() - self.pose_models:
+            if model_details(data / name)[2] == "segment":
+                self.segment_models.add(name)
+            else:
+                self.segment_models.discard(name)
+        self.set_models(enabled, current)
+
+    def set_models(self, enabled, current):
+        self.enabled = enabled
+        self.label_models = [
+            name for name in enabled if name not in self.pose_models and name not in self.segment_models
+        ]
+        self.populate_models(self.label_models, current)
+
     def manage_models(self):
         if self.manager is None:
             self.manager = ManageYolo(self.data, self.enabled, self)
@@ -416,6 +455,7 @@ class Labels(FilterPanel):
 
     def save_manager(self):
         self.pose_models = self.manager.pose_models.copy()
+        self.segment_models = self.manager.segment_models.copy()
         self.set_models(self.manager.enabled_models(), self.detector.currentData())
         self.models_changed.emit()
 
@@ -424,21 +464,50 @@ class Labels(FilterPanel):
             self.manager.deleteLater()
             self.manager = None
 
-    def set_index(self, index):
-        self.index = dict(sorted(index.items(), key=lambda pair: (-pair[1]["count"], pair[0])))
-        self.populate()
+
+class Segments(YoloFilters):
+    def __init__(self, labels, current, settings):
+        super().__init__("segment", labels.data, settings)
+        self.labels = labels
+        self.manage.clicked.connect(labels.manage_models)
+        self.ignore = QCheckBox("Ignore background and empty segments")
+        self.ignore.setChecked(
+            True if settings is None else settings.value("segments/ignore", True, type=bool)
+        )
+        self.ignore.toggled.connect(self.apply_filters)
+        self.layout().insertWidget(2, self.ignore)
+        self.indexes = {}
+        labels.models_changed.connect(self.refresh_models)
+        self.set_models(current)
+
+    def refresh_models(self):
+        self.set_models(self.detector.currentData())
+
+    def set_models(self, current):
+        self.populate_models(self.labels.segment_models.intersection(self.labels.enabled), current)
+
+    def set_indexes(self, indexes):
+        self.indexes = indexes
+        self.set_index(indexes.get(self.detector.currentData(), {}))
+
+    def select_model(self):
+        self.set_indexes(self.indexes)
+        super().select_model()
 
     def visible_keys(self):
-        yield from self.index
-        yield from sorted((self.included | self.excluded) - self.index.keys())
+        for key in super().visible_keys():
+            if not self.ignore.isChecked() or not self.ignored(key):
+                yield key
 
-    def update_run(self):
-        self.run_all.setEnabled(bool(self.label_models) and not self.packing)
+    @staticmethod
+    def ignored(key):
+        return key.strip().casefold() in {"", "background", "empty"}
 
-    def caption(self, key):
-        count = self.index[key]["count"] if key in self.index else 0
-        return f"{key} ({count})"
+    def apply_filters(self):
+        if self.ignore.isChecked():
+            for values in (self.included, self.excluded):
+                values.difference_update({key for key in values if self.ignored(key)})
+        super().apply_filters()
 
-    def decoration(self, key):
-        if key in self.index:
-            return thumbnail(self.index[key]["thumb"])
+    def search_text(self, key):
+        return key if key.strip() else "(blank)"

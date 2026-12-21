@@ -18,7 +18,7 @@ TABLES = {
     "Video keyframe positions": ("video_keyframes",),
     "Video quality measurements": ("video_encoding",),
     FACES: ("face_runs", "faces"),
-    "Label detections": ("object_runs", "objects"),
+    "Label and segment detections": ("object_runs", "objects"),
     "Pose detections": ("pose_frames",),
     "Audio detections": ("audio_runs",),
     "Overlay detections": ("overlay_runs",),

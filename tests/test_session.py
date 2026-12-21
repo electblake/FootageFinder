@@ -318,7 +318,7 @@ class SessionTest(unittest.TestCase):
         w.settings_action.trigger()
         dialog = self.app.activeModalWidget()
         self.wait_for(lambda: not dialog.status.text())
-        labels = "Label detections"
+        labels = "Label and segment detections"
         poses = "Pose detections"
         before = dialog.sizes[poses].text()
         self.assertTrue(dialog.clear_buttons[poses].isEnabled())
@@ -2263,6 +2263,8 @@ os._exit(9)
             self.wait_for(lambda: dialog.job is None)
             dialog.accept()
         self.assertIn("yolo-human-parse-epoch-125.onnx", panel.enabled)
+        self.assertEqual(w.segments.detector.currentData(), "yolo-human-parse-epoch-125.onnx")
+        self.assertEqual(panel.detector.findData("yolo-human-parse-epoch-125.onnx"), -1)
         self.assertEqual((self.config / Path(url).name).read_bytes(), b"checkpoint")
 
     def test_yolo_queue_boundaries(self):
@@ -2368,6 +2370,76 @@ os._exit(9)
         self.assertEqual([item["media"] for item in w.grid.cards.items], [1])
         w.labels.clear_filters()
         self.assertEqual(w.labels.model.keys, ["Person"])
+        self.wait_for(lambda: len(w.grid.cards.items) == 3)
+
+    def test_segment_detection_and_filters(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        w = self.open_window([str(source)])
+        self.addCleanup(w.close)
+        panel = w.segments
+        self.assertFalse(panel.detector.isEnabled())
+        self.assertFalse(panel.run_all.isEnabled())
+        self.assertEqual(panel.detector.placeholderText(), "No models enabled")
+        panel.manage.click()
+        dialog = w.labels.manager
+        with patch("footagefinder.yolo.model_details", return_value=(5, 4, "segment")):
+            for name in ("parse.onnx", "other.onnx"):
+                path = source / name
+                path.write_bytes(b"model")
+                dialog.start("Local file", str(path))
+                self.wait_for(lambda: dialog.job is None)
+            dialog.accept()
+        self.assertEqual(panel.detector.count(), 2)
+        self.assertEqual(panel.run_all.text(), "Detect Segments")
+        panel.detector.setCurrentIndex(panel.detector.findData("parse.onnx"))
+        with patch("footagefinder.catalog.Models") as models:
+            detect = models.return_value.objects
+            detect.side_effect = [
+                [("Hair", 0.9, None), ("Hair", 0.8, None)],
+                [("Background", 0.8, None)], [("", 0.7, None), ("Empty", 0.9, None)],
+            ]
+            panel.run_all.click()
+            self.wait_for(lambda: not w.scanning and "Hair" in panel.index)
+            self.assertEqual(detect.call_args.args[1], "parse.onnx")
+            self.assertTrue(panel.ignore.isChecked())
+            self.assertEqual(panel.model.keys, ["Hair"])
+            self.assertEqual(panel.caption("Hair"), "Hair (1)")
+            self.assertFalse(w.labels.index)
+            panel.ignore.click()
+            self.assertEqual(set(panel.model.keys), {"Hair", "Background", "", "Empty"})
+            panel.search.setText("air")
+            self.assertEqual(panel.model.keys, ["Hair"])
+            panel.search.clear()
+            panel.toggle("Background", False)
+            panel.toggle("", True)
+            self.wait_for(lambda: len(w.grid.cards.items) == 1)
+            panel.ignore.click()
+            self.assertFalse(panel.included or panel.excluded)
+            self.wait_for(lambda: len(w.grid.cards.items) == 3)
+            panel.toggle("Hair", False)
+            self.wait_for(lambda: len(w.grid.cards.items) == 1)
+            panel.invert.click()
+            self.wait_for(lambda: len(w.grid.cards.items) == 2)
+            self.assertEqual(detect.call_count, 3)
+            panel.detector.setCurrentIndex(panel.detector.findData("other.onnx"))
+            self.assertFalse(panel.model.keys or panel.excluded)
+            self.wait_for(lambda: len(w.grid.cards.items) == 3)
+            detect.side_effect = None
+            detect.return_value = [("Hair", 0.7, None)]
+            panel.run_all.click()
+            self.wait_for(lambda: not w.scanning and panel.caption("Hair") == "Hair (3)")
+            panel.detector.setCurrentIndex(panel.detector.findData("parse.onnx"))
+            self.assertEqual(panel.caption("Hair"), "Hair (1)")
+            self.assertEqual(panel.excluded, {"Hair"})
+            self.wait_for(lambda: len(w.grid.cards.items) == 2)
+        w.close()
+        with patch("footagefinder.labels.model_details", return_value=(5, 4, "segment")):
+            w = self.open_window([])
+        self.addCleanup(w.close)
+        self.assertEqual(w.segments.excluded, {"Hair"})
+        self.assertEqual(len(w.grid.cards.items), 2)
+        w.segments.clear.click()
         self.wait_for(lambda: len(w.grid.cards.items) == 3)
 
     def test_detector_selection(self):
@@ -2727,7 +2799,8 @@ os._exit(9)
         self.addCleanup(w.close)
         self.assertIs(w.tabs.widget(3), w.labels)
         self.assertIs(w.tabs.currentWidget(), w.labels)
-        self.assertIs(w.tabs.widget(1), w.color_filters)
+        self.assertIs(w.tabs.widget(1), w.segments)
+        self.assertIs(w.tabs.widget(2), w.color_filters)
 
     def test_filter_lists_ignore_old_view_modes(self):
         w = self.open_window([str(self.sample_library())])

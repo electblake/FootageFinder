@@ -92,6 +92,12 @@ class ScanRequest:
     audio_prompts: tuple
     overlays: dict
     selected: tuple = ()
+    segments: bool = False
+
+    @property
+    def queue_key(self):
+        processor, = self.processors
+        return "segments" if self.segments else processor
 
     @property
     def units(self):

@@ -38,6 +38,7 @@ class Indexer(QObject):
         super().__init__()
         self.data = data
         self.in_memory = in_memory
+        self.segment_models = frozenset()
         self.catalog = None
         self.manager = None
         self.pool = None
@@ -201,6 +202,7 @@ class Indexer(QObject):
         token = object()
         library = Library(
             self.catalog.db, self.distance,
+            segment_models=self.segment_models,
             grouping_started=lambda count: self.grouping.emit(self.stop, token, count),
         )
         if library.raw_faces:
@@ -318,7 +320,7 @@ class Indexer(QObject):
         if self.completed:
             started = monotonic()
             self.catalog.set_scope(self.completed)
-            self.batch.emit(stop, Batch(self.catalog.db))
+            self.batch.emit(stop, Batch(self.catalog.db, self.segment_models))
             self.completed.clear()
             self.published = monotonic()
             self.publish_seconds += self.published - started
@@ -501,7 +503,8 @@ class Worker(QObject):
             self.stop,
             self.library.identities,
             list(self.library.faces.values()),
-            self.library.label_index.copy(),
+            (self.library.label_index.copy(),
+             {name: index.copy() for name, index in self.library.segment_indexes.items()}),
             dict(self.library.palettes),
             self.library.quality_counts.copy(),
             set(self.library.features),

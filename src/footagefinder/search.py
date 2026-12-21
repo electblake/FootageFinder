@@ -37,6 +37,9 @@ class Query:
     threshold: float = 0.35
     included_labels: frozenset[str] = frozenset()
     excluded_labels: frozenset[str] = frozenset()
+    segment_model: str | None = None
+    included_segments: frozenset[str] = frozenset()
+    excluded_segments: frozenset[str] = frozenset()
     included_colors: frozenset[str] = frozenset()
     excluded_colors: frozenset[str] = frozenset()
     excluded_faces: tuple[int, ...] = ()
@@ -163,7 +166,7 @@ class VisualGroups:
 
 
 class Batch:
-    def __init__(self, db):
+    def __init__(self, db, segment_models=()):
         self.raw_faces = [
             dict(row)
             for row in db.execute("""
@@ -211,6 +214,7 @@ class Batch:
             self.items.append(item)
         self.items.sort(key=lambda i: i["title"].casefold())
         self.load_poses(db)
+        self.segment_models = tuple(segment_models)
         self.load_labels(db)
 
     def load_poses(self, db):
@@ -245,18 +249,24 @@ class Batch:
             JOIN active_frames USING(media,seconds) GROUP BY media,model ORDER BY model"""
         ):
             models[media][model] = frames
-        for media, label, score, count, seconds in db.execute(
-            """WITH per_model AS (
+        segments = defaultdict(lambda: defaultdict(dict))
+        placeholders = ",".join("?" for _ in self.segment_models)
+        for media, label, score, count, seconds, segment_model in db.execute(
+            f"""WITH per_model AS (
                 SELECT media,seconds,label,model,max(score) AS confidence,count(*) AS hits
                 FROM objects JOIN active_frames USING(media,seconds)
                 GROUP BY media,seconds,label,model
             ), per_frame AS (
-                SELECT media,seconds,label,max(confidence) AS confidence,max(hits) AS hits
-                FROM per_model GROUP BY media,seconds,label
+                SELECT media,seconds,label,max(confidence) AS confidence,max(hits) AS hits,
+                       CASE WHEN model IN ({placeholders}) THEN model END AS segment_model
+                FROM per_model GROUP BY media,seconds,label,segment_model
             )
-            SELECT media,label,max(confidence),sum(hits),seconds FROM per_frame
-            GROUP BY media,label"""
+            SELECT media,label,max(confidence),sum(hits),seconds,segment_model FROM per_frame
+            GROUP BY media,label,segment_model""", self.segment_models
         ):
+            if segment_model is not None:
+                segments[media][segment_model][label] = score
+                continue
             detections[media][label] = score
             hits[media][label] = (count, seconds)
         for item in self.items:
@@ -269,6 +279,7 @@ class Batch:
                 == (len(set(item["sample_times"])) if item["kind"] == "Video" else 1)
             }
             item["detections"] = detections[item["media"]]
+            item["segments"] = dict(segments[item["media"]])
             item["label_hits"] = hits[item["media"]]
         self.summarize()
 
@@ -276,18 +287,25 @@ class Batch:
         self.palettes = Counter()
         self.quality_counts = Counter()
         self.label_index = {}
+        self.segment_indexes = {}
         self.pose_index = {}
         for item in self.items:
             self.pose_index.update(item["poses"])
             self.palettes[item["color_keys"]] += 1
             self.quality_counts.update(item["quality"])
-            for label, score in item["detections"].items():
-                entry = self.label_index.setdefault(
-                    label, {"count": 0, "score": score, "thumb": item["thumb"]}
-                )
-                entry["count"] += 1
-                if score > entry["score"]:
-                    entry.update(score=score, thumb=item["thumb"])
+            self.count_labels(self.label_index, item["detections"], item["thumb"])
+            for model, scores in item["segments"].items():
+                self.count_labels(self.segment_indexes.setdefault(model, {}), scores, item["thumb"])
+
+    @staticmethod
+    def count_labels(index, scores, thumb):
+        for label, score in scores.items():
+            entry = index.setdefault(
+                label, {"count": 0, "score": score, "thumb": thumb}
+            )
+            entry["count"] += 1
+            if score > entry["score"]:
+                entry.update(score=score, thumb=thumb)
 
 
 def face_tree(faces):
@@ -377,8 +395,8 @@ class PoseGroups:
 
 
 class Library(Batch):
-    def __init__(self, db, distance=DEFAULT_DISTANCE, *, grouping_started=None):
-        super().__init__(db)
+    def __init__(self, db, distance=DEFAULT_DISTANCE, *, grouping_started=None, segment_models=()):
+        super().__init__(db, segment_models)
         self.group_params = None
         self.group_index = None
         self.pose_tree = self.pose_groups = None
@@ -413,14 +431,20 @@ class Library(Batch):
         self.items.sort(key=lambda i: i["title"].casefold())
         self.palettes.update(batch.palettes)
         self.quality_counts.update(batch.quality_counts)
-        for label, entry in batch.label_index.items():
-            if label in self.label_index:
-                previous = self.label_index[label]
+        self.merge_counts(self.label_index, batch.label_index)
+        for model, index in batch.segment_indexes.items():
+            self.merge_counts(self.segment_indexes.setdefault(model, {}), index)
+
+    @staticmethod
+    def merge_counts(target, index):
+        for label, entry in index.items():
+            if label in target:
+                previous = target[label]
                 entry = dict(
                     max((entry, previous), key=lambda e: e["score"]),
                     count=previous["count"] + entry["count"],
                 )
-            self.label_index[label] = entry
+            target[label] = entry
 
     def regroup(self, distance):
         self.distance = distance
@@ -530,6 +554,10 @@ class Library(Batch):
                 not q.included_labels or not q.included_labels.isdisjoint(i["objects"])
             )
             and q.excluded_labels.isdisjoint(i["objects"])
+            and (not q.included_segments or not q.included_segments.isdisjoint(
+                i["segments"].get(q.segment_model, ())
+            ))
+            and q.excluded_segments.isdisjoint(i["segments"].get(q.segment_model, ()))
             and (
                 not q.included_colors
                 or not q.included_colors.isdisjoint(i["color_keys"])
