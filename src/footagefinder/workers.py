@@ -1,6 +1,6 @@
 """The indexer owns SQLite. Queries and face clustering have independent event loops."""
 
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from itertools import islice
@@ -11,7 +11,7 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from send2trash import send2trash
 
 from . import cache
-from .catalog import Catalog, Detections, ScanFile, VIDEOS, in_sources
+from .catalog import Catalog, Detections, ScanFile, VIDEOS, in_sources, matching_sources
 from .jobs import NAMES, QueueJob
 from .pack import pack_file
 from .scan_process import ScanManager
@@ -25,7 +25,7 @@ class Indexer(QObject):
     grouped_count = Signal(object, int, bool)
     released = Signal(object)
     progress = Signal(object, int, int, int)
-    batch = Signal(object, object)
+    batch = Signal(object, object, object)
     finished = Signal(object)
     queues_started = Signal(object, object)
     queue_finished = Signal(object, object)
@@ -207,7 +207,7 @@ class Indexer(QObject):
         )
         if library.raw_faces:
             self.grouped_count.emit(token, len(library.raw_faces), True)
-        self.batch.emit(self.stop, library)
+        self.batch.emit(self.stop, library, self.roots)
         self.completed.clear()
 
     def advance(self, stop, *, first=False):
@@ -320,7 +320,7 @@ class Indexer(QObject):
         if self.completed:
             started = monotonic()
             self.catalog.set_scope(self.completed)
-            self.batch.emit(stop, Batch(self.catalog.db, self.segment_models))
+            self.batch.emit(stop, Batch(self.catalog.db, self.segment_models), self.roots)
             self.completed.clear()
             self.published = monotonic()
             self.publish_seconds += self.published - started
@@ -420,7 +420,7 @@ class Grouper(QObject):
 
 
 class Worker(QObject):
-    loaded = Signal(object, object, object, object, object, object, object, object, int, object, object, int)
+    loaded = Signal(object, object, object, object, object, object, object, object, int, object, object, int, object)
     results = Signal(object, object, object, object, object, object)
     cluster = Signal(object, object)
     grouping = Signal(object, object, int)
@@ -435,9 +435,11 @@ class Worker(QObject):
         self.timer = QTimer(self, singleShot=True, interval=3000)
         self.timer.timeout.connect(self.group)
 
-    @Slot(object, object)
-    def receive(self, stop, batch):
+    @Slot(object, object, object)
+    def receive(self, stop, batch, roots):
         if isinstance(batch, Library):
+            self.source_counts = Counter()
+            self.count_sources(batch.by_path, roots)
             self.timer.stop()
             self.stop = stop
             self.library = batch
@@ -446,6 +448,11 @@ class Worker(QObject):
             if self.distance != batch.distance:
                 batch.regroup(self.distance)
         else:
+            # Reprocessing an existing path replaces its grid item.
+            self.count_sources(
+                (item["path"] for item in batch.items if item["path"] not in self.library.by_path),
+                roots,
+            )
             self.library.merge(batch)
             incoming = {face["id"]: face for face in batch.raw_faces}
             obsolete = [
@@ -461,6 +468,10 @@ class Worker(QObject):
                 if not self.timer.isActive():
                     self.timer.start()
         self.publish()
+
+    def count_sources(self, paths, roots):
+        for path in paths:
+            self.source_counts.update(matching_sources(Path(path), roots))
 
     @Slot(object)
     def finish(self, stop):
@@ -511,7 +522,7 @@ class Worker(QObject):
             [(i["media"], i["audio"]) for i in self.library.items if i["audio"]],
             len(self.library.people[NO_IDENTITY]),
             [(i["media"], i["overlays"]) for i in self.library.items if i["overlays"]],
-            request, len(self.library.raw_faces),
+            request, len(self.library.raw_faces), self.source_counts.copy(),
         )
 
     @Slot(object, object)

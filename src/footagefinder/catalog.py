@@ -267,10 +267,14 @@ class ScanFile:
     indexed: bool = False
 
 
+def matching_sources(path, roots):
+    for depth, folder in enumerate(path.parents):
+        if folder in roots and (depth == 0 or roots[folder]):
+            yield folder
+
+
 def in_sources(path, roots):
-    return path.parent in roots or any(
-        recursive and root in path.parents for root, recursive in roots.items()
-    )
+    return any(matching_sources(path, roots))
 
 
 def discover(directory, stop, recursive):

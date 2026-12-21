@@ -127,6 +127,14 @@ class UpdateDialog(QDialog):
         self.download_button.clicked.connect(self.download)
         self.install_button.clicked.connect(self.install)
 
+    def open(self):
+        if self.isVisible():
+            self.raise_()
+            self.activateWindow()
+            return
+        super().open()
+        self.check()
+
     def check(self):
         self.check_button.setEnabled(False)
         self.download_button.setEnabled(False)

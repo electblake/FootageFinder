@@ -1055,7 +1055,7 @@ class Window(QMainWindow):
 
     def loaded(
         self, stop, identities, faces, objects, colors, quality_counts, media_ids,
-        audio_scores, no_identity_count, overlay_scores, request, face_count,
+        audio_scores, no_identity_count, overlay_scores, request, face_count, source_counts,
     ):
         if stop is not self.stop:
             return
@@ -1073,6 +1073,7 @@ class Window(QMainWindow):
             if not self.activity.active:
                 self.activity.status.setText(message)
         self.active = stop
+        self.sources.set_results(source_counts)
         labels, segments = objects
         self.labels.set_index(labels)
         self.segments.set_indexes(segments)
@@ -1403,9 +1404,10 @@ class Window(QMainWindow):
         )
 
     def show_updates(self):
-        self.update_dialog = UpdateDialog(self)
-        self.update_dialog.finished.connect(self.update_dialog.deleteLater)
-        self.update_dialog.finished.connect(self.update_closed)
+        if self.update_dialog is None:
+            self.update_dialog = UpdateDialog(self)
+            self.update_dialog.finished.connect(self.update_dialog.deleteLater)
+            self.update_dialog.finished.connect(self.update_closed)
         self.update_dialog.open()
 
     def update_closed(self):

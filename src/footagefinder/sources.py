@@ -76,13 +76,15 @@ class FolderList(QTreeWidget):
 class FolderItem(QTreeWidgetItem):
     def __lt__(self, other):
         column = self.treeWidget().sortColumn()
+        if column == SourceFolders.RESULTS:
+            return self.data(column, Qt.DisplayRole) < other.data(column, Qt.DisplayRole)
         if column == SourceFolders.FOLDER:
             return self.text(column).casefold() < other.text(column).casefold()
         return self.checkState(column).value < other.checkState(column).value
 
 
 class SourceFolders(QDockWidget):
-    ENABLED, FOLDER, RECURSIVE, SUBDIRS = range(4)
+    ENABLED, FOLDER, RECURSIVE, SUBDIRS, RESULTS = range(5)
     changed = Signal()
     subdirs_changed = Signal()
 
@@ -96,7 +98,8 @@ class SourceFolders(QDockWidget):
         self.roots.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.roots.foldersDropped.connect(self.add_folders)
         self.roots.setRootIsDecorated(False)
-        self.roots.setHeaderLabels(["Use", "Folder", "Recursive", "Subdirs"])
+        self.roots.setHeaderLabels(["Use", "Folder", "Recursive", "Subdirs", "Results"])
+        self.roots.headerItem().setToolTip(self.RESULTS, "Grid items in this folder before filters")
         header = self.roots.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(QHeaderView.Interactive)
@@ -104,7 +107,7 @@ class SourceFolders(QDockWidget):
         header.setFirstSectionMovable(True)
         header.setSortIndicator(-1, Qt.AscendingOrder)
         self.roots.setSortingEnabled(True)
-        for column in (self.ENABLED, self.RECURSIVE, self.SUBDIRS):
+        for column in (self.ENABLED, self.RECURSIVE, self.SUBDIRS, self.RESULTS):
             header.resizeSection(column, header.sectionSizeHint(column))
         if parent.settings is not None and parent.settings.contains("sources/header"):
             header.restoreState(parent.settings.value("sources/header"))
@@ -170,6 +173,8 @@ class SourceFolders(QDockWidget):
 
     def insert_folder(self, path, recursive, enabled=True, subdirs=False):
         item = FolderItem(["", path, "", ""])
+        item.setData(self.RESULTS, Qt.DisplayRole, 0)
+        item.setTextAlignment(self.RESULTS, Qt.AlignRight | Qt.AlignVCenter)
         item.setToolTip(self.ENABLED, "Include this source in the grid and scans")
         item.setCheckState(self.ENABLED, Qt.Checked if enabled else Qt.Unchecked)
         item.setToolTip(self.FOLDER, path)
@@ -178,6 +183,13 @@ class SourceFolders(QDockWidget):
         item.setToolTip(self.SUBDIRS, "Show immediate subfolders as filters below search")
         item.setCheckState(self.SUBDIRS, Qt.Checked if subdirs else Qt.Unchecked)
         self.roots.addTopLevelItem(item)
+
+    def set_results(self, counts):
+        with QSignalBlocker(self.roots):
+            # Updating a sorted column can move rows while we iterate.
+            for item in list(self.source_items()):
+                folder = Path(item.text(self.FOLDER)).absolute()
+                item.setData(self.RESULTS, Qt.DisplayRole, counts[folder])
 
     def source_items(self):
         for i in range(self.roots.topLevelItemCount()):

@@ -388,12 +388,30 @@ class SessionTest(unittest.TestCase):
         self.addCleanup(w.close)
         menu = next(a.menu() for a in w.menuBar().actions() if a.text() == "&Help")
         action = next(a for a in menu.actions() if a.text() == "Check for updates…")
-        action.trigger()
-        self.assertTrue(w.update_dialog.isVisible())
-        w.update_dialog.reject()
-        self.assertIsNone(w.update_dialog)
-        action.trigger()
-        self.assertTrue(w.update_dialog.check_button.isEnabled())
+        with patch("footagefinder.updates.latest_release", return_value={"tag_name": "v0.0.0"}) as latest:
+            action.trigger()
+            dialog = w.update_dialog
+            self.assertTrue(dialog.isVisible())
+            self.assertFalse(dialog.check_button.isEnabled())
+            self.assertEqual(dialog.progress.maximum(), 0)
+            self.assertIn(dialog.job, w.activity.active)
+            action.trigger()
+            self.assertIs(w.update_dialog, dialog)
+            self.wait_for(lambda: dialog.future is None)
+            self.assertTrue(dialog.check_button.isEnabled())
+            self.assertEqual(dialog.status.text(), "FootageFinder is up to date.")
+            action.trigger()
+            self.assertIsNone(dialog.future)
+            latest.assert_called_once_with()
+            dialog.check_button.click()
+            self.wait_for(lambda: dialog.future is None)
+            self.assertEqual(latest.call_count, 2)
+            dialog.reject()
+            self.assertIsNone(w.update_dialog)
+            action.trigger()
+            self.assertIsNot(w.update_dialog, dialog)
+            self.wait_for(lambda: w.update_dialog.future is None)
+            self.assertEqual(latest.call_count, 3)
 
     def test_install_gpu_from_help(self):
         w = Window([], no_profile=True)
@@ -790,6 +808,50 @@ class SessionTest(unittest.TestCase):
         self.wait_for(lambda: panel.model.keys == ["rushes"])
         first.setCheckState(3, Qt.Unchecked)
         self.assertTrue(panel.isHidden())
+
+    def test_unfiltered_source_results(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        root = self.config / "root"
+        nested = root / "nested"
+        empty = self.config / "empty"
+        ten = self.config / "ten"
+        for folder, count in ((root, 2), (nested, 3), (empty, 0), (ten, 10)):
+            folder.mkdir()
+            for i in range(count):
+                Image.new("RGB", (64, 64), "red").save(folder / f"{i}.png")
+        w = self.open_window(list(map(str, (root, nested, empty, ten))))
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 15)
+        panel = w.sources
+        tree = panel.roots
+        column = panel.RESULTS
+        self.assertEqual(tree.headerItem().text(column), "Results")
+        self.assertIn("before filters", tree.headerItem().toolTip(column))
+        parent, child, unused, large = panel.source_items()
+        self.assertFalse(parent.flags() & Qt.ItemIsEditable)
+        self.assertEqual([row.text(column) for row in panel.source_items()], ["5", "3", "0", "10"])
+        w.search.setText("no-such-title")
+        self.wait_for(lambda: not w.grid.cards.rowCount())
+        self.assertEqual((parent.text(column), child.text(column)), ("5", "3"))
+        changes = QSignalSpy(panel.changed)
+        tree.sortItems(column, Qt.AscendingOrder)
+        parent.setCheckState(panel.RECURSIVE, Qt.Unchecked)
+        self.wait_for(lambda: not w.scanning and parent.text(column) == "2")
+        self.assertEqual(list(panel.source_items()), [unused, parent, child, large])
+        tree.sortItems(column, Qt.DescendingOrder)
+        self.assertEqual(list(panel.source_items()), [large, child, parent, unused])
+        child.setCheckState(panel.ENABLED, Qt.Unchecked)
+        self.wait_for(lambda: not w.scanning and child.text(column) == "0")
+        self.assertEqual(parent.checkState(panel.RECURSIVE), Qt.Unchecked)
+        self.assertEqual(child.checkState(panel.ENABLED), Qt.Unchecked)
+        self.assertEqual(changes.count(), 2)
+        w.close()
+        reopened = self.open_window([])
+        self.addCleanup(reopened.close)
+        self.assertEqual([row.text(column) for row in reopened.sources.source_items()],
+                         ["10", "2", "0", "0"])
+        self.assertFalse(reopened.grid.cards.rowCount())
 
     def test_source_columns(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
@@ -1233,6 +1295,7 @@ class SessionTest(unittest.TestCase):
             },
         )
         self.assertFalse((day / "A" / "A.png").exists())
+        self.assertEqual([row.text(w.sources.RESULTS) for row in w.sources.source_items()], ["2", "1"])
         self.assertIn("Moved 3 of 3", w.activity.status.text())
         self.assertIn("accepted=True name='B-Roll' copy=False parents=2", w.activity.output.toPlainText())
         self.assertIn(str(root / "B-Roll" / "A.png"), w.activity.output.toPlainText())
@@ -1364,10 +1427,15 @@ class SessionTest(unittest.TestCase):
             menu.actions()[0].trigger()
             menu.close()
             self.wait_for(lambda: not grid.cards.items)
+        self.assertEqual(w.sources.roots.topLevelItem(0).text(w.sources.RESULTS), "1")
         self.assertEqual(list(source.iterdir()), [source / "video.mp4"])
         self.assertIn("recycled=2 remaining=1 run_ms=", w.activity.output.toPlainText())
         w.search.clear()
         self.wait_for(lambda: len(grid.cards.items) == 1)
+        w.sources.frame_count.setValue(3)
+        w.sources.refresh_media.click()
+        self.wait_for(lambda: not w.scanning and grid.cards.items[0]["frame_count"] == 3)
+        self.assertEqual(w.sources.roots.topLevelItem(0).text(w.sources.RESULTS), "1")
 
     def test_cached_grid_before_discovery_on_startup_and_add(self):
         self.use_local_tasks()

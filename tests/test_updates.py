@@ -127,8 +127,8 @@ class UpdateTests(unittest.TestCase):
 
     def test_busy_dialog_stays_open_and_failure_surfaces_unchanged(self):
         dialog = self.dialog
-        dialog.open()
-        dialog.future = Future()
+        with patch.object(dialog.executor, "submit", return_value=Future()):
+            dialog.open()
         dialog.reject()
         self.assertTrue(dialog.isVisible())
         failure = OSError("network failed")
@@ -173,7 +173,7 @@ class UpdateTests(unittest.TestCase):
             patch.object(updates, "RELEASE_URL", address + "/latest"),
             patch.object(updates, "user_cache_path", return_value=Path(temp)),
         ):
-            self.dialog.check()
+            self.dialog.open()
             self.assertEqual(self.dialog.future.result(timeout=10), release)
             self.dialog.poll()
             self.dialog.download()
