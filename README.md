@@ -5,9 +5,9 @@
 
 # FootageFinder
 
-Find photos and videos in your local library by face, label, audio, color, video quality or visual similarity.
+Find photos and videos in your local library by face, label, segment, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.32.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.32.0/FootageFinder-Windows-x64-Setup-0.32.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.33.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.33.0/FootageFinder-Windows-x64-Setup-0.33.0.exe) (online installer)
 
 From version 0.7.0 onward, choose **Help → Check for updates… → Check for new releases**. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -41,7 +41,7 @@ Choose **Clear** beside a cache and confirm to remove that data across all folde
 - **Video analysis frames** removes saved samples. Choose **Refresh Media** to rebuild them and display retained video detections again.
 - **Video keyframe positions** and **Video quality measurements** can be cleared separately. Scans rebuild these when needed.
 - **Face detections** keeps the entire detection run for each frame containing a named face. Its size can remain above zero. The button is disabled when only protected runs remain.
-- **Label**, **Pose**, **Audio** and **Overlay** detections can each be cleared independently. Run the corresponding detector to regenerate results.
+- **Label and segment detections** clears both types together. **Pose**, **Audio** and **Overlay** detections each have their own cache. Run the corresponding detector to regenerate results.
 - Clearing leaves source files, catalog previews, named identities, installed models and preferences intact.
 
 ## Process source folders
@@ -97,10 +97,11 @@ FootageFinder loads models as needed in a separate process for each run. When th
 
 Launching FootageFinder without a folder opens the saved catalog without scanning. Click **Refresh Media** to pick up changes or continue an interrupted scan.
 
-Opening folders or clicking **Refresh Media** loads photos, video samples, previews, colors and visual similarity data. Saved faces, labels, poses and audio results appear automatically. In **Source folders**, enable any combination of **Auto Detect Faces**, **Auto Detect Labels** and **Auto Detect Poses**. All three start off and are saved between sessions. Each detector skips photos and sampled frames it has already processed, even when it found nothing. To try a lower face confidence or a different label or pose model on previously processed media, use the corresponding tab.
+Opening folders or clicking **Refresh Media** loads photos, video samples, previews, colors and visual similarity data. Saved faces, labels, segments, poses and audio results appear automatically. In **Source folders**, enable any combination of **Auto Detect Faces**, **Auto Detect Labels** and **Auto Detect Poses**. All three start off and are saved between sessions. Each detector skips photos and sampled frames it has already processed, even when it found nothing. To try a lower face confidence or a different label or pose model on previously processed media, use the corresponding tab.
 
 - **Detect Faces** uses the confidence set in **Casting**.
 - **Detect Labels** uses the model selected in **Labels**.
+- **Detect Segments** uses the model selected in **Segments**. To process only selected files, right-click them and choose **Detect Segments**.
 - **Detect Poses** uses the model selected in **Poses**.
 - **Detect Audio** in **Audio** classifies the first audio track of videos in enabled folders. It skips images and videos without audio.
 
@@ -108,21 +109,25 @@ In **Audio → Manage Audio Model**, add or delete rows and double-click a label
 
 Audio detection uses the same Xenova CLAP HTSAT unfused FP16 model as FastVideoAssembly’s CPU mode. Windows Setup downloads and verifies the CLAP model and tokenizer (about 314 MB total). Audio detection runs offline. Audio stays on your computer.
 
-All three actions include new files in enabled source folders and reuse completed work.
+The detection buttons include new files in enabled source folders and reuse completed work.
 
 ## Manage YOLO models
 
-**Device** and **CPU threads** are shared by **Labels** and **Poses**. Changes apply to the next run, including automatic label and pose detection. **Auto** selects CUDA on a compatible NVIDIA GPU with the Windows CUDA 13.0 runtime installed, and CPU otherwise. Choose **CPU** to force CPU inference. The CUDA 11.8 and 12.x setup options accelerate model export only.
+**Device** and **CPU threads** are shared by **Labels**, **Segments** and **Poses**. Changes apply to the next run, including automatic label and pose detection. **Auto** selects CUDA on a compatible NVIDIA GPU with the Windows CUDA 13.0 runtime installed, and CPU otherwise. Choose **CPU** to force CPU inference. The CUDA 11.8 and 12.x setup options accelerate model export only.
 
-If you installed the Windows CPU build, finish any active scan and open **Help → Install GPU support…**. Choose **CUDA 13.0 (export and inference)** for Labels and Poses, click **Install**, then restart FootageFinder when installation finishes. CUDA requires a compatible NVIDIA driver and several GB of disk space.
+If you installed the Windows CPU build, finish any active scan and open **Help → Install GPU support…**. Choose **CUDA 13.0 (export and inference)** for Labels, Segments and Poses, click **Install**, then restart FootageFinder when installation finishes. CUDA requires a compatible NVIDIA driver and several GB of disk space.
 
 CUDA can process up to four images together for dynamic-batch YOLO detection and pose models. Existing fixed-size models keep their original input shape. **CPU threads** controls parallel work inside each YOLO inference. It starts at four. Set it to **Auto** to let ONNX Runtime choose. Scan and face detection threads are independent.
 
-Open **Manage YOLO** from **Labels** or **Poses**, check the models you want and click **Save**. The **Task** column identifies the model type. Detection, segmentation and classification models appear in **Labels**. Pose models appear in **Poses**. The built-in list includes YOLOv8, YOLO11 and YOLO26 models in sizes n, s, m, l and x. Weights download only when you click the download icon or first run a model.
+Open **Manage YOLO** from **Labels**, **Segments** or **Poses**, check the models you want and click **Save**. The **Task** column identifies the model type. Detection and classification models appear in **Labels**. Segmentation models appear in **Segments**. Pose models appear in **Poses**. The built-in list includes YOLOv8, YOLO11 and YOLO26 models in sizes n, s, m, l and x. Weights download only when you click the download icon or first run a model.
 
 You can manage models while scanning, detecting labels or faces, or packing files. A running detection keeps its original model. Downloads continue when you close the manager. Reopen it to check progress or enable the installed model.
 
-Each YOLO model remembers its included and excluded labels across scans, source changes and restarts. Switching models applies that model’s filters to all saved detections. Selected labels with no matches stay visible with a count of zero. **Clear filters** clears the current model’s choices.
+In **Filters → Segments**, select an enabled segmentation model and click **Detect Segments**. Search the results and click a segment such as **Hair** to include matching footage, or Ctrl-click to exclude it. Counts show how many files match the selected model. **Invert filters** swaps included and excluded segments. **Clear filters** resets the current model’s choices.
+
+**Ignore background and empty segments** starts checked. Uncheck it to see blank entries and classes named Background or Empty. Checking it again removes those filters immediately without another scan. Class 0 stays visible when it has a name such as Hair.
+
+Each label model remembers its included and excluded labels across scans, source changes and restarts. Switching models applies that model’s filters to all saved detections. Selected labels with no matches stay visible with a count of zero. **Clear filters** clears the current model’s choices.
 
 You can queue more downloads and local imports while a model is being prepared. **Manage YOLO** and **Activity** share the model count, current step and queue controls. **Pause** waits for the current model to finish. **Clear** removes waiting models and keeps the active installation running. **Stop** also requests cancellation of the current installation. An export already in progress must return before cancellation takes effect.
 

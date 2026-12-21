@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-20
+
+### Added
+
+- Added **Filters → Segments** to detect and search for segments such as hair in photos and videos. Each model remembers its own include and exclude filters.
+- Added **Ignore background and empty segments**. Turning it on clears filters for hidden entries without rescanning.
+
+### Changed
+
+- Moved enabled YOLO segmentation models from **Labels** to **Segments**. Label and segment detections share a cache and clear together.
+
 ## [0.32.0] - 2026-12-20
 
 ### Added
