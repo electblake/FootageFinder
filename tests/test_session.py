@@ -16,7 +16,6 @@ import numpy as np
 from PIL import Image
 from PySide6.QtCore import (
     QEvent,
-    QEventLoop,
     QMimeData,
     QPoint,
     QPointF,
@@ -99,12 +98,10 @@ class SessionTest(unittest.TestCase):
         # Drop the native widget tree after the test's window.close cleanups.
         self.addCleanup(self.app.sendPostedEvents, window, QEvent.Type.DeferredDelete)
         self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
         window.setAttribute(Qt.WA_DontShowOnScreen)
-        loop = QEventLoop()
-        window.worker.results.connect(loop.quit)
-        QTimer.singleShot(5000, loop, loop.quit)
         window.show()
-        loop.exec()
+        self.wait_for(lambda: window.last_query is not None)
         self.app.processEvents()
         self.assertTrue(window.ready)
         return window
@@ -2185,6 +2182,7 @@ os._exit(9)
             models = factory.return_value
             models.poses.return_value = ()
             models.objects.return_value = ()
+            models.batch.side_effect = lambda images, model, poses: [() for _ in images]
             w.poses.run_all.click()
             labels.device.setCurrentIndex(labels.device.findData("CPU"))
             self.assertEqual(poses.device.currentData(), "CPU")
