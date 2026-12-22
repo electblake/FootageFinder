@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.37.1] - 2026-12-22
+
+### Changed
+
+- Hid unmatched skin tones by default, added **Show unmatched skin tones**, and displayed wider portraits with their original proportions.
+
 ## [0.37.0] - 2026-12-22
 
 ### Added
