@@ -2485,7 +2485,7 @@ os._exit(9)
         detect.side_effect = None
         detect.return_value = [("mosaic_sfw_head", 0.8, None)]
         panel.run_all.click()
-        self.wait_for(lambda: not w.scanning and "mosaic_sfw_head" in panel.index)
+        self.wait_for(lambda: not w.scanning and panel.caption("mosaic_sfw_head") == "mosaic_sfw_head (3)")
         self.assertEqual(panel.caption("mosaic_sfw_head"), "mosaic_sfw_head (3)")
         self.assertEqual(detect.call_count, 6)
         w.close()
