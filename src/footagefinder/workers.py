@@ -126,8 +126,11 @@ class Indexer(QObject):
         self.catalog.overlay_keys = set(request.overlays)
         self.overlays = request.overlays
         self.catalog.missing_only = request.missing_only
-        self.catalog.object_model = request.yolo.model
-        self.catalog.pose_model = request.yolo.pose_model
+        if "censorships" in request.processors:
+            self.catalog.censorship_model = request.yolo.model
+        else:
+            self.catalog.object_model = request.yolo.model
+            self.catalog.pose_model = request.yolo.pose_model
         self.scan_yolo = request.yolo
         self.catalog.face_confidence = request.face_confidence
         self.frame_count = request.frame_count
@@ -235,7 +238,7 @@ class Indexer(QObject):
                 self.plan_scan(stop)
                 if not stop.is_set() and "overlays" in self.catalog.processors:
                     self.catalog.tasks.configure_overlays(self.overlays)
-                if not stop.is_set() and self.catalog.processors & {"objects", "poses"}:
+                if not stop.is_set() and self.catalog.processors & {"objects", "poses", "censorships"}:
                     self.catalog.models.configure_yolo(self.scan_yolo)
             else:
                 cleanup.callback(self.stop_tasks)
@@ -524,7 +527,8 @@ class Worker(QObject):
             self.library.identities,
             list(self.library.faces.values()),
             (self.library.label_index.copy(),
-             {name: index.copy() for name, index in self.library.segment_indexes.items()}),
+             {name: index.copy() for name, index in self.library.segment_indexes.items()},
+             {name: index.copy() for name, index in self.library.censorship_indexes.items()}),
             dict(self.library.palettes),
             self.library.quality_counts.copy(),
             set(self.library.features),

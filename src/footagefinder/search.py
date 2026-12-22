@@ -37,6 +37,9 @@ class Query:
     threshold: float = 0.35
     included_labels: frozenset[str] = frozenset()
     excluded_labels: frozenset[str] = frozenset()
+    censorship_model: str | None = None
+    included_censorships: frozenset[str] = frozenset()
+    excluded_censorships: frozenset[str] = frozenset()
     segment_model: str | None = None
     included_segments: frozenset[str] = frozenset()
     excluded_segments: frozenset[str] = frozenset()
@@ -213,9 +216,21 @@ class Batch:
             )
             self.items.append(item)
         self.items.sort(key=lambda i: i["title"].casefold())
+        self.load_censorships(db)
         self.load_poses(db)
         self.segment_models = tuple(segment_models)
         self.load_labels(db)
+
+    def load_censorships(self, db):
+        detections = defaultdict(lambda: defaultdict(dict))
+        for media, model, label, score in db.execute("""
+                SELECT media,model,entry.key,max(entry.value)
+                FROM censorship_runs JOIN active_frames USING(media,seconds),
+                     json_each(censorship_runs.scores) AS entry
+                GROUP BY media,model,entry.key"""):
+            detections[media][model][label] = score
+        for item in self.items:
+            item["censorships"] = dict(detections[item["media"]])
 
     def load_poses(self, db):
         poses = defaultdict(dict)
@@ -288,12 +303,15 @@ class Batch:
         self.quality_counts = Counter()
         self.label_index = {}
         self.segment_indexes = {}
+        self.censorship_indexes = {}
         self.pose_index = {}
         for item in self.items:
             self.pose_index.update(item["poses"])
             self.palettes[item["color_keys"]] += 1
             self.quality_counts.update(item["quality"])
             self.count_labels(self.label_index, item["detections"], item["thumb"])
+            for model, scores in item["censorships"].items():
+                self.count_labels(self.censorship_indexes.setdefault(model, {}), scores, item["thumb"])
             for model, scores in item["segments"].items():
                 self.count_labels(self.segment_indexes.setdefault(model, {}), scores, item["thumb"])
 
@@ -432,6 +450,8 @@ class Library(Batch):
         self.palettes.update(batch.palettes)
         self.quality_counts.update(batch.quality_counts)
         self.merge_counts(self.label_index, batch.label_index)
+        for model, index in batch.censorship_indexes.items():
+            self.merge_counts(self.censorship_indexes.setdefault(model, {}), index)
         for model, index in batch.segment_indexes.items():
             self.merge_counts(self.segment_indexes.setdefault(model, {}), index)
 
@@ -554,6 +574,10 @@ class Library(Batch):
                 not q.included_labels or not q.included_labels.isdisjoint(i["objects"])
             )
             and q.excluded_labels.isdisjoint(i["objects"])
+            and (not q.included_censorships or not q.included_censorships.isdisjoint(
+                i["censorships"].get(q.censorship_model, ())
+            ))
+            and q.excluded_censorships.isdisjoint(i["censorships"].get(q.censorship_model, ()))
             and (not q.included_segments or not q.included_segments.isdisjoint(
                 i["segments"].get(q.segment_model, ())
             ))

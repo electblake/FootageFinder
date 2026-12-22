@@ -54,6 +54,7 @@ from .gpu import GpuDialog
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels, Segments
 from .memory import MemoryPanel
+from .censorships import Censorships
 from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL, POSE_MODEL, POSE_MODELS, cuda_available
 from .poses import Poses
 from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog, pack_files
@@ -257,7 +258,7 @@ class Window(QMainWindow):
         self.sort.setCurrentText(self.preference("sort", "Name"))
         self.invert_all = QCheckBox("Invert filters")
         self.invert_all.setToolTip(
-            "Swap included and excluded subdirs, identities, labels, segments, audio, overlays, poses, colors, groups and quality filters"
+            "Swap included and excluded subdirs, identities, labels, segments, censorships, audio, overlays, poses, colors, groups and quality filters"
         )
         self.grid = MediaGrid()
         self.display.currentTextChanged.connect(self.grid.set_layout)
@@ -356,6 +357,9 @@ class Window(QMainWindow):
             lambda: self.sources.auto_poses.setEnabled(bool(self.poses.detector.count()))
         )
         cuda = cuda_available(data)
+        self.censorships = Censorships(data, cuda, self)
+        self.censorships.run_all.clicked.connect(lambda: self.run_censorships())
+        self.censorships.changed.connect(self.refresh)
         for panel in (self.labels, self.segments, self.poses):
             panel.yolo = YoloControls(cuda)
             panel.layout().insertWidget(2, panel.yolo)
@@ -386,6 +390,7 @@ class Window(QMainWindow):
             "Poses": self.poses,
             "Audio": self.audio,
             "Overlays": self.overlays,
+            "Censorships": self.censorships,
         }
         order = self.preference("panelOrder", [])
         selected_panel = self.preference("panel", 0)
@@ -401,6 +406,7 @@ class Window(QMainWindow):
         self.poses.changed.connect(self.refresh)
         if self.settings is not None:
             self.labels.models_changed.connect(self.save_models)
+            self.censorships.models_changed.connect(self.save_models)
         self.tabs.setMinimumWidth(self.tabs.tabBar().sizeHint().width() + 32)
         self.quality.changed.connect(self.refresh)
         self.tabs.setCurrentIndex(selected_panel)
@@ -626,6 +632,7 @@ class Window(QMainWindow):
         orientation = s.value("session/orientation", "All", type=str)
         self.orientation.setCurrentIndex(self.orientation.findData(orientation))
         self.invert_all.setChecked(s.value("session/invertFilters", False, type=bool))
+        self.censorships.search.setText(s.value("session/censorshipSearch", type=str))
         self.segments.search.setText(s.value("session/segmentSearch", type=str))
         self.labels.search.setText(s.value("session/labelSearch", type=str))
         self.audio.search.setText(s.value("session/audioSearch", type=str))
@@ -676,6 +683,7 @@ class Window(QMainWindow):
             "casting": self.cast,
             "labels": self.labels.list,
             "segments": self.segments.list,
+            "censorships": self.censorships.list,
             "poses": self.poses.list,
             "audio": self.audio.list,
             "overlays": self.overlays.list,
@@ -699,6 +707,7 @@ class Window(QMainWindow):
         s.setValue("session/invertFilters", self.invert_all.isChecked())
         s.setValue("session/isolated", self.isolated)
         s.setValue("session/reverseMatch", self.reverse_match)
+        s.setValue("session/censorshipSearch", self.censorships.search.text())
         s.setValue("session/segmentSearch", self.segments.search.text())
         s.setValue("session/labelSearch", self.labels.search.text())
         s.setValue("session/audioSearch", self.audio.search.text())
@@ -751,6 +760,7 @@ class Window(QMainWindow):
         dialog.exec()
         self.labels.populate()
         self.segments.populate()
+        self.censorships.populate()
         self.color_filters.populate()
         self.groups.populate()
         self.quality.populate()
@@ -814,6 +824,9 @@ class Window(QMainWindow):
     def update_segment_models(self):
         self.indexer.segment_models = frozenset(self.labels.segment_models)
 
+    def run_censorships(self, selected=()):
+        self.scan("Censorship detection", "Detecting censorships", {"censorships"}, selected=selected)
+
     def run_segments(self, selected=()):
         self.scan("Segment detection", "Detecting segments", {"objects"}, selected=selected, segments=True)
 
@@ -839,10 +852,14 @@ class Window(QMainWindow):
         panel = self.segments if segments else self.labels
         model = panel.detector.currentData() if "objects" in processors else None
         pose_model = self.poses.detector.currentData() if "poses" in processors else None
+        if "censorships" in processors:
+            yolo = self.censorships.yolo.run(self.censorships.detector.currentData())
+        else:
+            yolo = self.labels.yolo.run(model, pose_model)
         request = ScanRequest(
             task, action, self.sources.enabled_roots(), self.distance.value(),
             self.sources.frame_count.value(), self.sources.frame_quality.currentText(),
-            self.labels.yolo.run(model, pose_model), self.applied_confidence,
+            yolo, self.applied_confidence,
             self.face_threads.value(), self.sources.scan_threads.value(),
             frozenset(processors), missing_only, tuple(sorted(self.audio.labels.values())),
             self.overlays.templates() if "overlays" in processors else {}, tuple(selected), segments,
@@ -1083,7 +1100,8 @@ class Window(QMainWindow):
                 self.activity.status.setText(message)
         self.active = stop
         self.sources.set_results(source_counts)
-        labels, segments = objects
+        labels, segments, censorships = objects
+        self.censorships.set_indexes(censorships)
         self.labels.set_index(labels)
         self.segments.set_indexes(segments)
         self.audio.set_scores(audio_scores)
@@ -1114,6 +1132,7 @@ class Window(QMainWindow):
         for name, panel in (
             ("Labels", self.labels),
             ("Segments", self.segments),
+            ("Censorships", self.censorships),
             ("Audio", self.audio),
             ("Overlays", self.overlays),
             ("Poses", self.poses),
@@ -1145,6 +1164,9 @@ class Window(QMainWindow):
                 tuple(self.included_faces),
                 self.face,
                 self.threshold.value(),
+                censorship_model=self.censorships.detector.currentData(),
+                included_censorships=frozenset(self.censorships.included),
+                excluded_censorships=frozenset(self.censorships.excluded),
                 segment_model=self.segments.detector.currentData(),
                 included_segments=frozenset(self.segments.included),
                 excluded_segments=frozenset(self.segments.excluded),
@@ -1462,9 +1484,9 @@ class Window(QMainWindow):
             control.setEnabled(not active)
         for i in range(self.tabs.count()):
             panel = self.tabs.widget(i)
-            if panel not in (self.labels, self.segments, self.poses):
+            if panel not in (self.labels, self.segments, self.censorships, self.poses):
                 panel.setEnabled(not active)
-        for panel in (self.labels, self.segments):
+        for panel in (self.labels, self.segments, self.censorships):
             panel.packing = active
             panel.update_run()
         self.poses.update_run()
@@ -1600,6 +1622,8 @@ class Window(QMainWindow):
             ))
         if not self.packing and self.segments.detector.count():
             menu.addAction("Detect Segments", lambda: self.run_segments(paths))
+        if not self.packing and self.censorships.detector.count():
+            menu.addAction("Detect Censorships", lambda: self.run_censorships(paths))
         if not self.packing and self.poses.detector.count():
             menu.addAction("Detect Poses", lambda: self.scan(
                 "Pose detection", "Detecting poses", {"poses"}, selected=paths
@@ -1731,6 +1755,7 @@ class Window(QMainWindow):
             QSignalBlocker(self.subdirs),
             QSignalBlocker(self.labels),
             QSignalBlocker(self.segments),
+            QSignalBlocker(self.censorships),
             QSignalBlocker(self.audio),
             QSignalBlocker(self.overlays),
             QSignalBlocker(self.poses),
@@ -1741,6 +1766,7 @@ class Window(QMainWindow):
             self.subdirs.swap()
             self.labels.swap()
             self.segments.swap()
+            self.censorships.swap()
             self.audio.swap()
             self.overlays.swap()
             self.poses.swap()
@@ -1864,10 +1890,11 @@ class Window(QMainWindow):
         if gpu is not None and gpu.busy():
             event.ignore()
             return
-        if self.labels.manager is not None and self.labels.manager.busy():
-            self.labels.manage_models()
-            event.ignore()
-            return
+        for panel in (self.labels, self.censorships):
+            if panel.manager is not None and panel.manager.busy():
+                panel.manage_models()
+                event.ignore()
+                return
         if self.packing or (
             self.update_dialog is not None and self.update_dialog.future is not None
         ):
@@ -1902,7 +1929,11 @@ class Window(QMainWindow):
         self.settings.setValue("labels/enabled", self.labels.enabled)
         self.settings.setValue("segments/models", sorted(self.labels.segment_models))
         self.settings.setValue("segments/ignore", self.segments.ignore.isChecked())
-        for group, panel in (("labels", self.labels), ("segments", self.segments)):
+        self.settings.setValue("censorships/enabled", self.censorships.enabled)
+        self.settings.setValue("censorships/device", self.censorships.yolo.device.currentData())
+        self.settings.setValue("censorships/threads", self.censorships.yolo.threads.value())
+        for group, panel in (("labels", self.labels), ("segments", self.segments),
+                             ("censorships", self.censorships)):
             self.settings.setValue(f"{group}/detector", panel.detector.currentData())
             for name, (included, excluded) in panel.filters.items():
                 if name is not None:

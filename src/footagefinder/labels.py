@@ -348,6 +348,8 @@ class Colors(FilterPanel):
 
 
 class YoloFilters(FilterPanel):
+    available_models = staticmethod(detectors)
+
     def __init__(self, noun, data, settings):
         super().__init__(noun)
         self.data = data
@@ -378,7 +380,7 @@ class YoloFilters(FilterPanel):
     def populate_models(self, models, current):
         with QSignalBlocker(self.detector):
             self.detector.clear()
-            for name, title in detectors(self.data).items():
+            for name, title in self.available_models(self.data).items():
                 if name in models:
                     self.detector.addItem(title, name)
             if self.detector.count():

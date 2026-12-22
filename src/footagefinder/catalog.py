@@ -94,6 +94,9 @@ CREATE TABLE IF NOT EXISTS faces(
  seconds REAL, score REAL, box TEXT, crop BLOB, embedding BLOB);
 CREATE INDEX IF NOT EXISTS face_media ON faces(media);
 CREATE INDEX IF NOT EXISTS face_person ON faces(person);
+CREATE TABLE IF NOT EXISTS censorship_runs(
+ media INTEGER REFERENCES media, model TEXT NOT NULL, seconds REAL NOT NULL, scores TEXT NOT NULL,
+ PRIMARY KEY(media,model,seconds)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pose_frames(
  media INTEGER REFERENCES media, model TEXT NOT NULL, seconds REAL NOT NULL, people TEXT NOT NULL,
  PRIMARY KEY(media,model,seconds)) WITHOUT ROWID;
@@ -329,6 +332,8 @@ class Detections:
         for name, queue in self.queues.items():
             if name == "faces":
                 pending = catalog.pending_faces(media)
+            elif name == "censorships":
+                pending = catalog.pending_censorships(media, video)
             elif name == "overlays":
                 pending = catalog.pending_overlays(media, video)
             elif name == "audio":
@@ -369,6 +374,8 @@ class Detections:
                     (item.media, item.seconds),
                 ).fetchone()
             inputs.append((item.path, blob, item.extra))
+        if name == "censorships":
+            return queue.pool.submit(tasks.censorships, items[0].path, inputs[0][1], catalog.censorship_model)
         if name == "overlays":
             return queue.pool.submit(tasks.overlays, *inputs[0])
         model = catalog.pose_model if name == "poses" else catalog.object_model
@@ -381,6 +388,11 @@ class Detections:
             db.execute(
                 "INSERT OR REPLACE INTO audio_runs VALUES(?,?,?)",
                 (items[0].media, json.dumps(catalog.audio_prompts), json.dumps(results)),
+            )
+        elif name == "censorships":
+            db.execute(
+                "INSERT INTO censorship_runs VALUES(?,?,?,?)",
+                (items[0].media, catalog.censorship_model, items[0].seconds, json.dumps(results)),
             )
         elif name == "overlays":
             db.executemany(
@@ -773,6 +785,16 @@ class Catalog:
             changed |= detections.enqueue(media, file, video)
         return changed
 
+    def pending_censorships(self, media, video):
+        return self.db.execute(
+            """WITH frames AS (
+                SELECT seconds FROM video_samples WHERE media=? AND ?
+                UNION SELECT 0 WHERE NOT ?)
+            SELECT seconds,NULL FROM frames EXCEPT
+            SELECT seconds,NULL FROM censorship_runs WHERE media=? AND model=?""",
+            (media, video, video, media, self.censorship_model),
+        )
+
     def pending_overlays(self, media, video):
         times = [0]
         if video:
@@ -838,6 +860,9 @@ class Catalog:
             ).fetchone()
             if (
                 hit
+                and ("censorships" not in self.processors or not any(
+                    self.pending_censorships(hit["media"], path.suffix.lower() in VIDEOS)
+                ))
                 and ("overlays" not in self.processors or not any(
                     self.pending_overlays(hit["media"], path.suffix.lower() in VIDEOS)
                 ))

@@ -2443,6 +2443,83 @@ os._exit(9)
         self.assertEqual(w.labels.model.keys, ["Person"])
         self.wait_for(lambda: len(w.grid.cards.items) == 3)
 
+    def test_censorships_filters_and_model_state(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        panel = w.censorships
+        self.assertEqual(panel.detector.currentText(), "Kitsumed YOLO11m Censorship Detection")
+        self.assertEqual(panel.detector.count(), 3)
+        self.assertEqual(panel.run_all.text(), "Detect Censorships")
+        self.enterContext(patch("footagefinder.censorships.ensure_checkpoint"))
+        models = self.enterContext(patch("footagefinder.catalog.Models"))
+        detect = models.return_value.objects
+        detect.side_effect = [
+            [("Censor Bar", 0.9, None), ("Censor Bar", 0.8, None)],
+            [("Pixelation", 0.8, None)], [],
+        ]
+        panel.run_all.click()
+        self.wait_for(lambda: not w.scanning and "Pixelation" in panel.index)
+        self.assertEqual(detect.call_args.args[1], "censorships/kitsumed-yolo11m.onnx")
+        self.assertEqual(set(panel.model.keys), {"Censor Bar", "Pixelation"})
+        self.assertFalse(w.labels.index or w.segments.index)
+        matches = set()
+        for label in ("Censor Bar", "Pixelation"):
+            self.assertEqual(panel.caption(label), f"{label} (1)")
+            panel.toggle(label, False)
+            self.wait_for(lambda: len(w.grid.cards.items) == 1)
+            matches.add(w.grid.cards.items[0]["media"])
+            panel.invert.click()
+            self.wait_for(lambda: len(w.grid.cards.items) == 2)
+            panel.clear.click()
+            self.wait_for(lambda: len(w.grid.cards.items) == 3)
+        self.assertEqual(len(matches), 2)
+        panel.run_all.click()
+        self.wait_for(lambda: not w.scanning)
+        self.assertEqual(detect.call_count, 3)
+        panel.detector.setCurrentIndex(panel.detector.findData("lada-v4-fast.onnx"))
+        self.assertFalse(panel.model.keys)
+        detect.side_effect = None
+        detect.return_value = [("mosaic_sfw_head", 0.8, None)]
+        panel.run_all.click()
+        self.wait_for(lambda: not w.scanning and "mosaic_sfw_head" in panel.index)
+        self.assertEqual(panel.caption("mosaic_sfw_head"), "mosaic_sfw_head (3)")
+        self.assertEqual(detect.call_count, 6)
+        w.close()
+        panel = self.open_window([]).censorships
+        self.assertEqual(panel.model.keys, ["mosaic_sfw_head"])
+        panel.detector.setCurrentIndex(panel.detector.findData("kitsumed-yolo11m.onnx"))
+        self.assertEqual(set(panel.model.keys), {"Censor Bar", "Pixelation"})
+
+    def test_censorships_video_and_import(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "videos"
+        source.mkdir()
+        write_clip(source / "clip.mp4")
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        panel = w.censorships
+        panel.manage.click()
+        dialog = panel.manager
+        with patch("footagefinder.yolo.model_details", return_value=(5, 1, "detect")):
+            path = source / "custom.onnx"
+            path.write_bytes(b"model")
+            dialog.start("Local file", str(path))
+            self.wait_for(lambda: dialog.job is None)
+            dialog.accept()
+        panel.detector.setCurrentIndex(panel.detector.findData("custom.onnx"))
+        self.assertEqual(w.labels.detector.findData("custom.onnx"), -1)
+        w.sources.frame_count.setValue(3)
+        with patch("footagefinder.catalog.Models") as models:
+            detect = models.return_value.objects
+            detect.return_value = [("Blur", 0.8, None)]
+            panel.run_all.click()
+            self.wait_for(lambda: not w.scanning and "Blur" in panel.index)
+            self.assertEqual(detect.call_count, 3)
+            self.assertEqual(panel.caption("Blur"), "Blur (1)")
+
     def test_segment_detection_and_filters(self):
         self.use_local_tasks()
         source = self.sample_library()

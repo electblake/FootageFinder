@@ -30,6 +30,7 @@ class ScanTasks:
         self.stop = Event()
         self.face_lock = Lock()
         self.cancelled = {name: Event() for name in NAMES}
+        self.censorship_model = None
         self.samples = {}
         self.timing_lock = Lock()
         self.times = Counter()
@@ -196,6 +197,22 @@ class ScanTasks:
                 values.append(detect(image, model))
         return [(image.shape[:2], result) for image, result in zip(images, values, strict=True)]
 
+    @timed
+    def censorships(self, path, sample, model):
+        from .censorships import ensure_checkpoint
+
+        cancelled = self.cancelled["censorships"]
+        if self.censorship_model != model:
+            ensure_checkpoint(self.data, model, lambda *_: None, cancelled.is_set)
+            if cancelled.is_set():
+                return
+            self.censorship_model = model
+        image = self.pixels(path, sample)
+        scores = {}
+        for label, score, _ in self.objects(image, "censorships/" + model):
+            scores[label] = max(score, scores.get(label, 0))
+        return scores
+
     def configure_overlays(self, templates):
         from .overlays import Matcher
 
@@ -274,5 +291,5 @@ ScanManager.register(
     "tasks", ScanTasks,
     exposed=("cancel", "clear_memory", "timings", "next_samples", "detect",
              "discover", "stat", "digest", "encoding", "preview", "image", "sample",
-             "audio", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces"),
+             "audio", "censorships", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces"),
 )

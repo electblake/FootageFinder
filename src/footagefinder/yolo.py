@@ -192,6 +192,17 @@ class ModelItem(QTableWidgetItem):
 
 class ManageYolo(QDialog):
     idle = Signal()
+    queue_title = "YOLO models"
+    available_models = staticmethod(detectors)
+
+    def preset_request(self, name):
+        return "Ultralytics", Path(name).stem
+
+    def prepare_model(self, source, value, progress, stopped):
+        return install(self.data, source, value, progress, stopped)
+
+    def model_sources(self):
+        return (("Ultralytics", self.name), ("Hugging Face", self.hub))
 
     def __init__(self, data, enabled, parent):
         super().__init__(parent)
@@ -213,7 +224,7 @@ class ManageYolo(QDialog):
         self.segment_models = parent.segment_models.copy()
         self.download_icon = download_icon(table.palette().buttonText().color())
         installed = []
-        for name, title in detectors(data).items():
+        for name, title in self.available_models(data).items():
             path = data / name
             size = path.stat().st_size if path.exists() else 0
             if size:
@@ -235,9 +246,7 @@ class ManageYolo(QDialog):
         self.job = None
         self.reader = None
         self.downloads = {}
-        for row, (source, field) in enumerate(
-            (("Ultralytics", self.name), ("Hugging Face", self.hub))
-        ):
+        for row, (source, field) in enumerate(self.model_sources()):
             fields.addWidget(QLabel(source), row, 0)
             fields.addWidget(field, row, 1)
             button = QPushButton("Download")
@@ -318,7 +327,7 @@ class ManageYolo(QDialog):
         for name, check in self.checks.items():
             button = self.table.cellWidget(check.row(), 3)
             if button is not None:
-                button.setEnabled(available and ("Ultralytics", Path(name).stem) not in queued)
+                button.setEnabled(available and self.preset_request(name) not in queued)
 
     def read_labels(self, name, size, count, task):
         self.table.setSortingEnabled(False)
@@ -353,7 +362,7 @@ class ManageYolo(QDialog):
             button.setIcon(self.download_icon)
             button.setAccessibleName(f"Download {title}")
             button.setToolTip(f"Download {title}")
-            button.clicked.connect(partial(self.start, "Ultralytics", Path(name).stem))
+            button.clicked.connect(partial(self.start, *self.preset_request(name)))
             self.table.setCellWidget(row, 3, button)
 
     def set_details(self, row, size, count):
@@ -387,7 +396,7 @@ class ManageYolo(QDialog):
 
     def start(self, source, value):
         if self.queue is None:
-            self.queue = ItemQueue("YOLO models")
+            self.queue = ItemQueue(self.queue_title)
             self.activity.begin(self.queue)
             self.queue_row.show()
         self.queue.append([(source, value)])
@@ -413,7 +422,7 @@ class ManageYolo(QDialog):
             if not queue.paused:
                 source, value = queue.take()
                 self.job = ModelJob(
-                    lambda progress, stopped: install(self.data, source, value, progress, stopped),
+                    lambda progress, stopped: self.prepare_model(source, value, progress, stopped),
                     self,
                 )
                 queue.cancel = self.job.requestInterruption

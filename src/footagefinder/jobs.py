@@ -127,7 +127,7 @@ class ScanJob(Job):
         self.batches.clear()
 
 
-NAMES = {"objects": "Labels", "poses": "Poses", "faces": "Faces",
+NAMES = {"censorships": "Censorships", "objects": "Labels", "poses": "Poses", "faces": "Faces",
          "overlays": "Overlays", "audio": "Audio"}
 
 
