@@ -58,6 +58,7 @@ from footagefinder.pack import PACK_MERGE, PackToFolderDialog, pack_file, pack_f
 from footagefinder.preview import PreviewDetails
 from footagefinder.scan_process import ScanManager, ScanTasks
 from footagefinder.search import Library
+from footagefinder.skin_tones import SKIN_MODEL
 from footagefinder.subdirs import Subdirs
 from footagefinder.themes import ThemeDialog
 from footagefinder.window import Window
@@ -2217,7 +2218,8 @@ os._exit(9)
         self.assertIsInstance(dialog, ManageYolo)
         self.assertFalse(dialog.isModal())
         table = dialog.table
-        self.assertEqual(table.rowCount(), len(DETECTORS))
+        self.assertEqual(table.rowCount(), len(DETECTORS) + 1)
+        self.assertFalse(dialog.checks[SKIN_MODEL].flags() & Qt.ItemIsUserCheckable)
         table.setColumnWidth(1, 270)
         self.assertEqual(table.columnWidth(1), 270)
         table.sortItems(1, Qt.DescendingOrder)
@@ -2620,6 +2622,76 @@ os._exit(9)
             w.labels.run_all.click()
             self.wait_for(lambda: not w.scanning)
             self.assertEqual(models.return_value.objects.call_count, 3)
+            models.return_value.faces.assert_not_called()
+
+    def test_skin_tones_share_only_matching_segments_and_filter_media(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        w = self.open_window([str(source)])
+        self.assertEqual(len(w.skin_tones.model.keys), 24)
+        self.assertFalse(w.skin_tones.run_all.isEnabled())
+        w.skin_tones.manage.click()
+        dialog = w.labels.manager
+        response = BytesIO(b"checkpoint")
+        response.headers = {"Content-Length": "10"}
+        with (
+            patch("footagefinder.yolo.urlopen", return_value=response),
+            patch("footagefinder.yolo.export_detector",
+                  side_effect=lambda data, checkpoint: checkpoint.with_suffix(".onnx").write_bytes(b"model")),
+            patch("footagefinder.yolo.model_details", return_value=(5, 4, "segment")),
+        ):
+            dialog.table.cellWidget(dialog.checks[SKIN_MODEL].row(), 3).click()
+            self.wait_for(lambda: dialog.job is None)
+            dialog.accept()
+        self.assertTrue(w.skin_tones.run_all.isEnabled())
+        self.assertNotIn(SKIN_MODEL, w.labels.enabled)
+        self.assertEqual(w.segments.detector.count(), 0)
+
+        box = [8, 8, 48, 48]
+        with patch("footagefinder.catalog.Models") as models:
+            parse = models.return_value.face_segments
+            parse.side_effect = [
+                ([("Face", .95, box)], [[217, 182, 179], [187, 145, 123]]),
+                ([("Face", .95, box)], [[110, 87, 88]]),
+                ([], []),
+            ]
+            model = "other-seg.onnx"
+            (self.config / model).touch()
+            w.labels.segment_models.update({SKIN_MODEL, model})
+            w.labels.set_models([OBJECT_MODEL, model], OBJECT_MODEL)
+            w.labels.models_changed.emit()
+            models.return_value.objects.return_value = [("Other", .9, box)]
+            w.run_segments((str(source / "1.jpg"),))
+            self.wait_for(lambda: not w.scanning and "Other" in w.segments.index)
+            parse.assert_not_called()
+            self.assertEqual(w.skin_tones.index["Fair Cool"], 0)
+
+            w.run_skin_tones((str(source / "1.jpg"),))
+            self.wait_for(lambda: not w.scanning and w.skin_tones.index["Fair Cool"] == 1)
+            self.assertEqual(parse.call_count, 1)
+            self.assertFalse(w.identities)
+            w.labels.set_models([OBJECT_MODEL, SKIN_MODEL, model], OBJECT_MODEL)
+            w.labels.models_changed.emit()
+            w.segments.detector.setCurrentIndex(w.segments.detector.findData(SKIN_MODEL))
+            self.assertEqual(w.segments.index["Face"]["count"], 1)
+            w.run_segments()
+            self.wait_for(lambda: not w.scanning and w.skin_tones.index["Deep Cool"] == 1)
+            self.assertEqual(w.segments.index["Face"]["count"], 2)
+
+            w.skin_tones.toggle("Tan Olive", False)
+            self.wait_for(lambda: len(w.grid.cards.items) == 1)
+            self.assertEqual(w.grid.cards.items[0]["title"], "1.jpg")
+            self.assertFalse(w.identities)
+            self.assertFalse(w.included_faces or w.excluded_faces)
+            w.grid.setCurrentIndex(w.grid.cards.index(0))
+            properties = [w.preview.table.item(i, 0).text() for i in range(w.preview.table.rowCount())]
+            self.assertIn("Sampled skin color", properties)
+            self.assertIn("Skin tone", properties)
+
+            w.skin_tones.run_all.click()
+            self.assertTrue(w.scanning)
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(parse.call_count, 3)
             models.return_value.faces.assert_not_called()
 
     def test_parallel_media_scan(self):

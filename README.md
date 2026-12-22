@@ -5,9 +5,9 @@
 
 # FootageFinder
 
-Find photos and videos in your local library by face, label, segment, censorship effect, audio, color, video quality or visual similarity.
+Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.36.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.36.0/FootageFinder-Windows-x64-Setup-0.36.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.37.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.37.0/FootageFinder-Windows-x64-Setup-0.37.0.exe) (online installer)
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -50,7 +50,7 @@ Choose **Clear** beside a cache and confirm to remove that data across all folde
 - **Video analysis frames** removes saved samples. Choose **Refresh Media** to rebuild them and display retained video detections again.
 - **Video keyframe positions** and **Video quality measurements** can be cleared separately. Scans rebuild these when needed.
 - **Face detections** keeps the entire detection run for each frame containing a named face. Its size can remain above zero. The button is disabled when only protected runs remain.
-- **Label and segment detections** clears both types together. **Pose**, **Audio** and **Overlay** detections each have their own cache. Run the corresponding detector to regenerate results.
+- **Label and segment detections** clears both types together. **Skin tone samples**, **Pose**, **Audio** and **Overlay** detections each have their own cache. Run the corresponding detector to regenerate results.
 - Clearing leaves source files, catalog previews, named identities, installed models and preferences intact.
 
 ## Process source folders
@@ -143,13 +143,21 @@ In **Filters → Segments**, select an enabled segmentation model and click **De
 
 **Ignore background and empty segments** starts checked. Uncheck it to see blank entries and classes named Background or Empty. Checking it again removes those filters immediately without another scan. Class 0 stays visible when it has a name such as Hair.
 
+### Skin Tones
+
+Open **Filters → Skin Tones** for 24 chart portraits with tone names, hex, RGB values and file counts. Click a tone to include matching media, or Ctrl-click to exclude it. **Preview Details** shows the sampled colors and chart matches for the current file.
+
+Download **YOLO Human Parsing** in **Manage YOLO**, click **Save**, then click **Detect Skin Tones** to analyze your sources. Right-click selected files to analyze just those files. Track the scan in **Activity**. If you enable and select the same model in **Segments**, either scan saves both results from the same inference.
+
+FootageFinder samples the cheeks and forehead inside each YOLO face mask and matches the median color to the chart. A file can match multiple swatches across faces and video frames. Lighting, makeup, white balance and face angle can change the result.
+
 Each label model remembers its included and excluded labels across scans, source changes and restarts. Switching models applies that model’s filters to all saved detections. Selected labels with no matches stay visible with a count of zero. **Clear filters** clears the current model’s choices.
 
 You can queue more downloads and local imports while a model is being prepared. **Manage YOLO** and **Activity** share the model count, current step and queue controls. **Pause** waits for the current model to finish. **Clear** removes waiting models and keeps the active installation running. **Stop** also requests cancellation of the current installation. An export already in progress must return before cancellation takes effect.
 
 Click a download icon to install a model. Once installed, **Download** shows the ONNX file size and **Labels** shows the number of trained classes. You can also enter an Ultralytics name such as `yolo11n.pt`, paste a public Hugging Face file URL or `owner/repo/path/model.pt`, or browse for a local file.
 
-Use trusted Ultralytics checkpoints (`.pt`) or ONNX exports with embedded task and class names. Detection, segmentation and pose models use raw 640 × 640 predictions. FootageFinder ignores segmentation masks. It exports checkpoints to ONNX and keeps the files in its user data folder. **Cancel** discards checkbox changes and keeps downloaded or imported files.
+Use trusted Ultralytics checkpoints (`.pt`) or ONNX exports with embedded task and class names. Detection, segmentation and pose models use raw 640 × 640 predictions. Segment filters use detected class labels. **YOLO Human Parsing** also uses the masks to sample skin tones. FootageFinder exports checkpoints to ONNX and keeps the files in its user data folder. **Cancel** discards checkbox changes and keeps downloaded or imported files.
 
 ## Classify images and video frames
 

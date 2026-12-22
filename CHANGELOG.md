@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-22
+
+### Added
+
+- Added **Filters → Skin Tones** with 24 chart portraits, color values and file counts. Filter media by sampled skin color and inspect samples and chart matches in **Preview Details**.
+- Added queued skin-tone analysis for photos and sampled video frames. **Skin Tones** and **Segments** share inference when they use the same **YOLO Human Parsing** model.
+
 ## [0.36.0] - 2026-12-22
 
 ### Added

@@ -17,6 +17,8 @@ import onnxruntime as ort
 import win32event
 from PIL import Image, ImageOps
 
+from .skin_tones import sample_faces
+
 DEFAULT_FACE_CONFIDENCE = 0.55
 FACE_MODELS = Path.home() / ".insightface/models/buffalo_l"
 OBJECT_MODEL = "yolov8n-oiv7.onnx"
@@ -234,6 +236,15 @@ class Models:
             return
         for label, score, box, _ in self.detections(rgb, self.yolo, self.labels):
             yield label, score, box
+
+    def face_segments(self, rgb, model):
+        if model != self.active_model:
+            self.load_detector(model)
+        image, scale, offset = letterbox(rgb, True)
+        rows, prototypes = infer(self.yolo, image / 255)
+        detections = list(self.decode(rows[0].T, self.labels, scale, offset))
+        segments = [(label, score, box) for label, score, box, _ in detections]
+        return segments, list(sample_faces(rgb, detections, prototypes[0], scale, offset))
 
     def poses(self, rgb, model):
         if model != self.active_pose_model:

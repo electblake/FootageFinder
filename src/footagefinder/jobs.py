@@ -128,7 +128,7 @@ class ScanJob(Job):
 
 
 NAMES = {"censorships": "Censorships", "objects": "Labels", "poses": "Poses", "faces": "Faces",
-         "overlays": "Overlays", "audio": "Audio"}
+         "skin_tones": "Skin Tones", "overlays": "Overlays", "audio": "Audio"}
 
 
 class QueueJob(Job):

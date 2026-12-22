@@ -9,6 +9,7 @@ from scipy.cluster.hierarchy import fcluster, linkage
 from sklearn.cluster import DBSCAN
 
 from .quality import QualityFilter, video_keys
+from .skin_tones import matching_tones
 
 NO_IDENTITY = -1
 
@@ -65,6 +66,8 @@ class Query:
     excluded_poses: frozenset[str] = frozenset()
     pose_distance: float = 0.12
     show_poses: bool = field(default=False, compare=False)
+    included_skin_tones: frozenset[str] = frozenset()
+    excluded_skin_tones: frozenset[str] = frozenset()
 
     def matches_subdirs(self, path):
         if not self.included_subdirs and not self.excluded_subdirs:
@@ -181,6 +184,12 @@ class Batch:
         self.features = {}
         face_media = {face["media"] for face in self.raw_faces}
         sample_times = defaultdict(list)
+        skin_samples = defaultdict(list)
+        for media, seconds, samples in db.execute(
+            """SELECT media,seconds,samples FROM skin_frames JOIN active_frames USING(media,seconds)
+            ORDER BY media,seconds"""
+        ):
+            skin_samples[media].extend((seconds, tuple(rgb)) for rgb in json.loads(samples))
         overlays = defaultdict(dict)
         # SQLite returns seconds from the row supplying the single MAX.
         for media, key, score, seconds in db.execute("""
@@ -206,6 +215,8 @@ class Batch:
             item["overlays"] = overlays[item["media"]]
             item["quality"] = video_keys(item) if item["codec"] is not None else ()
             item["has_faces"] = media in face_media
+            item["skin_samples"] = tuple(skin_samples[media])
+            item["skin_tones"] = matching_tones([rgb for _, rgb in item["skin_samples"]])
             item["sample_times"] = sample_times[media]
             item["frame_count"] = len(item["sample_times"])
             self.features[media] = np.frombuffer(item.pop("features"), "f")
@@ -587,6 +598,8 @@ class Library(Batch):
                 or not q.included_colors.isdisjoint(i["color_keys"])
             )
             and q.excluded_colors.isdisjoint(i["color_keys"])
+            and (not q.included_skin_tones or not q.included_skin_tones.isdisjoint(i["skin_tones"]))
+            and q.excluded_skin_tones.isdisjoint(i["skin_tones"])
             and (not require_included or i["media"] in included_media)
             and (
                 q.face is None or (scores[i["media"]] >= q.threshold) != q.reverse_match

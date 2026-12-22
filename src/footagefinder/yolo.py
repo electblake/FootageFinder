@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from .activity import QueueControls
 from .jobs import ItemQueue
 from .models import BUILTINS, DETECTORS, YoloRun, detector_names, export_detector, export_lock, session
+from .skin_tones import SKIN_MODEL, SKIN_WEIGHTS
 
 
 class YoloControls(QWidget):
@@ -86,6 +87,7 @@ def download_icon(color):
 
 def detectors(data):
     models = DETECTORS.copy()
+    models[SKIN_MODEL] = "YOLO Human Parsing"
     for path in sorted(data.glob("*.onnx")):
         models.setdefault(path.name, path.stem)
     return models
@@ -124,7 +126,7 @@ def model_details(path):
 def install(data, source, value, progress, stopped):
     data.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=data) as folder:
-        if source == "Hugging Face":
+        if source in {"Hugging Face", "Human parsing"}:
             file = download_checkpoint(folder, value, progress, stopped)
         else:
             file = Path(folder) / Path(value).name
@@ -154,7 +156,7 @@ def install(data, source, value, progress, stopped):
             if stopped():
                 return
             model = data / exported.name
-            if source != "Ultralytics":
+            if source not in {"Ultralytics", "Human parsing"}:
                 number = 1
                 while (model.exists() or model.with_suffix(".pt").exists()
                        or model.name in DETECTORS):
@@ -196,6 +198,8 @@ class ManageYolo(QDialog):
     available_models = staticmethod(detectors)
 
     def preset_request(self, name):
+        if name == SKIN_MODEL:
+            return "Human parsing", SKIN_WEIGHTS
         return "Ultralytics", Path(name).stem
 
     def prepare_model(self, source, value, progress, stopped):
@@ -349,6 +353,8 @@ class ManageYolo(QDialog):
         self.table.insertRow(row)
         check = ModelItem()
         check.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
+        if name == SKIN_MODEL and not size:
+            check.setFlags(check.flags() & ~Qt.ItemIsUserCheckable)
         self.checks[name] = check
         self.table.setItem(row, 0, check)
         item = QTableWidgetItem(title)
@@ -356,6 +362,8 @@ class ManageYolo(QDialog):
         self.table.setItem(row, 1, item)
         if name in BUILTINS:
             self.set_task(name, BUILTINS[name][1])
+        elif name == SKIN_MODEL:
+            self.set_task(name, "segment")
         self.set_details(row, size, count)
         if not size:
             button = QToolButton()
@@ -381,7 +389,7 @@ class ManageYolo(QDialog):
         return [
             name
             for name, item in self.checks.items()
-            if item.checkState() == Qt.Checked
+            if item.checkState() == Qt.Checked and item.flags() & Qt.ItemIsUserCheckable
         ]
 
     def browse(self):
@@ -429,7 +437,7 @@ class ManageYolo(QDialog):
                 self.job.progress.connect(self.progress)
                 self.job.ready.connect(self.installed)
                 self.job.finished.connect(self.finished_job)
-                stage = "Downloading" if source == "Hugging Face" else "Preparing model"
+                stage = "Downloading" if source in {"Hugging Face", "Human parsing"} else "Preparing model"
                 self.progress(stage, 0, 0)
                 self.job.start()
         self.update_downloads()
@@ -471,13 +479,19 @@ class ManageYolo(QDialog):
         super().reject()
 
     def installed(self, name, size, count, task):
+        source, _ = self.queue.current
         self.queue.complete()
         self.sync_queue()
         self.table.setSortingEnabled(False)
         if name in self.checks:
-            row = self.checks[name].row()
+            check = self.checks[name]
+            row = check.row()
             self.table.removeCellWidget(row, 3)
             self.set_details(row, size, count)
+            if name == SKIN_MODEL:
+                check.setFlags(check.flags() | Qt.ItemIsUserCheckable)
+                if source != "Human parsing":
+                    check.setCheckState(Qt.Checked)
         else:
             self.add_model(name, Path(name).stem, True, size, count)
         self.set_task(name, task)

@@ -61,6 +61,8 @@ from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialo
 from .preview import PreviewDetails
 from .quality_panel import Quality
 from .search import DEFAULT_DISTANCE, NO_IDENTITY, SORTS, WEIGHTS, Query
+from .skin_tone_panel import SkinTones
+from .skin_tones import SKIN_MODEL
 from .sources import SourceFolders
 from .subdirs import Subdirs
 from .themes import ThemeDialog
@@ -258,7 +260,7 @@ class Window(QMainWindow):
         self.sort.setCurrentText(self.preference("sort", "Name"))
         self.invert_all = QCheckBox("Invert filters")
         self.invert_all.setToolTip(
-            "Swap included and excluded subdirs, identities, labels, segments, censorships, audio, overlays, poses, colors, groups and quality filters"
+            "Swap included and excluded subdirs, identities, skin tones, labels, segments, censorships, audio, overlays, poses, colors, groups and quality filters"
         )
         self.grid = MediaGrid()
         self.display.currentTextChanged.connect(self.grid.set_layout)
@@ -339,6 +341,12 @@ class Window(QMainWindow):
         self.labels.models_changed.connect(self.update_segment_models)
         self.segments.run_all.clicked.connect(lambda: self.run_segments())
         self.segments.changed.connect(self.refresh)
+        self.skin_tones = SkinTones()
+        self.skin_tones.run_all.clicked.connect(lambda: self.run_skin_tones())
+        self.skin_tones.manage.clicked.connect(self.labels.manage_models)
+        self.skin_tones.changed.connect(self.refresh)
+        self.labels.models_changed.connect(self.update_skin_run)
+        self.update_skin_run()
         self.labels.run_all.clicked.connect(self.run_labels)
         self.labels.changed.connect(self.refresh)
         self.color_filters = Colors(self.preference("colors/distance", 12))
@@ -385,6 +393,7 @@ class Window(QMainWindow):
             "Labels": self.labels,
             "Segments": self.segments,
             "Colors": self.color_filters,
+            "Skin Tones": self.skin_tones,
             "Groups": self.groups,
             "Quality": self.quality,
             "Poses": self.poses,
@@ -634,6 +643,9 @@ class Window(QMainWindow):
         self.invert_all.setChecked(s.value("session/invertFilters", False, type=bool))
         self.censorships.search.setText(s.value("session/censorshipSearch", type=str))
         self.segments.search.setText(s.value("session/segmentSearch", type=str))
+        self.skin_tones.search.setText(s.value("session/skinToneSearch", type=str))
+        self.skin_tones.included = set(self.preference("session/includedSkinTones", []))
+        self.skin_tones.excluded = set(self.preference("session/excludedSkinTones", []))
         self.labels.search.setText(s.value("session/labelSearch", type=str))
         self.audio.search.setText(s.value("session/audioSearch", type=str))
         self.audio.included = set(self.preference("session/includedAudio", []))
@@ -681,6 +693,7 @@ class Window(QMainWindow):
         return {
             "media": self.grid,
             "casting": self.cast,
+            "skinTones": self.skin_tones.list,
             "labels": self.labels.list,
             "segments": self.segments.list,
             "censorships": self.censorships.list,
@@ -709,6 +722,9 @@ class Window(QMainWindow):
         s.setValue("session/reverseMatch", self.reverse_match)
         s.setValue("session/censorshipSearch", self.censorships.search.text())
         s.setValue("session/segmentSearch", self.segments.search.text())
+        s.setValue("session/skinToneSearch", self.skin_tones.search.text())
+        s.setValue("session/includedSkinTones", sorted(self.skin_tones.included))
+        s.setValue("session/excludedSkinTones", sorted(self.skin_tones.excluded))
         s.setValue("session/labelSearch", self.labels.search.text())
         s.setValue("session/audioSearch", self.audio.search.text())
         s.setValue("session/includedAudio", sorted(self.audio.included))
@@ -822,13 +838,27 @@ class Window(QMainWindow):
         self.scan("Face detection", "Detecting faces", {"faces"})
 
     def update_segment_models(self):
-        self.indexer.segment_models = frozenset(self.labels.segment_models)
+        self.indexer.segment_models = frozenset(self.labels.segment_models | {SKIN_MODEL})
 
     def run_censorships(self, selected=()):
         self.scan("Censorship detection", "Detecting censorships", {"censorships"}, selected=selected)
 
     def run_segments(self, selected=()):
         self.scan("Segment detection", "Detecting segments", {"objects"}, selected=selected, segments=True)
+
+    def skin_model_ready(self):
+        return (self.labels.data / SKIN_MODEL).is_file()
+
+    def update_skin_run(self):
+        available = self.skin_model_ready()
+        self.skin_tones.run_all.setEnabled(available and not self.packing)
+        self.skin_tones.run_all.setToolTip(
+            "Analyze skin tones in photos and sampled video frames." if available
+            else "Download YOLO Human Parsing in Manage YOLO."
+        )
+
+    def run_skin_tones(self, selected=()):
+        self.scan("Skin Tones", "Detecting skin tones", {"skin_tones"}, selected=selected)
 
     def run_labels(self):
         self.scan("Label detection", "Detecting labels", {"objects"})
@@ -851,6 +881,8 @@ class Window(QMainWindow):
     def scan(self, task, action, processors, *, missing_only=False, selected=(), segments=False):
         panel = self.segments if segments else self.labels
         model = panel.detector.currentData() if "objects" in processors else None
+        if segments and model == SKIN_MODEL:
+            processors = {"skin_tones"}
         pose_model = self.poses.detector.currentData() if "poses" in processors else None
         if "censorships" in processors:
             yolo = self.censorships.yolo.run(self.censorships.detector.currentData())
@@ -1100,10 +1132,11 @@ class Window(QMainWindow):
                 self.activity.status.setText(message)
         self.active = stop
         self.sources.set_results(source_counts)
-        labels, segments, censorships = objects
+        labels, segments, censorships, skin_counts = objects
         self.censorships.set_indexes(censorships)
         self.labels.set_index(labels)
         self.segments.set_indexes(segments)
+        self.skin_tones.set_counts(skin_counts)
         self.audio.set_scores(audio_scores)
         self.overlays.set_scores(overlay_scores)
         self.color_filters.set_index(colors)
@@ -1131,6 +1164,7 @@ class Window(QMainWindow):
     def update_filter_tabs(self):
         for name, panel in (
             ("Labels", self.labels),
+            ("Skin Tones", self.skin_tones),
             ("Segments", self.segments),
             ("Censorships", self.censorships),
             ("Audio", self.audio),
@@ -1182,6 +1216,8 @@ class Window(QMainWindow):
                 show_poses=self.tabs.currentWidget() is self.poses,
                 included_colors=self.color_filters.shades(self.color_filters.included),
                 excluded_colors=self.color_filters.shades(self.color_filters.excluded),
+                included_skin_tones=frozenset(self.skin_tones.included),
+                excluded_skin_tones=frozenset(self.skin_tones.excluded),
                 show_groups=self.tabs.currentWidget() is self.groups,
                 included_groups=frozenset(self.groups.included),
                 excluded_groups=frozenset(self.groups.excluded),
@@ -1622,6 +1658,8 @@ class Window(QMainWindow):
             ))
         if not self.packing and self.segments.detector.count():
             menu.addAction("Detect Segments", lambda: self.run_segments(paths))
+        if not self.packing and self.skin_model_ready():
+            menu.addAction("Detect Skin Tones", lambda: self.run_skin_tones(paths))
         if not self.packing and self.censorships.detector.count():
             menu.addAction("Detect Censorships", lambda: self.run_censorships(paths))
         if not self.packing and self.poses.detector.count():
@@ -1755,6 +1793,7 @@ class Window(QMainWindow):
             QSignalBlocker(self.subdirs),
             QSignalBlocker(self.labels),
             QSignalBlocker(self.segments),
+            QSignalBlocker(self.skin_tones),
             QSignalBlocker(self.censorships),
             QSignalBlocker(self.audio),
             QSignalBlocker(self.overlays),
@@ -1766,6 +1805,7 @@ class Window(QMainWindow):
             self.subdirs.swap()
             self.labels.swap()
             self.segments.swap()
+            self.skin_tones.swap()
             self.censorships.swap()
             self.audio.swap()
             self.overlays.swap()

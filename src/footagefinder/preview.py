@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 from .grid import exclusion_brush, thumbnail
 from .poses import skeleton
 from .quality import quality_label
+from .skin_tones import SWATCHES
 
 
 class PreviewImage(QLabel):
@@ -270,6 +271,13 @@ class PreviewDetails(QDockWidget):
                 text += f" at {face['seconds']:.3f} s"
             cell = self.add(f"Face #{face['id']}", text, thumbnail(face["crop"]))
             cell.setData(Qt.UserRole, ("Identity", face["id"]))
+        for seconds, rgb in dict.fromkeys(item["skin_samples"]):
+            color = "#" + "".join(f"{channel:02X}" for channel in rgb)
+            text = f"{color} at {seconds:.3f} s" if video else color
+            self.add("Sampled skin color", text)
+        for tone, color in SWATCHES.items():
+            if tone in item["skin_tones"]:
+                self.add("Skin tone", f"{tone} · {color}")
         for model in item["object_models"]:
             self.add("YOLO model", model)
         for key, pose in item["poses"].items():

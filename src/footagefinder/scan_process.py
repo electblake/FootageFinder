@@ -250,6 +250,15 @@ class ScanTasks:
         self._models.configure_yolo(run)
 
     @timed
+    def skin_tones(self, path, blob):
+        from .skin_tones import SKIN_MODEL
+
+        rgb = self.pixels(path, blob)
+        with self.yolo_locks["objects"]:
+            segments, samples = self._models.face_segments(rgb, SKIN_MODEL)
+        return rgb.shape[:2], segments, samples
+
+    @timed
     def objects(self, rgb, model):
         with self.yolo_locks["objects"]:
             return list(self._models.objects(rgb, model))
@@ -291,5 +300,6 @@ ScanManager.register(
     "tasks", ScanTasks,
     exposed=("cancel", "clear_memory", "timings", "next_samples", "detect",
              "discover", "stat", "digest", "encoding", "preview", "image", "sample",
-             "audio", "censorships", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces"),
+             "audio", "censorships", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces",
+             "skin_tones"),
 )

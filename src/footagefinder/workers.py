@@ -238,7 +238,7 @@ class Indexer(QObject):
                 self.plan_scan(stop)
                 if not stop.is_set() and "overlays" in self.catalog.processors:
                     self.catalog.tasks.configure_overlays(self.overlays)
-                if not stop.is_set() and self.catalog.processors & {"objects", "poses", "censorships"}:
+                if not stop.is_set() and self.catalog.processors & {"objects", "poses", "censorships", "skin_tones"}:
                     self.catalog.models.configure_yolo(self.scan_yolo)
             else:
                 cleanup.callback(self.stop_tasks)
@@ -528,7 +528,8 @@ class Worker(QObject):
             list(self.library.faces.values()),
             (self.library.label_index.copy(),
              {name: index.copy() for name, index in self.library.segment_indexes.items()},
-             {name: index.copy() for name, index in self.library.censorship_indexes.items()}),
+             {name: index.copy() for name, index in self.library.censorship_indexes.items()},
+             Counter(tone for item in self.library.items for tone in item["skin_tones"])),
             dict(self.library.palettes),
             self.library.quality_counts.copy(),
             set(self.library.features),
