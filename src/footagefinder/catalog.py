@@ -181,14 +181,19 @@ def still_image(path):
         return ImageOps.exif_transpose(source).convert("RGB")
 
 
-def file_digest(path, stop):
-    hasher = sha256()
-    with path.open("rb") as source:
-        while chunk := source.read(1024 * 1024):
-            if stop.is_set():
-                return
-            hasher.update(chunk)
+def hash_remaining(source, hasher, stop, update):
+    buffer = memoryview(bytearray(64 * 1024))
+    while size := source.readinto(buffer):
+        if stop.is_set():
+            return
+        update(buffer[:size])
     return hasher.digest()
+
+
+def file_digest(path, stop):
+    with path.open("rb") as source:
+        hasher = sha256()
+        return hash_remaining(source, hasher, stop, hasher.update)
 
 
 def image_preview(path, need_pixels):
@@ -232,11 +237,7 @@ class HashingReader:
 
     def finish(self, stop):
         self.seek(self.hashed)
-        while chunk := self.source.read(1024 * 1024):
-            if stop.is_set():
-                return
-            self.update(chunk)
-        return self.hasher.digest()
+        return hash_remaining(self.source, self.hasher, stop, self.update)
 
 
 def video_encoding(path, stop):

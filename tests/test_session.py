@@ -96,6 +96,9 @@ class SessionTest(unittest.TestCase):
 
     def open_window(self, folders):
         window = Window(folders, data=self.config, config=self.config)
+        # Drop the native widget tree after the test's window.close cleanups.
+        self.addCleanup(self.app.sendPostedEvents, window, QEvent.Type.DeferredDelete)
+        self.addCleanup(window.deleteLater)
         window.setAttribute(Qt.WA_DontShowOnScreen)
         loop = QEventLoop()
         window.worker.results.connect(loop.quit)
@@ -509,6 +512,8 @@ class SessionTest(unittest.TestCase):
         self.assertIn("1f602", panel.model.keys)
         panel.toggle("1f602", False)
         self.assertEqual(len(panel.templates()), 2)
+        # Let the initial inclusion query finish before detection publishes matches.
+        self.wait_for(lambda: w.grid.cards.rowCount() == 0)
         panel.run_all.click()
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
         self.assertEqual({Path(i["path"]).name for i in w.grid.cards.items}, {"photo.png", "clip.mp4"})

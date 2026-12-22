@@ -13,7 +13,7 @@ from PIL import Image
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from footagefinder.activity import Activity
-from footagefinder.catalog import Catalog, HashingReader, jpeg, video_encoding
+from footagefinder.catalog import Catalog, HashingReader, file_digest, jpeg, video_encoding
 from footagefinder.jobs import Job, QueueJob
 from footagefinder.models import Models
 from test_library import write_clip
@@ -111,6 +111,21 @@ class JobsTest(unittest.TestCase):
         dock.finish(faces)
         self.assertTrue(lock.isEnabled())
         self.assertIn("Faces Completed", dock.status.text())
+
+    def test_file_digest_reuses_bounded_buffer(self):
+        data = bytes(range(256)) * 8192 + b"partial block"
+        path = Mock()
+        source = BytesIO(data)
+        path.open.return_value = source
+        with patch.object(source, "readinto", wraps=source.readinto) as read:
+            self.assertEqual(file_digest(path, Event()), sha256(data).digest())
+        buffers = [call.args[0] for call in read.call_args_list]
+        self.assertLessEqual(len(buffers[0]), 64 * 1024)
+        self.assertTrue(all(buffer is buffers[0] for buffer in buffers))
+        stop = Event()
+        stop.set()
+        path.open.return_value = BytesIO(data)
+        self.assertIsNone(file_digest(path, stop))
 
     def test_hash_with_partial_reads_seeks_and_tail(self):
         data = bytes(range(256)) * 12000
