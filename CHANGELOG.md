@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-22
+
+### Added
+
+- Added a sortable **Results** column to **Source folders**. It counts matching photos and videos before grid filters apply.
+
+### Changed
+
+- Started checking for new releases automatically when **Help → Check for updates…** opens. Downloads and installation still require a click.
+- Reduced temporary memory use during scans by reusing a 64 KiB buffer for file hashing.
+
 ## [0.33.0] - 2026-12-20
 
 ### Added
