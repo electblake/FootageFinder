@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from pathlib import Path
 from subprocess import Popen
 from threading import Event
@@ -52,7 +53,7 @@ from .overlay_panel import Overlays
 from .catalog import DATA, DEFAULT_FRAME_QUALITY, in_sources
 from .gpu import GpuDialog
 from .grid import CastingGrid, MediaGrid
-from .labels import Colors, Groups, Labels, Segments
+from .labels import Colors, FilterPanel, Groups, Labels, Segments
 from .memory import MemoryPanel
 from .censorships import Censorships
 from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL, POSE_MODEL, POSE_MODELS, cuda_available
@@ -286,17 +287,26 @@ class Window(QMainWindow):
         self.search = QLineEdit()
         self.search.setClearButtonEnabled(True)
         self.search.setPlaceholderText("Search filenames, paths, people and labels…")
+        self.clear_all = button("Clear All Filters", self.clear_all_filters)
+        self.clear_all.setToolTip("Clear active filters, including hidden tabs. Keep sorting and sensitivity.")
+        self.reset = button("Reset", self.reset_filters)
+        self.reset.setToolTip(
+            "Clear all filters, sort by Name and restore default filter thresholds and grouping. "
+            "Keep sources, analyses, models and layout."
+        )
+        self.keep_selection = False
         pack_button = QToolButton()
         pack_button.setDefaultAction(self.pack_action)
         pack_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        row(middle, self.search, pack_button).setStretch(0, 1)
         row(
             middle,
-            self.search,
             button("Select all", self.grid.selectAll),
             button("Select none", self.grid.clearSelection),
             button("Invert selection", self.grid.invert_selection),
-            pack_button,
-        ).setStretch(0, 1)
+            self.clear_all,
+            self.reset,
+        )
         self.subdirs = Subdirs()
         self.subdirs.list.packRequested.connect(self.show_pack_dialog)
         middle.addWidget(self.subdirs)
@@ -388,7 +398,7 @@ class Window(QMainWindow):
         self.audio.run_all.clicked.connect(
             lambda: self.scan("Audio detection", "Detecting audio", {"audio"})
         )
-        panels = {
+        self.filter_panels = {
             "Casting": self.casting_panel,
             "Labels": self.labels,
             "Segments": self.segments,
@@ -408,17 +418,28 @@ class Window(QMainWindow):
             order.insert(position, "Segments")
             if selected_panel >= position:
                 selected_panel += 1
-        for name in dict.fromkeys([*order, *panels]):
-            index = self.tabs.addTab(panels[name], name)
+        for name in dict.fromkeys([*order, *self.filter_panels]):
+            index = self.tabs.addTab(self.filter_panels[name], name)
             self.tabs.tabBar().setTabData(index, name)
         self.poses.run_all.clicked.connect(self.run_poses)
         self.poses.changed.connect(self.refresh)
         if self.settings is not None:
             self.labels.models_changed.connect(self.save_models)
             self.censorships.models_changed.connect(self.save_models)
-        self.tabs.setMinimumWidth(self.tabs.tabBar().sizeHint().width() + 32)
+        self.tabs.setUsesScrollButtons(True)
         self.quality.changed.connect(self.refresh)
         self.tabs.setCurrentIndex(selected_panel)
+        self.filter_menu = view.addMenu("Filters")
+        hidden = self.preference("hiddenPanels", [])
+        for name, panel in self.filter_panels.items():
+            action = self.filter_menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(name not in hidden)
+            action.toggled.connect(
+                lambda visible, tab=panel: self.show_filter_tab(tab, visible)
+            )
+            if not action.isChecked():
+                self.show_filter_tab(panel, False)
         cast = QVBoxLayout(self.casting_panel)
         self.casting = QLabel()
         self.face_confidence = QDoubleSpinBox()
@@ -622,6 +643,17 @@ class Window(QMainWindow):
             button("Sort by group", self.cluster),
             button("Name order", self.restore_order),
         )
+
+    def show_filter_tab(self, panel, visible):
+        index = self.tabs.indexOf(panel)
+        self.tabs.setTabVisible(index, visible)
+        if visible and not self.tabs.isTabVisible(self.tabs.currentIndex()):
+            self.tabs.setCurrentIndex(index)
+        self.tabs.setVisible(any(self.tabs.isTabVisible(i) for i in range(self.tabs.count())))
+
+    def focus_filter_tab(self, panel):
+        if self.tabs.isTabVisible(self.tabs.indexOf(panel)):
+            self.tabs.setCurrentWidget(panel)
 
     def tab_changed(self):
         if self.tabs.currentWidget() in (self.groups, self.poses):
@@ -1164,18 +1196,9 @@ class Window(QMainWindow):
             self.pack_query = query
 
     def update_filter_tabs(self):
-        for name, panel in (
-            ("Labels", self.labels),
-            ("Skin Tones", self.skin_tones),
-            ("Segments", self.segments),
-            ("Censorships", self.censorships),
-            ("Audio", self.audio),
-            ("Overlays", self.overlays),
-            ("Poses", self.poses),
-            ("Colors", self.color_filters),
-            ("Groups", self.groups),
-            ("Quality", self.quality),
-        ):
+        for name, panel in self.filter_panels.items():
+            if panel is self.casting_panel:
+                continue
             active = len(panel.included) + len(panel.excluded)
             if panel is self.poses and panel.groups is not None:
                 active = len(panel.groups.resolve(panel.included | panel.excluded))
@@ -1278,6 +1301,7 @@ class Window(QMainWindow):
         self.count.setText(str(len(items)))
         self.update_pack_action()
         if preserve and self.grid.cards.insert_new(items):
+            self.keep_selection = False
             if previous and (
                 moved is not None or previous != self.grid.current()
             ):
@@ -1286,6 +1310,10 @@ class Window(QMainWindow):
                 self.labels.update_run()
                 self.segments.update_run()
             return
+        selected = None
+        if self.keep_selection:
+            selected = {i.data(Qt.UserRole)["path"] for i in self.grid.selectedIndexes()}
+            self.keep_selection = False
         self.grid.cards.replace(items)
         self.update_pack_action()
         if self.restoring or previous:
@@ -1300,6 +1328,13 @@ class Window(QMainWindow):
                 if item["path"] == path:
                     self.grid.setCurrentIndex(self.grid.cards.index(i))
                     break
+        if selected is not None:
+            selection = QItemSelection()
+            for row_number, item in enumerate(items):
+                if item["path"] in selected:
+                    index = self.grid.cards.index(row_number)
+                    selection.select(index, index)
+            self.grid.selectionModel().select(selection, QItemSelectionModel.ClearAndSelect)
         self.selected()
         if self.restoring:
             self.restoring = False
@@ -1518,7 +1553,8 @@ class Window(QMainWindow):
 
     def set_packing(self, active):
         self.packing = active
-        for control in (self.search, self.sort, self.kind, self.orientation, self.invert_all, self.similar):
+        for control in (self.search, self.sort, self.kind, self.orientation, self.invert_all, self.similar,
+                        self.clear_all, self.reset):
             control.setEnabled(not active)
         for i in range(self.tabs.count()):
             panel = self.tabs.widget(i)
@@ -1700,7 +1736,7 @@ class Window(QMainWindow):
             if action == "Isolate":
                 self.isolate_identity(key)
             else:
-                self.tabs.setCurrentWidget(self.casting_panel)
+                self.focus_filter_tab(self.casting_panel)
                 self.set_identity_filter(self.face_by_id[key], action == "Exclude")
             return
 
@@ -1715,7 +1751,7 @@ class Window(QMainWindow):
             panel.excluded.clear()
         if panel is not self.poses:
             panel.search.clear()
-        self.tabs.setCurrentWidget(panel)
+        self.focus_filter_tab(panel)
         panel.set_filter(key, action == "Exclude")
 
     def casting_menu(self, position):
@@ -1733,7 +1769,7 @@ class Window(QMainWindow):
         menu.popup(global_position)
 
     def isolate_identity(self, face_id):
-        self.tabs.setCurrentWidget(self.casting_panel)
+        self.focus_filter_tab(self.casting_panel)
         self.face = self.all_identities = None
         self.reverse_match = False
         self.isolated = True
@@ -1789,32 +1825,55 @@ class Window(QMainWindow):
         self.sync_cast()
         self.refresh()
 
+    def filter_controls(self):
+        yield self.subdirs
+        for panel in self.filter_panels.values():
+            if panel is not self.casting_panel:
+                yield panel
+
+    def clear_all_filters(self, *, defaults=False):
+        # Publish one query after the widgets and their filter sets agree.
+        with ExitStack() as stack:
+            for widget in (self.search, self.kind, self.orientation, self.invert_all,
+                           self.threshold, *self.controls.values(), *self.filter_controls()):
+                stack.enter_context(QSignalBlocker(widget))
+            self.timer.stop()
+            self.search.clear()
+            self.kind.setCurrentIndex(0)
+            self.orientation.setCurrentIndex(0)
+            self.invert_all.setChecked(False)
+            for panel in self.filter_controls():
+                panel.clear_filters()
+            if defaults:
+                self.restore_filter_defaults()
+        self.keep_selection = True
+        self.clear_face()
+
+    def reset_filters(self):
+        self.clear_all_filters(defaults=True)
+
+    def restore_filter_defaults(self):
+        self.reference = None
+        self.sort.setCurrentText("Name")
+        self.threshold.setValue(0.35)
+        self.distance.setValue(DEFAULT_DISTANCE)
+        self.audio.threshold.setValue(0.5)
+        self.overlays.sensitivity.setValue(35)
+        self.poses.distance.setValue(12)
+        self.poses.timer.stop()
+        self.color_filters.distance.setValue(12)
+        self.segments.ignore.setChecked(True)
+        for name, value in {"Radius": 0.25, "Min. neighbors": 3, **WEIGHTS}.items():
+            self.controls[name].setValue(value)
+        for panel in self.filter_panels.values():
+            if isinstance(panel, FilterPanel):
+                panel.search.clear()
+
     def invert_filters(self):
-        # Only publish the combined query.
-        with (
-            QSignalBlocker(self.subdirs),
-            QSignalBlocker(self.labels),
-            QSignalBlocker(self.segments),
-            QSignalBlocker(self.skin_tones),
-            QSignalBlocker(self.censorships),
-            QSignalBlocker(self.audio),
-            QSignalBlocker(self.overlays),
-            QSignalBlocker(self.poses),
-            QSignalBlocker(self.color_filters),
-            QSignalBlocker(self.groups),
-            QSignalBlocker(self.quality),
-        ):
-            self.subdirs.swap()
-            self.labels.swap()
-            self.segments.swap()
-            self.skin_tones.swap()
-            self.censorships.swap()
-            self.audio.swap()
-            self.overlays.swap()
-            self.poses.swap()
-            self.color_filters.swap()
-            self.groups.swap()
-            self.quality.swap()
+        with ExitStack() as stack:
+            for panel in self.filter_controls():
+                stack.enter_context(QSignalBlocker(panel))
+                panel.swap()
         self.invert_faces()
 
     def invert_faces(self):
@@ -2018,6 +2077,10 @@ class Window(QMainWindow):
         self.settings.setValue("autoDetectLabels", self.sources.auto_labels.isChecked())
         self.settings.setValue("autoDetectPoses", self.sources.auto_poses.isChecked())
         self.settings.setValue("panel", self.tabs.currentIndex())
+        self.settings.setValue("hiddenPanels", [
+            name for name, panel in self.filter_panels.items()
+            if not self.tabs.isTabVisible(self.tabs.indexOf(panel))
+        ])
         self.settings.setValue(
             "panelOrder",
             [self.tabs.tabBar().tabData(i) for i in range(self.tabs.count())],
