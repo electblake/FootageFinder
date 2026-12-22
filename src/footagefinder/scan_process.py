@@ -35,6 +35,7 @@ class ScanTasks:
         self.times = Counter()
         self.calls = Counter()
         self.cuda = False
+        self.yolo_locks = {name: Lock() for name in ("objects", "poses")}
         self.frames = OrderedDict()
         self.frame_bytes = 0
         self.frame_lock = Lock()
@@ -157,6 +158,18 @@ class ScanTasks:
             with self.frame_lock:
                 return self.remember(key, rgb)
 
+    def clear_memory(self, resource):
+        if resource == "RAM":
+            # In-flight batches retain their own references to the image arrays.
+            with self.frame_lock:
+                self.frames.clear()
+                self.frame_bytes = 0
+        elif self.cuda:
+            for processor, lock in self.yolo_locks.items():
+                if lock.acquire(blocking=False):
+                    self._models.release_detector(processor)
+                    lock.release()
+
     def cancel(self, processor):
         self.cancelled[processor].set()
 
@@ -171,7 +184,8 @@ class ScanTasks:
             values = [self.faces(images[0], threshold, inputs[0][2])]
         elif self.cuda and len(images) > 1:
             started = perf_counter()
-            values = self._models.batch(images, model, processor == "poses")
+            with self.yolo_locks[processor]:
+                values = self._models.batch(images, model, processor == "poses")
             self.record(processor, perf_counter() - started)
         else:
             detect = self.objects if processor == "objects" else self.poses
@@ -220,11 +234,13 @@ class ScanTasks:
 
     @timed
     def objects(self, rgb, model):
-        return list(self._models.objects(rgb, model))
+        with self.yolo_locks["objects"]:
+            return list(self._models.objects(rgb, model))
 
     @timed
     def poses(self, rgb, model):
-        return list(self._models.poses(rgb, model))
+        with self.yolo_locks["poses"]:
+            return list(self._models.poses(rgb, model))
 
     @timed
     def faces(self, rgb, threshold, previous):
@@ -256,7 +272,7 @@ class ScanManager(BaseManager):
 
 ScanManager.register(
     "tasks", ScanTasks,
-    exposed=("cancel", "timings", "next_samples", "detect",
+    exposed=("cancel", "clear_memory", "timings", "next_samples", "detect",
              "discover", "stat", "digest", "encoding", "preview", "image", "sample",
              "audio", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces"),
 )

@@ -53,6 +53,7 @@ from .catalog import DATA, DEFAULT_FRAME_QUALITY, in_sources
 from .gpu import GpuDialog
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, Groups, Labels, Segments
+from .memory import MemoryPanel
 from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL, POSE_MODEL, POSE_MODELS, cuda_available
 from .poses import Poses
 from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog, pack_files
@@ -312,7 +313,15 @@ class Window(QMainWindow):
         row(middle, self.count, self.details, self.colors).setStretch(1, 1)
         self.tabs = QTabWidget()
         self.tabs.setMovable(True)
-        self.split.addWidget(self.tabs)
+        details_panel = QWidget()
+        details_layout = QVBoxLayout(details_panel)
+        details_layout.setContentsMargins(0, 0, 0, 0)
+        self.memory = MemoryPanel()
+        self.memory.clear_requested.connect(self.indexer.clear_memory)
+        self.indexer.memory_cleared.connect(self.memory.cleared)
+        details_layout.addWidget(self.memory)
+        details_layout.addWidget(self.tabs, 1)
+        self.split.addWidget(details_panel)
         self.casting_panel = QWidget()
         self.labels = Labels(
             data,

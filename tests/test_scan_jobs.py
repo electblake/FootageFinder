@@ -15,7 +15,8 @@ from PySide6.QtWidgets import QApplication, QPushButton
 from footagefinder.activity import Activity
 from footagefinder.catalog import Catalog, HashingReader, file_digest, jpeg, video_encoding
 from footagefinder.jobs import Job, QueueJob
-from footagefinder.models import Models
+from footagefinder.models import Models, YoloRun
+from footagefinder.scan_process import ScanTasks
 from test_library import write_clip
 
 
@@ -187,6 +188,39 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(boxes, [[4, 4, 40, 40], [2, 2, 20, 20]])
         for name in ("objects", "poses", "faces", "next_samples", "hash", "demux"):
             self.assertIn(name + "_ms=", catalog.tasks.timings())
+
+    def test_clear_memory_isolated_from_inference_and_other_resources(self):
+        tasks = ScanTasks(Path("."))
+        tasks.configure_yolo(YoloRun("objects.onnx", "CUDA", 2, "poses.onnx"))
+        models = tasks._models
+        image = tasks.remember("image", np.zeros((32, 32, 3), "uint8"))
+        models.active_model = "objects.onnx"
+        models.active_pose_model = "poses.onnx"
+        detector = models.yolo = Mock()
+        models.pose_yolo = Mock()
+
+        def in_flight(rgb, model):
+            tasks.clear_memory("VRAM")
+            self.assertIs(models.yolo, detector)
+            self.assertIsNone(models.pose_yolo)
+            self.assertIsNone(models.active_pose_model)
+            self.assertIs(tasks.frames["image"], image)
+            tasks.clear_memory("RAM")
+            self.assertIs(models.yolo, detector)
+            self.assertEqual(tasks.frame_bytes, 0)
+            self.assertFalse(tasks.frames)
+            self.assertIs(rgb, image)
+            return [("Tree", 0.9, None)]
+
+        with patch.object(models, "objects", in_flight):
+            self.assertEqual(tasks.objects(image, "objects.onnx"), [("Tree", 0.9, None)])
+        tasks.clear_memory("VRAM")
+        self.assertIsNone(models.yolo)
+        self.assertIsNone(models.active_model)
+        tasks.configure_yolo(YoloRun("objects.onnx", "CPU", 2))
+        models.yolo = detector
+        tasks.clear_memory("VRAM")
+        self.assertIs(models.yolo, detector)
 
     def test_dynamic_yolo_batches_keep_per_image_coordinates(self):
         models = Models(Path("."))

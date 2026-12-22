@@ -2858,6 +2858,84 @@ os._exit(9)
             self.assertEqual(len(reopened.faces), 3)
             self.assertEqual(models.return_value.faces.call_count, 3)
 
+    def test_memory_panel_follows_visibility_and_preserves_results(self):
+        self.use_local_tasks()
+        gb = 2**30
+        with patch("footagefinder.memory.MemoryUsage") as provider:
+            usage = provider.return_value
+            usage.sample.return_value = ((12 * gb, 32 * gb), (6 * gb, 24 * gb))
+            w = self.open_window([str(self.sample_library())])
+            self.addCleanup(w.close)
+            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+            panel = w.memory
+            self.assertEqual(panel.ram.text, "RAM  12.00 / 32.00 GB (38%)")
+            self.assertEqual(panel.vram.text, "VRAM  6.00 / 24.00 GB (25%)")
+            self.assertNotEqual(panel.ram.color, panel.vram.color)
+            for width, tab in ((350, w.labels), (700, w.poses)):
+                w.split.setSizes([800, width])
+                w.tabs.setCurrentWidget(tab)
+                self.app.processEvents()
+                self.assertTrue(panel.isVisible())
+                self.assertLess(panel.geometry().bottom(), w.tabs.y())
+                for bar in (panel.ram, panel.vram):
+                    self.assertGreater(bar.width(), bar.fontMetrics().horizontalAdvance(bar.text))
+            panel.timer.setInterval(20)
+            usage.sample.return_value = ((8 * gb, 32 * gb), (18 * gb, 24 * gb))
+            self.wait_for(lambda: panel.vram.fraction == 0.75)
+            panel.timer.setInterval(60000)
+            paths = [i["path"] for i in w.grid.cards.items]
+            for resource in ("RAM", "VRAM"):
+                before = usage.sample.call_count
+                panel.buttons[resource].click()
+                self.wait_for(panel.buttons[resource].isEnabled)
+                self.assertGreater(usage.sample.call_count, before)
+                self.assertEqual(paths, [i["path"] for i in w.grid.cards.items])
+                self.assertFalse(w.scanning)
+            w.hide()
+            self.assertFalse(panel.timer.isActive())
+            usage.close.assert_called_once_with()
+            w.show()
+            self.assertTrue(panel.timer.isActive())
+            w.close()
+
+    def test_clear_memory_during_detection(self):
+        self.use_local_tasks()
+        w = self.open_window([str(self.sample_library())])
+        self.addCleanup(w.close)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+
+        def detect(rgb, model):
+            started.set()
+            release.wait(15)
+            return []
+
+        with patch("footagefinder.catalog.Models") as factory:
+            factory.return_value.poses.side_effect = detect
+            w.poses.run_all.click()
+            self.wait_for(started.is_set)
+            tasks = w.indexer.catalog.tasks
+            self.assertGreater(tasks.frame_bytes, 0)
+            stop = w.stop
+            for resource in ("VRAM", "RAM"):
+                button = w.memory.buttons[resource]
+                button.click()
+                self.wait_for(button.isEnabled)
+                self.assertIs(stop, w.stop)
+                self.assertTrue(w.scanning)
+                self.assertFalse(stop.is_set())
+                self.assertEqual(w.grid.cards.rowCount(), 3)
+                self.assertEqual(tasks.frame_bytes > 0, resource == "VRAM")
+            release.set()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(factory.return_value.poses.call_count, 3)
+        w.close()
+        catalog = Catalog(self.config)
+        self.addCleanup(catalog.db.close)
+        self.assertEqual(catalog.db.execute("SELECT count(*) FROM object_runs").fetchone()[0], 3)
+        self.assertEqual(catalog.db.execute("SELECT count(*) FROM pose_frames").fetchone()[0], 3)
+
     def test_filter_tab_order(self):
         w = self.open_window([str(self.sample_library())])
         self.assertTrue(w.tabs.isMovable())

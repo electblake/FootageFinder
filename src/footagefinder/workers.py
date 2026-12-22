@@ -20,6 +20,7 @@ from .search import NO_IDENTITY, Batch, Library, face_tree
 
 class Indexer(QObject):
     cache_sizes_ready = Signal(object, bool)
+    memory_cleared = Signal(str)
     restored = Signal(object, object)
     grouping = Signal(object, object, int)
     grouped_count = Signal(object, int, bool)
@@ -69,6 +70,14 @@ class Indexer(QObject):
     def open_catalog(self):
         if self.catalog is None:
             self.catalog = Catalog(self.data, in_memory=self.in_memory)
+
+    @Slot(str)
+    def clear_memory(self, resource):
+        if resource == "RAM" and self.catalog is not None:
+            self.catalog.db.execute("PRAGMA shrink_memory")
+        if self.manager is not None:
+            self.catalog.tasks.clear_memory(resource)
+        self.memory_cleared.emit(resource)
 
     @Slot()
     def inspect_caches(self):

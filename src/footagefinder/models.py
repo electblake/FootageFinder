@@ -198,9 +198,14 @@ class Models:
     def configure_yolo(self, run):
         if (run.device, run.threads) != (self.device, self.threads):
             self.device, self.threads = run.device, run.threads
-            self.active_model = None
-            self.active_pose_model = None
-            self.yolo = self.pose_yolo = None
+            self.release_detector("objects")
+            self.release_detector("poses")
+
+    def release_detector(self, processor):
+        if processor == "objects":
+            self.active_model = self.yolo = None
+        else:
+            self.active_pose_model = self.pose_yolo = None
 
     @cached_property
     def faces(self):
