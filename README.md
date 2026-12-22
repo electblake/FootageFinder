@@ -5,9 +5,9 @@
 
 # FootageFinder
 
-Find photos and videos in your local library by face, label, segment, audio, color, video quality or visual similarity.
+Find photos and videos in your local library by face, label, segment, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.35.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.35.0/FootageFinder-Windows-x64-Setup-0.35.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.36.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.36.0/FootageFinder-Windows-x64-Setup-0.36.0.exe) (online installer)
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -112,6 +112,7 @@ Opening folders or clicking **Refresh Media** loads photos, video samples, previ
 
 - **Detect Faces** uses the confidence set in **Casting**.
 - **Detect Labels** uses the model selected in **Labels**.
+- **Detect Censorships** checks images and sampled video frames for existing censorship effects. Right-click selected files to scan just those files.
 - **Detect Segments** uses the model selected in **Segments**. To process only selected files, right-click them and choose **Detect Segments**.
 - **Detect Poses** uses the model selected in **Poses**.
 - **Detect Audio** in **Audio** classifies the first audio track of videos in enabled folders. It skips images and videos without audio.
@@ -133,6 +134,10 @@ CUDA can process up to four images together for dynamic-batch YOLO detection and
 Open **Manage YOLO** from **Labels**, **Segments** or **Poses**, check the models you want and click **Save**. The **Task** column identifies the model type. Detection and classification models appear in **Labels**. Segmentation models appear in **Segments**. Pose models appear in **Poses**. The built-in list includes YOLOv8, YOLO11 and YOLO26 models in sizes n, s, m, l and x. Weights download only when you click the download icon or first run a model.
 
 You can manage models while scanning, detecting labels or faces, or packing files. A running detection keeps its original model. Downloads continue when you close the manager. Reopen it to check progress or enable the installed model.
+
+In **Filters → Censorships**, click **Detect Censorships** to run [Kitsumed YOLO11m Censorship Detection](https://huggingface.co/kitsumed/yolov11m_seg-2d-censorship-detection). Click **Censor Bar** or **Pixelation** to include matching files, or Ctrl-click to exclude them. Each matching video counts once, even when several frames match. Effects between sampled frames can be missed.
+
+Choose [Lada Mosaic Detection v4 Fast or Accurate](https://huggingface.co/ladaapp/lada) for `mosaic_nsfw` and `mosaic_sfw_head`. Use **Manage YOLO** in this tab to import compatible detection or segmentation models. **Blur** appears only if the model detects that class. Models download on first use and inference runs locally. Censorships has its own queue, device and CPU thread settings. Each model keeps its own results and filter choices.
 
 In **Filters → Segments**, select an enabled segmentation model and click **Detect Segments**. Search the results and click a segment such as **Hair** to include matching footage, or Ctrl-click to exclude it. Counts show how many files match the selected model. **Invert filters** swaps included and excluded segments. **Clear filters** resets the current model’s choices.
 

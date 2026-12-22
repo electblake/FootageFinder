@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-22
+
+### Added
+
+- Added **Filters → Censorships** to find existing censor bars and pixelation in images and sampled video frames. Include or exclude each class independently and see how many files match.
+- Choose Kitsumed YOLO11m, Lada Mosaic Detection v4 Fast or Accurate, or import a compatible YOLO model. Censorships has its own queue and processing controls, and saves results and filters separately for each model.
+
 ## [0.35.0] - 2026-12-22
 
 ### Added
