@@ -1134,11 +1134,11 @@ class Window(QMainWindow):
                 self.activity.status.setText(message)
         self.active = stop
         self.sources.set_results(source_counts)
-        labels, segments, censorships, skin_counts = objects
+        labels, segments, censorships, skin_counts, skin_portraits = objects
         self.censorships.set_indexes(censorships)
         self.labels.set_index(labels)
         self.segments.set_indexes(segments)
-        self.skin_tones.set_counts(skin_counts)
+        self.skin_tones.set_matches(skin_counts, skin_portraits)
         self.audio.set_scores(audio_scores)
         self.overlays.set_scores(overlay_scores)
         self.color_filters.set_index(colors)

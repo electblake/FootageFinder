@@ -4,6 +4,7 @@ from PySide6.QtCore import QSize
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QPushButton
 
+from .grid import thumbnail
 from .labels import FilterPanel
 from .skin_tones import CHART_ALIASES, SWATCHES
 
@@ -25,6 +26,7 @@ class SkinTones(FilterPanel):
             portrait.setDevicePixelRatio(2)
             self.portraits[name] = portrait
         self.list.setIconSize(QSize(70, 97))
+        self.list.setUniformItemSizes(False)
         actions = QHBoxLayout()
         self.run_all = QPushButton("Detect Skin Tones")
         self.manage = QPushButton("Manage YOLO")
@@ -34,10 +36,12 @@ class SkinTones(FilterPanel):
         self.show_unmatched = QCheckBox("Show unmatched skin tones")
         self.show_unmatched.toggled.connect(self.populate)
         self.layout().insertWidget(2, self.show_unmatched)
-        self.set_counts({})
+        self.set_matches({}, {})
 
-    def set_counts(self, counts):
-        self.set_index({name: counts.get(name, 0) for name in SWATCHES})
+    def set_matches(self, counts, portraits):
+        self.matched_portraits = portraits
+        tones = sorted(SWATCHES, key=lambda tone: -counts.get(tone, 0))
+        self.set_index({tone: counts.get(tone, 0) for tone in tones})
 
     def visible_keys(self):
         if self.show_unmatched.isChecked():
@@ -54,4 +58,7 @@ class SkinTones(FilterPanel):
         return f"{key} {CHART_ALIASES[category]} {SWATCHES[key]}"
 
     def decoration(self, key):
-        return self.portraits[key]
+        if key in self.matched_portraits:
+            return thumbnail(self.matched_portraits[key])
+        if not self.index[key]:
+            return self.portraits[key]

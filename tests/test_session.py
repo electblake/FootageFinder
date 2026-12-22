@@ -50,7 +50,7 @@ from footagefinder.cache import TABLES, UPDATES, cache_sizes, clear_cache, has_u
 from footagefinder.jobs import Job, ScanJob, ScanRequest
 from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview, jpeg, segment_frame
 from footagefinder.gpu import GpuDialog
-from footagefinder.grid import MediaGrid, exclusion_brush
+from footagefinder.grid import MediaGrid, exclusion_brush, thumbnail
 from footagefinder.instance import Instance
 from footagefinder.labels import Colors
 from footagefinder.models import DETECTORS, OBJECT_MODEL, YoloRun
@@ -58,7 +58,7 @@ from footagefinder.pack import PACK_MERGE, PackToFolderDialog, pack_file, pack_f
 from footagefinder.preview import PreviewDetails
 from footagefinder.scan_process import ScanManager, ScanTasks
 from footagefinder.search import Library
-from footagefinder.skin_tones import SKIN_MODEL
+from footagefinder.skin_tones import SKIN_MODEL, SkinSample
 from footagefinder.subdirs import Subdirs
 from footagefinder.themes import ThemeDialog
 from footagefinder.window import Window
@@ -2631,6 +2631,7 @@ os._exit(9)
         self.assertFalse(w.skin_tones.model.keys)
         w.skin_tones.show_unmatched.click()
         self.assertEqual(len(w.skin_tones.model.keys), 24)
+        self.assertIs(w.skin_tones.decoration("Fair Cool"), w.skin_tones.portraits["Fair Cool"])
         w.skin_tones.show_unmatched.click()
         self.assertFalse(w.skin_tones.model.keys)
         self.assertFalse(w.skin_tones.run_all.isEnabled())
@@ -2652,11 +2653,21 @@ os._exit(9)
         self.assertEqual(w.segments.detector.count(), 0)
 
         box = [8, 8, 48, 48]
+
+        def sample(rgb, score, size):
+            image = BytesIO()
+            Image.new("RGBA", size, (*rgb, 255)).save(image, format="PNG")
+            return SkinSample(rgb, score, image.getvalue())
+
+        first_fair = sample((217, 182, 179), .74, (20, 24))
+        best_fair = sample(first_fair.rgb, .96, (24, 28))
+        tan = sample((187, 145, 123), .95, (20, 24))
+        deep = sample((110, 87, 88), .95, (20, 24))
         with patch("footagefinder.catalog.Models") as models:
             parse = models.return_value.face_segments
             parse.side_effect = [
-                ([("Face", .95, box)], [[217, 182, 179], [187, 145, 123]]),
-                ([("Face", .95, box)], [[110, 87, 88]]),
+                ([("Face", .95, box)], [first_fair, tan]),
+                ([("Face", .96, box)], [deep, best_fair]),
                 ([], []),
             ]
             model = "other-seg.onnx"
@@ -2672,6 +2683,7 @@ os._exit(9)
 
             w.run_skin_tones((str(source / "1.jpg"),))
             self.wait_for(lambda: not w.scanning and w.skin_tones.index["Fair Cool"] == 1)
+            self.assertIs(w.skin_tones.decoration("Fair Cool"), thumbnail(first_fair.portrait))
             self.assertEqual(parse.call_count, 1)
             self.assertFalse(w.identities)
             w.labels.set_models([OBJECT_MODEL, SKIN_MODEL, model], OBJECT_MODEL)
@@ -2681,6 +2693,12 @@ os._exit(9)
             w.run_segments()
             self.wait_for(lambda: not w.scanning and w.skin_tones.index["Deep Cool"] == 1)
             self.assertEqual(w.segments.index["Face"]["count"], 2)
+            counts = [w.skin_tones.index[tone] for tone in w.skin_tones.model.keys]
+            self.assertEqual(counts, sorted(counts, reverse=True))
+            self.assertEqual(w.skin_tones.model.keys[0], "Fair Cool")
+            self.assertEqual(counts[0], 2)
+            self.assertIs(w.skin_tones.decoration("Fair Cool"), thumbnail(best_fair.portrait))
+            self.assertIs(w.skin_tones.decoration("Deep Cool"), thumbnail(deep.portrait))
             self.assertEqual(
                 w.skin_tones.model.keys,
                 [tone for tone, count in w.skin_tones.index.items() if count],

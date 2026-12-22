@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.37.1.exe](https://github.com/electblake/FootageFinder/releases/download/v0.37.1/FootageFinder-Windows-x64-Setup-0.37.1.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.38.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.38.0/FootageFinder-Windows-x64-Setup-0.38.0.exe) (online installer)
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -145,7 +145,9 @@ In **Filters → Segments**, select an enabled segmentation model and click **De
 
 ### Skin Tones
 
-Open **Filters → Skin Tones** to see matching chart portraits with tone names, hex, RGB values and file counts. Turn on **Show unmatched skin tones** to see all 24 tones. Click a tone to include matching media, or Ctrl-click to exclude it. **Preview Details** shows the sampled colors and chart matches for the current file.
+Open **Filters → Skin Tones** to see tones ordered by matching file count. Each matched tone shows the pixels sampled from its highest-confidence face match. Turn on **Show unmatched skin tones** to see the remaining tones with their chart portraits. Click a tone to include matching media, or Ctrl-click to exclude it. **Preview Details** shows the sampled colors and chart matches for the current file.
+
+Run **Detect Skin Tones** again to add thumbnails to results saved before sample images were stored.
 
 Download **YOLO Human Parsing** in **Manage YOLO**, click **Save**, then click **Detect Skin Tones** to analyze your sources. Right-click selected files to analyze just those files. Track the scan in **Activity**. If you enable and select the same model in **Segments**, either scan saves both results from the same inference.
 

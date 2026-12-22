@@ -1,7 +1,11 @@
 """Facial color sampling and matching against the FootageFinder chart."""
 
+from dataclasses import dataclass
+from io import BytesIO
+
 import cv2
 import numpy as np
+from PIL import Image
 
 
 SKIN_MODEL = "yolo-human-parse-epoch-125.onnx"
@@ -64,6 +68,13 @@ def matching_tones(colors):
     return tuple(name for name, matched in zip(SWATCHES, matches, strict=True) if matched)
 
 
+@dataclass(frozen=True)
+class SkinSample:
+    rgb: tuple[int, int, int]
+    score: float
+    portrait: bytes
+
+
 def sample_faces(rgb, detections, prototypes, scale, offset):
     """Decode only the face and exclusion masks needed for color sampling."""
     source_height, source_width = rgb.shape[:2]
@@ -88,12 +99,12 @@ def sample_faces(rgb, detections, prototypes, scale, offset):
         mask[top:bottom, left:right] = (
             cv2.resize(logits, (width, height))[top:bottom, left:right] > 0
         )
-        masks.append((label, mask))
+        masks.append((label, score, mask))
     excluded = np.zeros((height, width), dtype=np.uint8)
-    for label, mask in masks:
+    for label, _, mask in masks:
         if label != "Face":
             excluded |= mask
-    for label, mask in masks:
+    for label, score, mask in masks:
         if label != "Face":
             continue
         left, top, w, h = cv2.boundingRect(mask)
@@ -104,6 +115,17 @@ def sample_faces(rgb, detections, prototypes, scale, offset):
             axes = round(rx * w), round(ry * h)
             cv2.ellipse(patches, center, axes, 0, 0, 360, 1, -1)
         interior = cv2.erode(mask, np.ones((5, 5), dtype=np.uint8))
-        pixels = rgb[(patches & interior & (1 - excluded)).astype(bool)]
+        selected = (patches & interior & (1 - excluded)).astype(bool)
+        pixels = rgb[selected]
         if len(pixels) >= 32:
-            yield np.rint(np.median(pixels, axis=0)).astype(int).tolist()
+            region = np.s_[top:top + h, left:left + w]
+            visible = selected[region]
+            portrait = Image.fromarray(np.dstack((
+                np.where(visible[..., None], rgb[region], 0),
+                visible.astype(np.uint8) * 255,
+            )))
+            portrait.thumbnail((140, 194), Image.Resampling.LANCZOS)
+            stream = BytesIO()
+            portrait.save(stream, format="PNG")
+            color = tuple(np.rint(np.median(pixels, axis=0)).astype(int).tolist())
+            yield SkinSample(color, score, stream.getvalue())

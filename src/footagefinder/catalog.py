@@ -23,7 +23,7 @@ from .features.texture import extract_texture_features
 from .jobs import QueueJob
 from .models import DEFAULT_FACE_CONFIDENCE, OBJECT_MODEL, POSE_MODEL, Models
 from .scan_process import ScanTasks
-from .skin_tones import SKIN_MODEL
+from .skin_tones import SKIN_MODEL, matching_tones
 
 DATA = user_data_path("FootageFinder", appauthor=False)
 FRAME_QUALITY = {
@@ -98,6 +98,11 @@ CREATE INDEX IF NOT EXISTS face_person ON faces(person);
 CREATE TABLE IF NOT EXISTS skin_frames(
  media INTEGER REFERENCES media, seconds REAL NOT NULL, samples TEXT NOT NULL,
  PRIMARY KEY(media,seconds)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS skin_portraits(
+ media INTEGER, seconds REAL, tone TEXT, score REAL NOT NULL, portrait BLOB NOT NULL,
+ PRIMARY KEY(media,seconds,tone),
+ FOREIGN KEY(media,seconds) REFERENCES skin_frames(media,seconds) ON DELETE CASCADE
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS censorship_runs(
  media INTEGER REFERENCES media, model TEXT NOT NULL, seconds REAL NOT NULL, scores TEXT NOT NULL,
  PRIMARY KEY(media,model,seconds)) WITHOUT ROWID;
@@ -573,8 +578,11 @@ class Catalog:
                 SELECT seconds FROM video_samples WHERE media=? AND ?
                 UNION SELECT 0 WHERE NOT ?)
             SELECT seconds,NULL FROM frames EXCEPT
-            SELECT seconds,NULL FROM skin_frames JOIN object_runs USING(media,seconds)
-            WHERE media=? AND model=? ORDER BY seconds""",
+            SELECT seconds,NULL FROM skin_frames AS frame JOIN object_runs USING(media,seconds)
+            WHERE media=? AND model=? AND (json_array_length(frame.samples)=0 OR EXISTS (
+                SELECT 1 FROM skin_portraits AS example
+                WHERE example.media=frame.media AND example.seconds=frame.seconds
+            )) ORDER BY seconds""",
             (media, video, video, media, SKIN_MODEL),
         ).fetchall()
 
@@ -582,7 +590,17 @@ class Catalog:
         media, seconds = item.media, item.seconds
         h, w = shape
         self.db.execute(
-            "INSERT OR REPLACE INTO skin_frames VALUES(?,?,?)", (media, seconds, json.dumps(samples))
+            "INSERT OR REPLACE INTO skin_frames VALUES(?,?,?)",
+            (media, seconds, json.dumps([sample.rgb for sample in samples])),
+        )
+        portraits = {}
+        for sample in samples:
+            for tone in matching_tones([sample.rgb]):
+                if tone not in portraits or sample.score > portraits[tone].score:
+                    portraits[tone] = sample
+        self.db.executemany(
+            "INSERT INTO skin_portraits VALUES(?,?,?,?,?)",
+            ((media, seconds, tone, sample.score, sample.portrait) for tone, sample in portraits.items()),
         )
         if not self.db.execute(
             "SELECT 1 FROM object_runs WHERE media=? AND seconds=? AND model=?",

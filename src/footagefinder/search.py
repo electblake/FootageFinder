@@ -190,6 +190,12 @@ class Batch:
             ORDER BY media,seconds"""
         ):
             skin_samples[media].extend((seconds, tuple(rgb)) for rgb in json.loads(samples))
+        skin_portraits = defaultdict(dict)
+        for media, tone, score, portrait in db.execute(
+            """SELECT media,tone,max(score),portrait FROM skin_portraits
+            JOIN active_frames USING(media,seconds) GROUP BY media,tone"""
+        ):
+            skin_portraits[media][tone] = score, portrait
         overlays = defaultdict(dict)
         # SQLite returns seconds from the row supplying the single MAX.
         for media, key, score, seconds in db.execute("""
@@ -217,6 +223,7 @@ class Batch:
             item["has_faces"] = media in face_media
             item["skin_samples"] = tuple(skin_samples[media])
             item["skin_tones"] = matching_tones([rgb for _, rgb in item["skin_samples"]])
+            item["skin_portraits"] = skin_portraits[media]
             item["sample_times"] = sample_times[media]
             item["frame_count"] = len(item["sample_times"])
             self.features[media] = np.frombuffer(item.pop("features"), "f")

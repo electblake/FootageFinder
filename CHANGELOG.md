@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-22
+
+### Changed
+
+- Sorted **Skin Tones** by matching file count and showed the sampled skin pixels from the highest-confidence face for each matched tone.
+
 ## [0.37.1] - 2026-12-22
 
 ### Changed

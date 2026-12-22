@@ -522,6 +522,13 @@ class Worker(QObject):
             self.publish(request)
 
     def publish(self, request=None):
+        skin_counts = Counter()
+        skin_portraits = {}
+        for item in self.library.items:
+            skin_counts.update(item["skin_tones"])
+            for tone, (score, portrait) in item["skin_portraits"].items():
+                if tone not in skin_portraits or score > skin_portraits[tone][0]:
+                    skin_portraits[tone] = score, portrait
         self.loaded.emit(
             self.stop,
             self.library.identities,
@@ -529,7 +536,7 @@ class Worker(QObject):
             (self.library.label_index.copy(),
              {name: index.copy() for name, index in self.library.segment_indexes.items()},
              {name: index.copy() for name, index in self.library.censorship_indexes.items()},
-             Counter(tone for item in self.library.items for tone in item["skin_tones"])),
+             skin_counts, {tone: portrait for tone, (_, portrait) in skin_portraits.items()}),
             dict(self.library.palettes),
             self.library.quality_counts.copy(),
             set(self.library.features),
