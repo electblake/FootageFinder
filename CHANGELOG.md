@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-22
+
+### Added
+
+- Added a live RAM and VRAM chart above the filter tabs with used and total GB and separate percentages.
+- Added **Clear RAM** and **Clear VRAM** to release cached data and idle CUDA detectors without stopping jobs or removing saved results.
+
 ## [0.34.0] - 2026-12-22
 
 ### Added

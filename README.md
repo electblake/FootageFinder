@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.34.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.34.0/FootageFinder-Windows-x64-Setup-0.34.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.35.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.35.0/FootageFinder-Windows-x64-Setup-0.35.0.exe) (online installer)
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -29,6 +29,15 @@ On desktops with a system tray, minimizing FootageFinder moves it to the tray by
 ## Open folders from File Explorer
 
 Select **Install in File Explorer** during Windows setup or choose **Help → Install in File Explorer** later. Right-click a folder, a drive or the background of an open folder and choose **Open in FootageFinder** to load media from that location. On Windows 11, look under **Show more options**. The option is off by default, stays enabled across upgrades and is removed on uninstall.
+
+## Monitor memory
+
+The chart above the filter tabs refreshes once a second while visible. **RAM** shows physical memory in use across Windows. **VRAM** shows dedicated memory in use on the GPU Windows prefers for high performance. Hover over VRAM for the adapter name. Each percentage uses that resource’s own capacity.
+
+- **Clear RAM** releases cached thumbnails, decoded frames and unused catalog pages in memory.
+- **Clear VRAM** unloads idle CUDA detectors. A model in use stays loaded. If a later batch needs an unloaded model, it loads again.
+
+Both buttons act only on FootageFinder. Active jobs, grid results and on-disk caches stay intact. The readings include other applications, so they may change little after clearing. The chart uses Windows DXGI and GPU Adapter Memory performance counters.
 
 ## Manage caches
 
