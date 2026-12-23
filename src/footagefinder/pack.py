@@ -7,6 +7,9 @@ from pathlib import Path
 from threading import Event
 from time import perf_counter
 
+import pythoncom
+from win32com.shell import shell
+
 from PySide6.QtCore import (
     QEvent,
     QObject,
@@ -62,17 +65,20 @@ class Transfer:
     copy: bool
     first: bool
     last_in_batch: bool
+    link: bool = False
+    merge: bool = False
 
     @property
     def target(self):
-        return self.destination / self.source.name
+        name = self.source.name + ".lnk" if self.link else self.source.name
+        return self.destination / name
 
 
-def pack_files(groups, name, copy_mode):
+def pack_files(groups, name, copy_mode, *, link=False, merge=False):
     last_parent = next(reversed(groups))
     return [
         Transfer(source, parent / name, copy_mode, index == 0,
-                 parent == last_parent and index == len(files) - 1)
+                 parent == last_parent and index == len(files) - 1, link, merge)
         for parent, files in groups.items()
         for index, source in enumerate(files)
     ]
@@ -82,7 +88,7 @@ def pack_file(item, ask):
     source, destination = item.source, item.destination
     if item.first:
         if destination.is_dir():
-            if ask(destination.parent, destination, True) != "merge":
+            if not item.merge and ask(destination.parent, destination, True) != "merge":
                 return "cancel"
         else:
             destination.mkdir()
@@ -94,6 +100,16 @@ def pack_file(item, ask):
         answer = ask(source, target, False)
         if answer != "replace":
             return answer
+    if item.link:
+        pythoncom.CoInitialize()
+        shortcut = pythoncom.CoCreateInstance(
+            shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER, shell.IID_IShellLink
+        )
+        shortcut.SetPath(str(source))
+        shortcut.QueryInterface(pythoncom.IID_IPersistFile).Save(str(target), True)
+        del shortcut
+        pythoncom.CoUninitialize()
+        return "Linked"
     if item.copy:
         with (
             source.open("rb") as incoming,
@@ -205,7 +221,7 @@ class PackToFolderDialog(QDialog):
         layout.addWidget(self.preview)
         self.mode.currentIndexChanged.connect(self.change_destination)
         self.folder_name.textChanged.connect(self.update_preview)
-        self.copy_mode = QCheckBox("&Copy mode (keep the files in the source folders)")
+        self.copy_mode = QCheckBox("&Copy files")
         layout.addWidget(self.copy_mode)
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel

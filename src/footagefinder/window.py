@@ -52,6 +52,7 @@ from .audio_panel import Audio
 from .overlay_panel import Overlays
 from .catalog import DATA, DEFAULT_FRAME_QUALITY, in_sources
 from .gpu import GpuDialog
+from .file_drag import COPY, LINK, MOVE, choose_transfer
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, FilterPanel, Groups, Labels, Segments
 from .memory import MemoryPanel
@@ -264,6 +265,7 @@ class Window(QMainWindow):
             "Swap included and excluded subdirs, identities, skin tones, labels, segments, censorships, audio, overlays, poses, colors, groups and quality filters"
         )
         self.grid = MediaGrid()
+        self.grid.moved.connect(self.load_media)
         self.display.currentTextChanged.connect(self.grid.set_layout)
         self.display.setCurrentText(self.preference("media/display", "Grid"))
         self.select_mode = QCheckBox("Select")
@@ -1570,20 +1572,35 @@ class Window(QMainWindow):
         self.add_source.setEnabled(not active)
         self.menuBar().setEnabled(not active)
 
-    def show_pack_dialog(self, folder_name=""):
+    def show_pack_dialog(self, folder_name="", paths=None, action=None):
         if not self.pack_action.isEnabled():
             return
-        paths = [Path(i.data(Qt.UserRole)["path"]) for i in self.grid.selectedIndexes()]
+        if paths is None:
+            paths = self.grid.cards.paths(self.grid.selectedIndexes())
         dialog = PackToFolderDialog(self, paths, self.scan_roots)
         if folder_name:
             dialog.folder_name.setText(folder_name)
             dialog.folder_name.selectAll()
+        if action == COPY:
+            dialog.copy_mode.setChecked(True)
+        if action == LINK:
+            dialog.copy_mode.setText("Create Windows shortcuts")
+            dialog.copy_mode.setChecked(True)
+            dialog.copy_mode.setEnabled(False)
         dialog.setAttribute(Qt.WA_DeleteOnClose)
 
         def start():
             name = dialog.folder_name.text()
-            copy = dialog.copy_mode.isChecked()
-            self.enqueue_pack(pack_files(dialog.groups, name, copy), dialog.trace.id)
+            operation = COPY if dialog.copy_mode.isChecked() else MOVE
+            if action == LINK:
+                operation = LINK
+            elif action is not None and operation == MOVE:
+                operation = choose_transfer(self, len(paths), [root / name for root in dialog.groups])
+                if not operation:
+                    return
+            items = pack_files(dialog.groups, name, operation == COPY,
+                               link=operation == LINK, merge=action is not None)
+            self.enqueue_pack(items, dialog.trace.id)
 
         dialog.accepted.connect(start)
         dialog.open()
@@ -1602,8 +1619,8 @@ class Window(QMainWindow):
             self.pack_skipped = 0
             self.pack_actions = set()
             self.pack_cancelled = False
-        self.pack_actions.add("Copied" if items[0].copy else "Moved")
-        self.reserved_moves.update(item.source for item in items if not item.copy)
+        self.pack_actions.add("Linked" if items[0].link else "Copied" if items[0].copy else "Moved")
+        self.reserved_moves.update(item.source for item in items if not item.copy and not item.link)
         self.pack_job.append(items)
         self.pack_trace(f"queued find_id={find_id} files={len(items)} total={self.pack_job.task.total}")
         self.activity.display()
@@ -1625,7 +1642,7 @@ class Window(QMainWindow):
         if job.paused:
             return
         item = job.take()
-        action = "Copying" if item.copy else "Moving"
+        action = "Linking" if item.link else "Copying" if item.copy else "Moving"
         target = item.target
         job.task.step = (f"{action} {item.source.name}", 0, 0)
         self.activity.display()
@@ -1687,10 +1704,12 @@ class Window(QMainWindow):
         selection = self.grid.selectionModel()
         if not selection.isSelected(index):
             selection.setCurrentIndex(index, QItemSelectionModel.ClearAndSelect)
-        paths = [i.data(Qt.UserRole)["path"] for i in selection.selectedIndexes()]
+        paths = list(map(str, self.grid.cards.paths(selection.selectedIndexes())))
         title = "Delete Files" if len(paths) == 1 else f"Delete Files ({len(paths)})"
         menu = QMenu(self.grid)
         menu.addAction(title, lambda: self.delete_files(paths)).setEnabled(not self.packing)
+        menu.addAction("Copy files", self.grid.copy_files)
+        menu.addAction("Copy file paths", lambda: QApplication.clipboard().setText("\n".join(paths)))
         menu.addAction(self.pack_action)
         if not self.packing and self.labels.detector.count():
             menu.addAction("Detect Labels", lambda: self.scan(

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 from .cache import FACES, TABLES, UPDATES
 from .catalog import FRAME_QUALITY
+from .file_drag import DECISION
 
 
 class ApplicationSettings(QDialog):
@@ -22,6 +23,10 @@ class ApplicationSettings(QDialog):
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setMinimumWidth(510)
         layout = QVBoxLayout(self)
+        self.reset_drag = QPushButton("Forget drag-and-drop decision")
+        self.reset_drag.setEnabled(parent.settings.contains(DECISION))
+        self.reset_drag.clicked.connect(self.forget_drag)
+        layout.addWidget(self.reset_drag)
         cache = QGroupBox("Cache")
         layout.addWidget(cache)
         body = QVBoxLayout(cache)
@@ -74,6 +79,10 @@ class ApplicationSettings(QDialog):
         self.clear_requested.connect(parent.indexer.clear_cache)
         parent.indexer.cache_sizes_ready.connect(self.show_sizes)
         self.inspect_requested.emit()
+
+    def forget_drag(self):
+        self.parentWidget().settings.remove(DECISION)
+        self.reset_drag.setEnabled(False)
 
     def show_sizes(self, sizes, unnamed_runs):
         for name, count in sizes.items():

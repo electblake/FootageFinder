@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 
 import qt_themes
 from PySide6.QtCore import (
@@ -13,10 +14,11 @@ from PySide6.QtCore import (
     QUrl,
     Signal,
 )
-from PySide6.QtGui import QBrush, QIcon, QPainter, QPalette, QPen, QPixmap, qGray
-from PySide6.QtWidgets import QListView, QStyle, QStyledItemDelegate
+from PySide6.QtGui import QKeySequence, QBrush, QIcon, QPainter, QPalette, QPen, QPixmap, qGray
+from PySide6.QtWidgets import QApplication, QListView, QStyle, QStyledItemDelegate
 
 from .search import NO_IDENTITY
+from .file_drag import COPY, MOVE, drag_files
 
 
 @lru_cache(maxsize=1)
@@ -125,14 +127,14 @@ class MediaCards(Cards):
     def mimeTypes(self):
         return ["text/uri-list"]
 
+    def paths(self, indexes):
+        return list(dict.fromkeys(
+            Path(self.items[row]["path"]).absolute() for row in sorted({index.row() for index in indexes})
+        ))
+
     def mimeData(self, indexes):
         data = QMimeData()
-        data.setUrls(
-            [
-                QUrl.fromLocalFile(self.items[index.row()]["path"])
-                for index in sorted(indexes, key=QModelIndex.row)
-            ]
-        )
+        data.setUrls([QUrl.fromLocalFile(str(path)) for path in self.paths(indexes)])
         return data
 
 
@@ -179,6 +181,10 @@ class MediaDelegate(QStyledItemDelegate):
 
 
 class MediaGrid(Grid):
+    moved = Signal()
+    drag_paths = ()
+    drop_action = None
+    press = None
     model_type = MediaCards
 
     def __init__(self):
@@ -219,7 +225,63 @@ class MediaGrid(Grid):
         self.setSelectionMode(
             QListView.MultiSelection if enabled else QListView.ExtendedSelection
         )
-        self.setDragEnabled(not enabled)
+
+    def copy_files(self):
+        indexes = self.selectedIndexes()
+        if indexes:
+            data = self.cards.mimeData(indexes)
+            data.setData('application/x-qt-windows-mime;value="Preferred DropEffect"', COPY.to_bytes(4, "little"))
+            QApplication.clipboard().setMimeData(data)
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.Copy):
+            self.copy_files()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def mousePressEvent(self, event):
+        self.press = None
+        index = self.indexAt(event.position().toPoint())
+        if event.button() == Qt.RightButton and index.isValid():
+            if not self.selectionModel().isSelected(index):
+                self.selectionModel().setCurrentIndex(index, QItemSelectionModel.ClearAndSelect)
+            event.accept()
+            return
+        if event.button() == Qt.LeftButton and index.isValid() and not event.modifiers():
+            if self.selectionMode() == QListView.MultiSelection or self.selectionModel().isSelected(index):
+                self.press = (event.position().toPoint(), index)
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.press is not None:
+            start, index = self.press
+            if (event.position().toPoint() - start).manhattanLength() >= QApplication.startDragDistance():
+                self.press = None
+                if not self.selectionModel().isSelected(index):
+                    self.selectionModel().setCurrentIndex(index, QItemSelectionModel.ClearAndSelect)
+                self.startDrag(Qt.CopyAction)
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self.press is not None and event.button() == Qt.LeftButton:
+            _, index = self.press
+            self.press = None
+            command = (QItemSelectionModel.Toggle if self.selectionMode() == QListView.MultiSelection
+                       else QItemSelectionModel.ClearAndSelect)
+            self.selectionModel().setCurrentIndex(index, command)
+            return
+        super().mouseReleaseEvent(event)
+
+    def startDrag(self, actions):
+        self.drag_paths = tuple(self.cards.paths(self.selectedIndexes()))
+        effect = drag_files(self.window(), self.drag_paths)
+        self.drag_paths = ()
+        self.drop_action = None
+        if effect == MOVE:
+            self.moved.emit()
 
     def invert_selection(self):
         count = self.cards.rowCount()

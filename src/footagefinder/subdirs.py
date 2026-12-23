@@ -8,6 +8,7 @@ from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QStyle, QVBoxLayout
 
 from .labels import FilterControls, FilterList, FilterModel
+from .file_drag import COPY, LINK, MOVE
 from .themes import compact
 
 
@@ -29,11 +30,7 @@ class SubdirModel(FilterModel):
             if role == Qt.DisplayRole:
                 return paths[0].name
             if role == Qt.ToolTipRole:
-                return (
-                    "Click to include, Ctrl+click to exclude. Repeat to clear.\n"
-                    "Drop selected files here to open Pack to Folder.\n"
-                    + "\n".join(map(str, paths))
-                )
+                return "\n".join(map(str, paths))
             if role == Qt.SizeHintRole:
                 return self.panel.list.gridSize()
             if role == Qt.DecorationRole:
@@ -42,7 +39,7 @@ class SubdirModel(FilterModel):
 
 
 class SubdirList(FilterList):
-    packRequested = Signal(str)
+    packRequested = Signal(str, object, int)
 
     def __init__(self):
         super().__init__()
@@ -52,28 +49,49 @@ class SubdirList(FilterList):
 
     def dragEnterEvent(self, event):
         window = self.window()
-        if event.source() is window.grid and window.pack_action.isEnabled():
-            event.acceptProposedAction()
+        # A native OLE drag has no Qt source widget. Only accept the
+        # exact paths in this window's active grid drag.
+        paths = tuple(Path(url.toLocalFile()) for url in event.mimeData().urls())
+        if window.pack_action.isEnabled() and paths and (
+            event.source() is window.grid or paths == window.grid.drag_paths
+        ):
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+
+    @staticmethod
+    def operation(keys):
+        if keys & Qt.AltModifier or (keys & Qt.ControlModifier and keys & Qt.ShiftModifier):
+            return LINK
+        return COPY if keys & Qt.ControlModifier else MOVE
 
     def dragMoveEvent(self, event):
         self.target = self.indexAt(event.position().toPoint())
+        self.window().grid.drop_action = self.operation(event.modifiers()) if self.target.isValid() else 0
         self.viewport().update()
         if self.target.isValid():
-            event.acceptProposedAction()
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
         else:
             event.ignore()
 
     def dragLeaveEvent(self, event):
         self.target = QModelIndex()
+        self.window().grid.drop_action = None
         self.viewport().update()
 
     def dropEvent(self, event):
         index = self.indexAt(event.position().toPoint())
         self.target = QModelIndex()
+        self.window().grid.drop_action = None
         self.viewport().update()
         if index.isValid() and self.window().pack_action.isEnabled():
-            event.acceptProposedAction()
-            self.packRequested.emit(index.data(Qt.DisplayRole))
+            paths = [Path(url.toLocalFile()) for url in event.mimeData().urls()]
+            action = self.operation(event.modifiers())
+            # The pack queue owns the transfer. Never ask OLE to move a
+            # second time or approve an unresolved internal destination.
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+            self.packRequested.emit(index.data(Qt.DisplayRole), paths, action)
 
     def paintEvent(self, event):
         super().paintEvent(event)

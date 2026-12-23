@@ -58,6 +58,7 @@ from footagefinder.pack import PACK_MERGE, PackToFolderDialog, pack_file, pack_f
 from footagefinder.preview import PreviewDetails
 from footagefinder.scan_process import ScanManager, ScanTasks
 from footagefinder.search import Library
+from footagefinder.file_drag import COPY, DECISION, LINK, MOVE, DragBadge, choose_transfer
 from footagefinder.skin_tones import SKIN_MODEL, SkinSample
 from footagefinder.subdirs import Subdirs
 from footagefinder.themes import ThemeDialog
@@ -270,9 +271,12 @@ class SessionTest(unittest.TestCase):
         w = self.tray_window(root)
         menu = next(action.menu() for action in w.menuBar().actions() if action.text() == "&File")
         action = next(item for item in menu.actions() if item.text() == "Application Settings…")
+        w.settings.setValue(DECISION, COPY)
         action.trigger()
         dialog = self.app.activeModalWidget()
         self.assertIsInstance(dialog, ApplicationSettings)
+        dialog.reset_drag.click()
+        self.assertFalse(w.settings.contains(DECISION))
         self.wait_for(lambda: not dialog.status.text())
         self.assertEqual(set(dialog.sizes), {*TABLES, UPDATES})
         self.assertFalse(any(button.isEnabled() for button in dialog.clear_buttons.values()))
@@ -974,6 +978,106 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(table.rowHeight(1), table.rowHeight(0))
         self.assertEqual(table.item(1, 1).toolTip(), path)
 
+    def test_file_drag_menu(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "media"
+        source.mkdir()
+        paths = [source / name for name in ("a café.png", "b 二.mp4", "c.png")]
+        for i in (0, 2):
+            Image.new("RGB", (96, 96), ("red" if i else "blue")).save(paths[i])
+        write_clip(paths[1])
+        w = self.open_window([str(source)])
+        grid = w.grid
+        self.wait_for(lambda: not w.scanning and grid.cards.rowCount() == 3)
+        clip = QApplication.clipboard()
+        for mode in (False, True):
+            grid.set_select_mode(mode)
+            grid.clearSelection()
+            def point(row):
+                return grid.visualRect(grid.cards.index(row)).center()
+            for i in (0, 1):
+                QTest.mouseClick(grid.viewport(), Qt.LeftButton, Qt.NoModifier if mode else Qt.ControlModifier, point(i))
+            for index, expected in ((0, paths[:2]), (2, paths[2:])):
+                QTest.mouseClick(grid.viewport(), Qt.RightButton, Qt.NoModifier, point(index))
+                for label in ("Copy files", "Copy file paths"):
+                    w.media_menu(point(index))
+                    menu = self.app.activePopupWidget()
+                    next(a for a in menu.actions() if a.text() == label).trigger()
+                    menu.close()
+                    if label == "Copy files":
+                        self.assertEqual([Path(url.toLocalFile()) for url in clip.mimeData().urls()], expected)
+                    else:
+                        self.assertEqual(clip.text().splitlines(), list(map(str, expected)))
+        w.search.setText("text")
+        w.search.selectAll()
+        QTest.keyClick(w.search, Qt.Key_C, Qt.ControlModifier)
+        self.assertEqual(clip.text(), "text")
+        clip.clear()
+
+    def test_file_drag_decisions(self):
+        w = self.open_window([str(self.sample_library())])
+        for choice, text in ((0, "Cancel"), (COPY, "Copy files"), (LINK, "Create links"), (MOVE, "Move files")):
+            def decide():
+                dialog = self.app.activeModalWidget()
+                self.assertIn("2", dialog.text())
+                self.assertIn(str(self.config), dialog.informativeText())
+                self.assertFalse(dialog.checkBox().isChecked())
+                dialog.checkBox().click()
+                next(b for b in dialog.buttons() if b.text().replace("&", "") == text).click()
+
+            QTimer.singleShot(0, decide)
+            self.assertEqual(choose_transfer(w, 2, [self.config]), choice)
+            self.assertEqual(w.settings.contains(DECISION), bool(choice))
+            if choice:
+                self.assertEqual(choose_transfer(w, 3), choice)
+                w.settings.remove(DECISION)
+        QTimer.singleShot(0, lambda: QTest.keyClick(self.app.activeModalWidget(), Qt.Key_Escape))
+        self.assertEqual(choose_transfer(w, 2), 0)
+        for count in (1, 12):
+            badge = DragBadge(count)
+            for effect in (COPY, MOVE, LINK, 0):
+                badge.update_effect(effect)
+                self.assertEqual(str(count) in badge.text(), count > 1)
+            badge.close()
+
+    def test_file_drag_subdirs(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        folders = [self.config / name for name in ("First", "Second")]
+        paths = []
+        for i, folder in enumerate(folders):
+            folder.mkdir()
+            path = folder / f"café {i}.png"
+            Image.new("RGB", (96, 96), ("blue", "red")[i]).save(path)
+            paths.append(path)
+        w = self.open_window(list(map(str, folders)))
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
+        w.grid.selectAll()
+        for choice, name in ((0, "Cancelled"), (COPY, "Copies"), (LINK, "Links"), (MOVE, "Moves")):
+            with patch("footagefinder.window.choose_transfer", return_value=choice) as choose:
+                w.show_pack_dialog(name, paths, MOVE)
+                dialog = self.app.activeModalWidget()
+                dialog.copy_mode.setChecked(False)
+                dialog.accept()
+                choose.assert_called_once_with(w, 2, [folder / name for folder in dialog.groups])
+                self.wait_for(lambda: not w.packing)
+            for path in paths:
+                self.assertEqual(path.exists(), choice != MOVE)
+                target = path.parent / name / path.name
+                if choice == LINK:
+                    import pythoncom
+                    from win32com.shell import shell
+                    shortcut = pythoncom.CoCreateInstance(
+                        shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER, shell.IID_IShellLink
+                    )
+                    shortcut.QueryInterface(pythoncom.IID_IPersistFile).Load(str(target) + ".lnk")
+                    self.assertEqual(Path(shortcut.GetPath(0)[0]), path)
+                else:
+                    self.assertEqual(target.exists(), bool(choice))
+            if choice != MOVE:
+                w.grid.selectAll()
+
     def test_shift_range_and_file_drag(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         paths = [root / f"café #{i}.{ext}" for i, ext in enumerate(["jpg", "mp4"] * 4)]
@@ -1024,6 +1128,10 @@ class SessionTest(unittest.TestCase):
         QTest.mouseClick(viewport, Qt.LeftButton, Qt.ShiftModifier, center(6))
         drag(3, paths[1:7])
         drag(0, paths[:1])
+        grid.set_select_mode(True)
+        QTest.mouseClick(viewport, Qt.LeftButton, Qt.NoModifier, center(4))
+        drag(4, [paths[0], paths[4]])
+        drag(3, [paths[3]])
 
     def test_media_layouts(self):
         grid = MediaGrid()
@@ -1084,7 +1192,21 @@ class SessionTest(unittest.TestCase):
             QTest.mouseClick(grid.viewport(), Qt.LeftButton, Qt.NoModifier, point)
 
         w.select_mode.click()
-        self.assertFalse(grid.dragEnabled())
+        self.assertTrue(grid.dragEnabled())
+        clip = QApplication.clipboard()
+        clip.setText("unchanged")
+        grid.clearSelection()
+        QTest.keyClick(grid, Qt.Key_C, Qt.ControlModifier)
+        self.assertEqual(clip.text(), "unchanged")
+        for row in (3, 0):
+            QTest.mouseClick(viewport, Qt.LeftButton, Qt.NoModifier, center(row))
+        QTest.keyClick(grid, Qt.Key_C, Qt.ControlModifier)
+        grid.clearSelection()
+        copied = clip.mimeData()
+        self.assertEqual([Path(url.toLocalFile()) for url in copied.urls()], [paths[0], paths[3]])
+        self.assertEqual(bytes(copied.data('application/x-qt-windows-mime;value="Preferred DropEffect"')),
+                         COPY.to_bytes(4, "little"))
+        clip.clear()
         click(0)
         click(1)
         self.assertEqual(len(grid.selectedIndexes()), 2)
@@ -1101,6 +1223,20 @@ class SessionTest(unittest.TestCase):
         self.assertTrue(w.pack_action.isEnabled())
         w.select_mode.click()
         self.assertTrue(grid.dragEnabled())
+        clip = QApplication.clipboard()
+        clip.setText("unchanged")
+        grid.clearSelection()
+        QTest.keyClick(grid, Qt.Key_C, Qt.ControlModifier)
+        self.assertEqual(clip.text(), "unchanged")
+        for row in (3, 0):
+            QTest.mouseClick(viewport, Qt.LeftButton, Qt.NoModifier, center(row))
+        QTest.keyClick(grid, Qt.Key_C, Qt.ControlModifier)
+        grid.clearSelection()
+        copied = clip.mimeData()
+        self.assertEqual([Path(url.toLocalFile()) for url in copied.urls()], [paths[0], paths[3]])
+        self.assertEqual(bytes(copied.data('application/x-qt-windows-mime;value="Preferred DropEffect"')),
+                         COPY.to_bytes(4, "little"))
+        clip.clear()
         click(0)
         self.assertEqual(grid.selectedIndexes(), [grid.cards.index(0)])
 
