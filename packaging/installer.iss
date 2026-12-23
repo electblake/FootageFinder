@@ -77,8 +77,12 @@ Root: HKCU; Subkey: "Software\Classes\Drive\shell\{#MyAppName}"; ValueType: stri
 Root: HKCU; Subkey: "Software\Classes\Drive\shell\{#MyAppName}\command"; ValueType: string; ValueData: """{#Launcher}"" -I -m footagefinder ""%1\."""; Check: InstallExplorer
 
 [Icons]
+Name: "{app}\{#MyAppName}"; Filename: "{#Launcher}"; Parameters: "-I -m footagefinder"; WorkingDir: "{app}"; IconFilename: "{app}\FootageFinder.ico"; AppUserModelID: "electblake.{#MyAppName}"; Check: Installed
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{#Launcher}"; Parameters: "-I -m footagefinder"; WorkingDir: "{app}"; IconFilename: "{app}\FootageFinder.ico"; AppUserModelID: "electblake.{#MyAppName}"; Tasks: startmenuicon; Check: Installed
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{#Launcher}"; Parameters: "-I -m footagefinder"; WorkingDir: "{app}"; IconFilename: "{app}\FootageFinder.ico"; AppUserModelID: "electblake.{#MyAppName}"; Tasks: desktopicon; Check: Installed
+
+[Run]
+Filename: "{win}\explorer.exe"; Parameters: """{app}\{#MyAppName}.lnk"""; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent; Check: Installed
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\{#MyAppName}\venv"
