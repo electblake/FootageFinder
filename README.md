@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.41.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.41.0/FootageFinder-Windows-x64-Setup-0.41.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.42.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.42.0/FootageFinder-Windows-x64-Setup-0.42.0.exe) (online installer)
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -218,6 +218,8 @@ In **Quality**, click a row to include it or Ctrl+click to exclude it. A clip ca
 The first scan reads the video packets once per unique clip, including previously indexed clips. Later scans reuse the saved measurements.
 
 ## Pack to Folder
+
+Select files in the grid and press **Ctrl+C** to copy them into File Explorer. The grid context menu also provides **Copy file paths**. Dragging files into a folder prompts before moving originals.
 
 After loading media, select files in the library and choose **Pack to Folder…** from the toolbar, File menu or right-click menu. Enter one name and review the destination paths and file counts. Choose **Copy mode** to keep the originals.
 

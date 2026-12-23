@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-22
+
+### Added
+
+- Drag selected media into other applications or folders. Windows move requests offer Move files, Copy files, Create links and Cancel. A remembered choice can be cleared in Application Settings.
+- Copy selected files with Ctrl+C or use Copy file paths from the grid context menu. Subdirs drops support moving, copying and creating shortcuts.
+
 ## [0.41.0] - 2026-12-22
 
 ### Changed
