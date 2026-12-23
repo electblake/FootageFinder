@@ -3033,6 +3033,35 @@ os._exit(9)
         self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 4)
         self.assertIn("4 reused", reopened.activity.status.text())
 
+    def test_refresh_continues_after_corrupt_video_and_indexes_replacement(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "videos"
+        source.mkdir()
+        invalid = source / "b.mp4"
+        invalid.write_bytes(b"invalid video")
+        for name in ("a", "c"):
+            Image.new("RGB", (96, 96), "red" if name == "a" else "blue").save(source / f"{name}.png")
+        window = Window([], data=self.config, config=self.config)
+        self.addCleanup(window.close)
+        window.sources.scan_threads.setValue(3)
+        window.sources.add_folders([str(source)])
+        self.wait_for(lambda: not window.scanning and window.grid.cards.rowCount() == 2)
+        self.assertIn(f"Failed {invalid}", window.activity.output.toPlainText())
+        self.assertIn("2 updated, 0 reused, 1 failed", window.activity.status.text())
+        self.assertEqual(window.scan_counts, (3, 3, 2))
+
+        write_clip(invalid)
+        window.load_media()
+        self.wait_for(lambda: not window.scanning and window.grid.cards.rowCount() == 3)
+        self.assertEqual(window.scan_counts, (3, 3, 1))
+        self.assertIn("1 updated, 2 reused", window.activity.status.text())
+
+        invalid.write_bytes(b"damaged replacement")
+        window.load_media()
+        self.wait_for(lambda: not window.scanning and window.grid.cards.rowCount() == 2)
+        self.assertEqual(window.scan_counts, (3, 3, 0))
+        self.assertIn("0 updated, 2 reused, 1 failed", window.activity.status.text())
+
     def test_stop_parallel_media_scan(self):
         self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))

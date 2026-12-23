@@ -113,11 +113,10 @@ class ScanTasks:
 
     @timed
     def next_samples(self, path):
-        frames, remaining = self.samples[path]
+        frames, remaining = self.samples.pop(path)
         result = list(islice(frames, 4))
         if remaining <= 4:
             frames.close()
-            del self.samples[path]
         else:
             self.samples[path] = frames, remaining - 4
         return result

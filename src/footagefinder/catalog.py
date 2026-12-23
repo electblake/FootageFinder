@@ -289,6 +289,8 @@ class ScanFile:
     keyframes: list | None = None
     new_sizes: dict = field(default_factory=dict)
     indexed: bool = False
+    error: str | None = None
+    duplicate: "ScanFile | None" = None
 
 
 def matching_sources(path, roots):
@@ -756,52 +758,73 @@ class Catalog:
         return files
 
     def prepare(self, files, pool, stop, frame_count):
-        scheduled = set()
+        scheduled = {}
         for file in files:
-            known = file.cached
-            if not known:
-                result = scan_result(file.analysis, stop)
-                if stop.is_set():
-                    return
-                file.digest, file.encoding, file.keyframes = result
-                file.analysis = None
-                known = self.db.execute(
-                    "SELECT id FROM media WHERE digest=?", (file.digest,)
+            if stop.is_set():
+                return
+            try:
+                self.prepare_file(file, pool, stop, frame_count, scheduled)
+            except (av.InvalidDataError, av.error.EOFError) as error:
+                file.error = str(error)
+
+    def prepare_file(self, file, pool, stop, frame_count, scheduled):
+        known = file.cached
+        if not known:
+            result = scan_result(file.analysis, stop)
+            if stop.is_set():
+                return
+            file.digest, file.encoding, file.keyframes = result
+            file.analysis = None
+            known = self.db.execute(
+                "SELECT id FROM media WHERE digest=?", (file.digest,)
+            ).fetchone()
+        identity = known[0] if known else file.digest
+        if identity in scheduled:
+            file.encoding = None
+            file.duplicate = scheduled[identity]
+            return
+        scheduled[identity] = file
+        if file.path.suffix.lower() in VIDEOS:
+            sample = True
+            if known:
+                media = known[0]
+                count, encoded, positions = self.db.execute(
+                    """SELECT (SELECT count(*) FROM video_samples WHERE media=?),
+                    EXISTS(SELECT 1 FROM video_encoding WHERE media=?),
+                    (SELECT positions FROM video_keyframes WHERE media=?)""",
+                    (media, media, media),
                 ).fetchone()
-            identity = known[0] if known else file.digest
-            if identity in scheduled:
-                file.encoding = None
-                continue
-            scheduled.add(identity)
-            if file.path.suffix.lower() in VIDEOS:
-                sample = True
-                if known:
-                    media = known[0]
-                    count, encoded, positions = self.db.execute(
-                        """SELECT (SELECT count(*) FROM video_samples WHERE media=?),
-                        EXISTS(SELECT 1 FROM video_encoding WHERE media=?),
-                        (SELECT positions FROM video_keyframes WHERE media=?)""",
-                        (media, media, media),
-                    ).fetchone()
-                    sample = count != frame_count
-                    if encoded and (not sample or positions is not None):
-                        file.encoding = None
-                        if sample:
-                            file.keyframes = json.loads(positions)
-                    elif file.encoding is None:
-                        result = scan_result(pool.submit(self.tasks.encoding, file.path), stop)
-                        if stop.is_set():
-                            return
-                        file.encoding, file.keyframes = result
-                if sample:
-                    file.analysis = pool.submit(
-                        self.tasks.sample, file.path, frame_count, file.keyframes, self.frame_quality
-                    )
-            elif not known:
-                need_pixels = bool(self.processors & {"objects", "faces", "poses", "skin_tones"})
-                file.analysis = pool.submit(self.tasks.preview, file.path, need_pixels)
+                sample = count != frame_count
+                if encoded and (not sample or positions is not None):
+                    file.encoding = None
+                    if sample:
+                        file.keyframes = json.loads(positions)
+                elif file.encoding is None:
+                    result = scan_result(pool.submit(self.tasks.encoding, file.path), stop)
+                    if stop.is_set():
+                        return
+                    file.encoding, file.keyframes = result
+            if sample:
+                file.analysis = pool.submit(
+                    self.tasks.sample, file.path, frame_count, file.keyframes, self.frame_quality
+                )
+        elif not known:
+            need_pixels = bool(self.processors & {"objects", "faces", "poses", "skin_tones"})
+            file.analysis = pool.submit(self.tasks.preview, file.path, need_pixels)
 
     def index(self, file, frame_count, stop, detections, pool):
+        if file.duplicate is not None:
+            file.error = file.duplicate.error
+        if not file.error:
+            try:
+                return self.index_prepared(file, frame_count, stop, detections, pool)
+            except (av.InvalidDataError, av.error.EOFError) as error:
+                file.error = str(error)
+        with self.db:
+            self.db.execute("DELETE FROM files WHERE path=?", (str(file.path),))
+        return False
+
+    def index_prepared(self, file, frame_count, stop, detections, pool):
         path = file.path
         # Earlier files in this batch may have committed the same digest.
         known = file.cached or self.db.execute(
@@ -965,7 +988,7 @@ class Catalog:
             self.tasks._models = self.models
         detections = Detections(self, {name: QueueJob(name) for name in self.processors})
         pool = ThreadPoolExecutor(max_workers=1)
-        for path in pending:
+        for processed, path in enumerate(pending, len(cached) + 1):
             if stop.is_set():
                 break
             files = self.prefetch([path], pool, stop)
@@ -976,8 +999,9 @@ class Catalog:
             detections.pump()
             if stop.is_set():
                 break
-            cached.append(path)
-            progress(len(cached), total, new)
+            if not files[0].error:
+                cached.append(path)
+            progress(processed, total, new)
         pool.shutdown(wait=False, cancel_futures=True)
         while detections.busy() and not stop.is_set():
             active = [q.active[0][1] for q in detections.queues.values() if q.active]

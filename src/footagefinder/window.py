@@ -206,6 +206,7 @@ class Window(QMainWindow):
         self.worker.cluster.connect(self.grouper.group)
         self.grouper.grouped.connect(self.worker.grouped)
         self.indexer.progress.connect(self.progress)
+        self.indexer.file_failed.connect(self.file_failed)
         self.indexer.scan_detail.connect(self.scan_detail)
         self.indexer.queues_started.connect(self.queues_started)
         self.indexer.queue_progress.connect(self.queue_progress)
@@ -996,6 +997,7 @@ class Window(QMainWindow):
         self.activity.cancel.setText(f"Stop {self.task.lower()}")
         self.activity.status.setText(f"{self.task} ({job.task.stage.lower()})")
         self.scan_counts = None
+        self.scan_failures = 0
         self.load_rate = LoadRate() if request.missing_only else None
         self.pack_action.setEnabled(False)
         self.scan_roots = request.roots
@@ -1058,6 +1060,11 @@ class Window(QMainWindow):
             if queue in self.activity.active:
                 self.activity.finish(queue, result)
         self.activity.finish(self.scan_job, result)
+
+    def file_failed(self, stop, path, reason):
+        if stop is self.stop:
+            self.scan_failures += 1
+            self.scan_trace(f"Failed {path}: {reason}")
 
     def scan_detail(self, stop, message):
         if stop is self.stop:
@@ -1139,12 +1146,16 @@ class Window(QMainWindow):
         state = f"{self.task} stopped" if stop.is_set() else f"{self.task} complete"
         if not total and not self.manual:
             self.activity.progress(1, 1)
+        failed = self.scan_failures
+        reused = done - updated - failed
+        failures = f", {failed} failed" if failed else ""
+        failed_detail = f" failed={failed}" if failed else ""
         self.scan_trace(
             f"result={'stopped' if stop.is_set() else 'complete'} processed={done}/{total} "
-            f"updated={updated} reused={done - updated} unprocessed={total - done}"
+            f"updated={updated} reused={reused}{failed_detail} unprocessed={total - done}"
         )
         self.activity.status.setText(
-            f"{state} ({updated} updated, {done - updated} reused)"
+            f"{state} ({updated} updated, {reused} reused{failures})"
         )
 
     def loaded(

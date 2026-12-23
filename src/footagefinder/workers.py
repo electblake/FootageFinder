@@ -32,6 +32,7 @@ class Indexer(QObject):
     queues_started = Signal(object, object)
     queue_finished = Signal(object, object)
     queue_progress = Signal(object, object, int, int)
+    file_failed = Signal(object, object, str)
     scan_detail = Signal(object, str)
     deleted = Signal(object, int, int)
     packed = Signal(str)
@@ -44,6 +45,7 @@ class Indexer(QObject):
         self.catalog = None
         self.manager = None
         self.pool = None
+        self.failed_count = 0
         self.paths = []
 
     def start_tasks(self, cleanup):
@@ -101,6 +103,7 @@ class Indexer(QObject):
         self.completed = []
         self.pending = deque()
         self.waiting = set()
+        self.failed_count = 0
         self.paths = []
 
     @Slot(object, object, int)
@@ -301,23 +304,32 @@ class Indexer(QObject):
         self.pump(stop)
         while self.pending and not stop.is_set() and not self.job.paused and not self.job.ending:
             paths = list(islice(self.pending, self.scan_threads))
-            for i, path in enumerate(paths, len(self.paths) + 1):
+            for i, path in enumerate(paths, len(self.paths) + self.failed_count + 1):
                 self.scan_detail.emit(stop, f"index start file={i}/{self.total} path={path}")
             files = self.catalog.prefetch(paths, pool, stop)
             self.catalog.prepare(files, pool, stop, self.frame_count)
             for file in files:
                 if stop.is_set():
                     break
+                position = len(self.paths) + self.failed_count + 1
                 self.scan_detail.emit(
-                    stop, f"index processing file={len(self.paths) + 1}/{self.total} path={file.path}"
+                    stop, f"index processing file={position}/{self.total} path={file.path}"
                 )
                 started = monotonic()
                 changed = self.catalog.index(file, self.frame_count, stop, self.detections, pool)
                 if not stop.is_set():
                     self.pump(stop)
+                if file.error:
+                    self.pending.popleft()
+                    self.failed_count += 1
+                    self.file_failed.emit(stop, file.path, file.error)
+                    if file.path in self.waiting:
+                        self.waiting.remove(file.path)
+                        self.snapshot()
+                    continue
                 result = "updated" if changed else "interrupted" if stop.is_set() else "reused"
                 self.scan_detail.emit(
-                    stop, f"index file={len(self.paths) + 1}/{self.total} result={result} "
+                    stop, f"index file={position}/{self.total} result={result} "
                     f"index_ms={(monotonic() - started) * 1000:.2f} path={file.path}"
                 )
                 if stop.is_set() and not changed:
@@ -333,7 +345,7 @@ class Indexer(QObject):
         self.updated.update(self.detections.completed)
         self.completed = list(dict.fromkeys([*self.completed, *self.detections.completed]))
         self.detections.completed.clear()
-        processed = len(self.paths)
+        processed = len(self.paths) + self.failed_count
         if stop.is_set() or self.job.ending == "Clearing":
             self.paths.extend(self.waiting)
             self.waiting.clear()
@@ -395,11 +407,11 @@ class Indexer(QObject):
         self.paths = [p for p in self.paths if str(p) not in removed]
         pending = [p for p in self.pending if str(p) not in removed]
         self.pending = deque(pending)
-        self.total = len(self.paths) + len(pending)
+        self.total = len(self.paths) + self.failed_count + len(pending)
         self.updated.intersection_update(self.paths)
         self.deleted.emit(trace, len(paths), self.total)
         self.snapshot()
-        self.progress.emit(self.stop, len(self.paths), self.total, len(self.updated))
+        self.progress.emit(self.stop, len(self.paths) + self.failed_count, self.total, len(self.updated))
 
     @Slot(object, str)
     def name_group(self, face_ids, name):
