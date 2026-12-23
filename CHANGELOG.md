@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-23
+
+### Added
+
+- Added a minimum confidence slider to Censorships. It starts at 35% and updates label counts and media matches from saved scores.
+- Censorship filter thumbnails now show the strongest detected region for each label, with 20% padding on each side. Run Detect Censorships once to add crops and lower-confidence scores to existing results.
+
 ## [0.43.3] - 2026-12-23
 
 ### Fixed
