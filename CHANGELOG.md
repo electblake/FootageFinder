@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.1] - 2026-12-22
+
+### Changed
+
+- Simplified Skin Tones rows to the detected tone and matching file count. Moved sampling and matching controls under **Options**.
+
+### Fixed
+
+- Removed unmatched chart portraits and zero-count entries from Skin Tones. The list stays empty until files match.
+- Fixed a timing issue that could let a new scan start before the last detector results reached the window.
+
 ## [0.40.0] - 2026-12-22
 
 ### Added

@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.40.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.40.0/FootageFinder-Windows-x64-Setup-0.40.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.40.1.exe](https://github.com/electblake/FootageFinder/releases/download/v0.40.1/FootageFinder-Windows-x64-Setup-0.40.1.exe) (online installer)
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -152,6 +152,8 @@ In **Filters → Segments**, select an enabled segmentation model and click **De
 **Ignore background and empty segments** starts checked. Uncheck it to see blank entries and classes named Background or Empty. Checking it again removes those filters immediately without another scan. Class 0 stays visible when it has a name such as Hair.
 
 ### Skin Tones
+
+The list shows only tones found in matching files. It stays empty when there are no results. Open **Options** to adjust matching and sampling.
 
 Download **YOLO Human Parsing** in **Manage YOLO** and save. Run **Detect Skin Tones** on the Skin Tones tab or right-click selected files. Each run replaces the previous measurements for those files, even when it finds no usable face. Run detection once after upgrading to refresh old measurements and enable the inspector. Segments runs and caches are independent.
 
