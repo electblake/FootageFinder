@@ -1132,6 +1132,20 @@ class SessionTest(unittest.TestCase):
         QTest.mouseClick(viewport, Qt.LeftButton, Qt.NoModifier, center(4))
         drag(4, [paths[0], paths[4]])
         drag(3, [paths[3]])
+        clip = QApplication.clipboard()
+        clip.setText("unchanged")
+        grid.clearSelection()
+        QTest.keyClick(grid, Qt.Key_C, Qt.ControlModifier)
+        self.assertEqual(clip.text(), "unchanged")
+        for row in (3, 0):
+            QTest.mouseClick(viewport, Qt.LeftButton, Qt.NoModifier, center(row))
+        QTest.keyClick(grid, Qt.Key_C, Qt.ControlModifier)
+        grid.clearSelection()
+        copied = clip.mimeData()
+        self.assertEqual([Path(url.toLocalFile()) for url in copied.urls()], [paths[0], paths[3]])
+        self.assertEqual(bytes(copied.data('application/x-qt-windows-mime;value="Preferred DropEffect"')),
+                         COPY.to_bytes(4, "little"))
+        clip.clear()
 
     def test_media_layouts(self):
         grid = MediaGrid()
@@ -1209,20 +1223,6 @@ class SessionTest(unittest.TestCase):
         self.assertTrue(w.pack_action.isEnabled())
         w.select_mode.click()
         self.assertTrue(grid.dragEnabled())
-        clip = QApplication.clipboard()
-        clip.setText("unchanged")
-        grid.clearSelection()
-        QTest.keyClick(grid, Qt.Key_C, Qt.ControlModifier)
-        self.assertEqual(clip.text(), "unchanged")
-        for row in (3, 0):
-            QTest.mouseClick(viewport, Qt.LeftButton, Qt.NoModifier, center(row))
-        QTest.keyClick(grid, Qt.Key_C, Qt.ControlModifier)
-        grid.clearSelection()
-        copied = clip.mimeData()
-        self.assertEqual([Path(url.toLocalFile()) for url in copied.urls()], [paths[0], paths[3]])
-        self.assertEqual(bytes(copied.data('application/x-qt-windows-mime;value="Preferred DropEffect"')),
-                         COPY.to_bytes(4, "little"))
-        clip.clear()
         click(0)
         self.assertEqual(grid.selectedIndexes(), [grid.cards.index(0)])
 
