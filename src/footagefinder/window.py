@@ -1149,7 +1149,7 @@ class Window(QMainWindow):
                 if job.suspended:
                     job.batches.appendleft(self.request)
                 else:
-                    job.task.done += self.request.units
+                    self.activity.update_task(job, job.task.done + self.request.units, job.task.total)
             if job.batches and result == "Completed":
                 job.task.stage = "Waiting"
                 self.activity.display()
@@ -1185,7 +1185,7 @@ class Window(QMainWindow):
             return
         done, total, updated = self.scan_counts
         state = f"{self.task} stopped" if stop.is_set() else f"{self.task} complete"
-        if not total and not self.manual:
+        if not total and self.request.missing_only and not stop.is_set():
             self.activity.progress(1, 1)
         failed = self.scan_failures
         reused = done - updated - failed

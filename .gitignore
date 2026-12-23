@@ -8,6 +8,7 @@ venv/
 .env
 
 # Builds and packaging
+/assets/overlays/*.zip
 build/
 dist/
 *.egg-info/

@@ -5,22 +5,24 @@ from hashlib import sha256
 import json
 from pathlib import Path
 from shutil import copyfile
-import sys
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QFileDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton, QSlider,
+    QHBoxLayout, QInputDialog, QLabel, QPushButton, QSlider,
 )
 
 from .grid import thumbnail
 from .labels import FilterPanel
+from .pack_picker import PackPicker
 
 
 class Overlays(FilterPanel):
     def __init__(self, folder, sensitivity):
         super().__init__("sticker")
-        self.folder = folder
+        self.session_folder = TemporaryDirectory() if folder is None else None
+        self.folder = Path(self.session_folder.name) if folder is None else folder
         self.packs = {}
         self.variants = defaultdict(list)
         self.names = {}
@@ -57,18 +59,24 @@ class Overlays(FilterPanel):
         self.rebuild()
 
     def choose_packs(self):
-        paths, _ = QFileDialog.getOpenFileNames(
-            self, "Import overlay packs", str(Path(sys.prefix).parent / "assets" / "overlays"),
-            "Overlay packs (*.zip)",
-        )
-        if paths:
-            self.import_packs([Path(p) for p in paths])
+        picker = PackPicker(self)
+        if picker.exec():
+            if picker.files:
+                self.import_packs(picker.files)
+            else:
+                with TemporaryDirectory() as folder:
+                    paths = picker.download(Path(folder))
+                    if paths:
+                        self.import_packs(paths)
+        picker.deleteLater()
 
     def release_packs(self):
         # Qt can still request decorations while processing pending layout events.
         self.list.setModel(None)
         for archive, _ in self.packs.values():
             archive.close()
+        if self.session_folder is not None:
+            self.session_folder.cleanup()
 
     def import_packs(self, paths):
         for path in paths:

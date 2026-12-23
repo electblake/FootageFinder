@@ -10,7 +10,6 @@ from tempfile import TemporaryDirectory
 from threading import Barrier, Event, get_ident
 from time import monotonic
 from unittest.mock import patch
-from zipfile import ZipFile
 
 import numpy as np
 from PIL import Image
@@ -41,6 +40,7 @@ from PySide6.QtWidgets import (
     QStyleOptionViewItem,
     QSystemTrayIcon,
 )
+from pack_fixture import write_pack
 from test_library import raised_arm, standing_pose, write_clip
 
 from footagefinder import APP_ICON
@@ -496,9 +496,9 @@ class SessionTest(unittest.TestCase):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "media"
         source.mkdir()
-        packs = Path(__file__).parents[1] / "assets" / "overlays"
-        with ZipFile(packs / "Twemoji.zip") as archive:
-            sticker = Image.open(BytesIO(archive.read("images/face with tears of joy -- 1f602.png")))
+        packs = self.config
+        sticker = write_pack(packs / "Twemoji.zip", "Twemoji")
+        write_pack(packs / "Google-Noto.zip", "Google-Noto", "gold")
         photo = Image.new("RGB", (240, 180), "#47708b")
         photo.save(source / "plain.png")
         photo.paste(sticker, (7, 89), sticker)
@@ -2221,7 +2221,9 @@ os._exit(9)
         w.labels.segment_models.add("parse.onnx")
         w.labels.set_models([OBJECT_MODEL, "parse.onnx"], OBJECT_MODEL)
         w.labels.models_changed.emit()
-        w.overlays.import_packs([Path(__file__).parents[1] / "assets/overlays/Twemoji.zip"])
+        pack = self.config / "Twemoji.zip"
+        write_pack(pack, "Twemoji")
+        w.overlays.import_packs([pack])
         w.overlays.toggle("1f602", False)
         w.sources.auto_labels.click()
         for checkbox in w.sources.auto_detectors.values():
@@ -2323,6 +2325,54 @@ os._exit(9)
         self.wait_for(lambda: w.grid.cards.rowCount() == 3)
         self.assertEqual(w.labels.caption("Phone"), "Phone (3)")
         self.assertEqual(detector.objects.call_count, 3)
+
+    def test_source_path_search_and_filtered_bulk_actions(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        photos = self.config / "Photo Library"
+        nested = photos / "Imports"
+        video = self.config / "Video"
+        removed = self.config / "Photos Archive"
+        for folder in (nested, video, removed):
+            folder.mkdir(parents=True)
+        w = self.open_window(list(map(str, (photos, nested, video, removed))))
+        self.wait_for(lambda: not w.scanning)
+        panel = w.sources
+        rows = {Path(i.text(panel.FOLDER)): i for i in panel.source_items()}
+        panel.roots.setCurrentItem(rows[removed])
+        panel.remove_folder()
+        self.wait_for(lambda: not w.scanning)
+        panel.roots.setCurrentItem(rows[video])
+        roots = panel.enabled_roots()
+        changes = QSignalSpy(panel.changed)
+        panel.search.setText("pHoTo")
+        panel.show_all.click()
+
+        def visible():
+            return {Path(item.text(panel.FOLDER)) for item in panel.all_rows() if not item.isHidden()}
+
+        self.assertEqual(visible(), {photos, nested, removed})
+        self.assertFalse(rows[video].isSelected())
+        self.assertEqual(panel.enabled_roots(), roots)
+        self.assertEqual(changes.count(), 0)
+        panel.roots.selectAll()
+        self.assertEqual({Path(row.text(panel.FOLDER)) for row in panel.roots.selectedItems()}, visible())
+        panel.folder_menu(panel.roots.visualItemRect(rows[photos]).center())
+        menu = self.app.activePopupWidget()
+        next(a for a in menu.actions() if a.text() == "Disable matching").trigger()
+        menu.close()
+        self.wait_for(lambda: not w.scanning)
+        self.assertEqual(set(panel.enabled_roots()), {video})
+        self.assertNotIn(str(removed), panel.folders())
+        panel.search.setText("PHOTO LIBRARY")
+        self.assertEqual(visible(), {photos, nested})
+        panel.set_all_sources(Qt.Checked)
+        self.wait_for(lambda: not w.scanning)
+        self.assertEqual(panel.enabled_roots(), roots)
+        panel.search.setText("no matches")
+        self.assertEqual(visible(), set())
+        panel.search.clear()
+        self.assertEqual(visible(), {photos, nested, video, removed})
 
     def test_source_splitter_resizes_list_and_scrolls_controls(self):
         w = self.open_window([str(self.sample_library())])
@@ -2823,6 +2873,7 @@ os._exit(9)
         ]
         panel.run_all.click()
         self.wait_for(lambda: not w.scanning and "Pixelation" in panel.index)
+        self.assertEqual((w.activity.bar.value(), w.activity.bar.maximum()), (1, 1))
         self.assertEqual(detect.call_args.args[1], "censorships/kitsumed-yolo11m.onnx")
         self.assertEqual(set(panel.model.keys), {"Censor Bar", "Pixelation"})
         self.assertEqual(Image.open(BytesIO(panel.index["Censor Bar"]["thumb"])).size, (28, 14))
@@ -3464,6 +3515,7 @@ os._exit(9)
                 self.assertEqual(job.task.total, 3)
                 self.wait_for(lambda: processor not in w.manual)
                 self.assertEqual(job.task.done, 3)
+                self.assertEqual((w.activity.bar.value(), w.activity.bar.maximum()), (3, 3))
             self.assertEqual(models.return_value.objects.call_count, 2)
             self.assertEqual(models.return_value.poses.call_count, 2)
             self.assertEqual(w.grid.cards.rowCount(), 3)

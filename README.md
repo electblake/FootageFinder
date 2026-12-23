@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.48.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.48.0/FootageFinder-Windows-x64-Setup-0.48.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
+[Download FootageFinder-Windows-x64-Setup-0.49.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.49.0/FootageFinder-Windows-x64-Setup-0.49.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -189,7 +189,7 @@ Right-click an identity, label, pose, overlay or color in the preview to isolate
 
 ## Find overlays
 
-In **Overlays**, choose **Import packs…** and select one or more ZIPs. Windows Setup includes Google Noto, Google Noto 3D, Google Noto Legacy, Microsoft Fluent Flat and 3D, Twemoji and Twemoji Legacy, Blobmoji, EmojiOne 2 and OpenMoji Color. Search by sticker name or filename. Different drawings of the same emoji share one result.
+In **Overlays**, choose **Import packs…**, check the packs you want and select **Download**. The list shows each download size. Choose **Import local ZIPs…** to use your own packs. Imported packs work offline. Search by sticker name or filename. Different drawings of the same emoji share one result.
 
 Choose **Remove pack…** to remove one imported pack, or **Clear packs** to remove all imported packs. The original ZIPs remain available for import.
 

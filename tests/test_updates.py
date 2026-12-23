@@ -67,7 +67,10 @@ class UpdateTests(unittest.TestCase):
         self.assertIsNone(activity.controls[0].job)
         self.assertEqual(activity.bars[0].maximum(), 0)
         self.assertIs(activity.controls[1].job, queue)
-        self.finish(self.release())
+        release = self.release()
+        release["assets"].insert(0, {"name": "Apple.zip"})
+        self.finish(release)
+        self.assertEqual(dialog.asset, release["assets"][1])
         self.assertTrue(dialog.download_button.isEnabled())
         self.assertFalse(dialog.install_button.isEnabled())
         with patch.object(dialog.executor, "submit", return_value=pending):

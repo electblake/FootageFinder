@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QHeaderView,
+    QLineEdit,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -99,8 +100,18 @@ class SourceFolders(QDockWidget):
         self.setObjectName("SourceFolders")
         self.split = QSplitter(Qt.Vertical)
         self.split.setChildrenCollapsible(False)
-        self.setWidget(self.split)
+        body = QWidget()
+        dock_layout = QVBoxLayout(body)
+        dock_layout.setContentsMargins(0, 0, 0, 0)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search folder paths")
+        self.search.setAccessibleName("Search folder paths")
+        self.search.setClearButtonEnabled(True)
+        dock_layout.addWidget(self.search)
+        dock_layout.addWidget(self.split)
+        self.setWidget(body)
         self.roots = FolderList()
+        self.search.textChanged.connect(self.filter_paths)
         self.roots.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.roots.foldersDropped.connect(self.add_folders)
         self.roots.setRootIsDecorated(False)
@@ -257,7 +268,19 @@ class SourceFolders(QDockWidget):
         item.setToolTip(self.SUBDIRS, "Show immediate subfolders as filters below search")
         item.setCheckState(self.SUBDIRS, Qt.Checked if subdirs else Qt.Unchecked)
         self.roots.addTopLevelItem(item)
+        item.setHidden(self.search.text().casefold() not in path.casefold())
         return item
+
+    def filter_paths(self, text):
+        term = text.casefold()
+        for item in self.all_rows():
+            hidden = term not in item.text(self.FOLDER).casefold()
+            if hidden and item.isSelected():
+                item.setSelected(False)
+            item.setHidden(hidden)
+
+    def visible_sources(self):
+        return (item for item in self.source_items() if not item.isHidden())
 
     def set_results(self, counts):
         with QSignalBlocker(self.roots):
@@ -337,7 +360,7 @@ class SourceFolders(QDockWidget):
 
     def set_all_sources(self, state):
         with QSignalBlocker(self.roots):
-            for item in list(self.source_items()):
+            for item in list(self.visible_sources()):
                 item.setCheckState(self.ENABLED, state)
         self.changed.emit()
 
@@ -345,9 +368,10 @@ class SourceFolders(QDockWidget):
         item = self.roots.itemAt(position)
         menu = QMenu(self.roots)
         menu.addAction("Add folder...", self.add_folder)
-        states = {row.checkState(self.ENABLED) for row in self.source_items()}
-        enable = menu.addAction("Enable All", lambda: self.set_all_sources(Qt.Checked))
-        disable = menu.addAction("Disable All", lambda: self.set_all_sources(Qt.Unchecked))
+        states = {row.checkState(self.ENABLED) for row in self.visible_sources()}
+        scope = "matching" if self.search.text() else "All"
+        enable = menu.addAction(f"Enable {scope}", lambda: self.set_all_sources(Qt.Checked))
+        disable = menu.addAction(f"Disable {scope}", lambda: self.set_all_sources(Qt.Unchecked))
         enable.setEnabled(Qt.Unchecked in states)
         disable.setEnabled(Qt.Checked in states)
         if item is not None:

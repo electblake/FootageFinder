@@ -14,6 +14,16 @@ Work from the FootageFinder repository root in PowerShell. Use [$github](app://c
 3. Set `$version` to the chosen numeric version without a leading `v`. Run `uv version $version --no-sync` to update [pyproject.toml](../../../pyproject.toml) and `uv.lock`. Update the versioned installer filename in [README.md](../../../README.md).
 4. Apply `$keepachangelog`. Record missing user-facing changes, move the Unreleased entries into `## [X.Y.Z] - YYYY-MM-DD` immediately below the empty Unreleased section, and use today's local date. Preserve the existing introduction, categories and links.
 
+## Prepare optional overlay packs
+
+Keep new or changed ZIPs in the ignored `build/overlay-packs/` staging directory. Keep the filename stable for each pack. Stage all available packs on the first manifest release. On subsequent releases an empty staging directory is valid. Before tests and packaging, run:
+
+```powershell
+uv run --locked python packaging/overlay_packs.py prepare "v$version"
+```
+
+Review and stage the bundled manifest if it changed. Unchanged entries retain their previous tag. Leave historical release assets in place.
+
 ## Verify and build
 
 Run the tests with the project's model prerequisites installed. Run each command separately and proceed only on success.
@@ -37,8 +47,12 @@ $setup = "dist/FootageFinder-Windows-x64-Setup-$version.exe"
 git commit -m "Release FootageFinder $version"
 git tag -a $tag -m "FootageFinder $version"
 git push --atomic origin main "refs/tags/$tag"
-gh release create $tag $setup "$setup.sha256" --verify-tag --latest --title "FootageFinder $version" --notes-file build/release-notes.md
+$packs = @(uv run --locked python packaging/overlay_packs.py assets $tag)
+gh release create $tag $setup "$setup.sha256" @packs --verify-tag --draft --title "FootageFinder $version" --notes-file build/release-notes.md
+uv run --locked python packaging/overlay_packs.py verify $tag
 gh release view $tag --json url,tagName,isDraft,isPrerelease,assets
 ```
+
+Verify the draft contains exactly the setup, its checksum and the ZIPs listed by `assets`. Compare every ZIP's GitHub asset size and SHA-256 digest with its bundled manifest entry. Verify both installer artifacts, then publish with `gh release edit $tag --draft=false --latest`. Verify a live download through the app.
 
 Confirm the remote tag resolves to the release commit and the release is public. Check both uploaded filenames and compare GitHub's installer digest with the local SHA-256. Report the release link, installer and checksum links, tag, commit and verification results.

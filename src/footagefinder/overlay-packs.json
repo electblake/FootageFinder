@@ -1,0 +1,142 @@
+{
+  "apple": {
+    "filename": "Apple.zip",
+    "name": "Apple",
+    "sha256": "d2983a5dc3f70dce52d0b7c6d909f3bf024e30f3f686677ee06f91127d545806",
+    "size": 22465902,
+    "tag": "v0.49.0"
+  },
+  "apple-legacy": {
+    "filename": "Apple-Legacy.zip",
+    "name": "Apple Legacy",
+    "sha256": "93f114a7153c3ae9165f8bb1fe8c7655179b177c72da1418c510ecaf08fa870c",
+    "size": 13907944,
+    "tag": "v0.49.0"
+  },
+  "blobmoji": {
+    "filename": "Blobmoji.zip",
+    "name": "Blobmoji",
+    "sha256": "83613470008bac70100fc824446f93a44b927c73930cdacc6ad9d338e1ece39c",
+    "size": 19591571,
+    "tag": "v0.49.0"
+  },
+  "emojione-2": {
+    "filename": "EmojiOne-2.zip",
+    "name": "EmojiOne 2",
+    "sha256": "487a4ab6be9ecc94e79760139bf5f39e0420e32a66ce563fa4e148cded689c5e",
+    "size": 3569177,
+    "tag": "v0.49.0"
+  },
+  "emojione-3": {
+    "filename": "EmojiOne-3.zip",
+    "name": "EmojiOne 3",
+    "sha256": "0964cfa85ac07d335690861bb091ceeb881910b7f0a81b4e008b60f448dfdf30",
+    "size": 8212210,
+    "tag": "v0.49.0"
+  },
+  "facebook": {
+    "filename": "Facebook.zip",
+    "name": "Facebook",
+    "sha256": "9275f01d76265f792feb918cdd2d155b99aebfdc1e1313c8b65d097f29e93c91",
+    "size": 23047156,
+    "tag": "v0.49.0"
+  },
+  "facebook-legacy": {
+    "filename": "Facebook-Legacy.zip",
+    "name": "Facebook Legacy",
+    "sha256": "82e8d838b5c6017aa0fca8e904486cb71a2587dd333f70581aafe57a78931303",
+    "size": 7751564,
+    "tag": "v0.49.0"
+  },
+  "facebook-messenger": {
+    "filename": "Facebook-Messenger.zip",
+    "name": "Facebook Messenger",
+    "sha256": "53eae68578d6d2961c8babc4bde9b6add0c5806c4aebef1fc98ee8a96b27580d",
+    "size": 6314659,
+    "tag": "v0.49.0"
+  },
+  "google-noto": {
+    "filename": "Google-Noto.zip",
+    "name": "Google-Noto",
+    "sha256": "30939f4ea55c941a57f99605be3fdd203033d02eb7ab1a9ac2dcb0573c5729d6",
+    "size": 17089812,
+    "tag": "v0.49.0"
+  },
+  "google-noto-3d": {
+    "filename": "Google-Noto-3D.zip",
+    "name": "Google Noto 3D",
+    "sha256": "67c4b8c2ea8666da1866ded46ccc31e5d85ec17e50bb7831243b47c0531182c2",
+    "size": 50827420,
+    "tag": "v0.49.0"
+  },
+  "google-noto-legacy": {
+    "filename": "Google-Noto-Legacy.zip",
+    "name": "Google Noto Legacy",
+    "sha256": "80c0c6fbea746e72aac1555a541923bf06487358d7e6e16503f45aed256917ca",
+    "size": 7647356,
+    "tag": "v0.49.0"
+  },
+  "joypixels": {
+    "filename": "JoyPixels.zip",
+    "name": "JoyPixels",
+    "sha256": "e3b9b0f0c053c817d8786af34a7670099eb491c2396d50127297c31542141565",
+    "size": 37233692,
+    "tag": "v0.49.0"
+  },
+  "microsoft-fluent-3d": {
+    "filename": "Microsoft-Fluent-3D.zip",
+    "name": "Microsoft Fluent 3D",
+    "sha256": "8f8f76380e2fdf161da54493c7d8d3d027909b334ce9c925b78ce8118230d368",
+    "size": 142662502,
+    "tag": "v0.49.0"
+  },
+  "microsoft-fluent-flat": {
+    "filename": "Microsoft-Fluent-Flat.zip",
+    "name": "Microsoft-Fluent-Flat",
+    "sha256": "7e7407fb1685c0066ccf174c81307dc1837a59c90522a96d9af0b33399dfb602",
+    "size": 12108630,
+    "tag": "v0.49.0"
+  },
+  "openmoji-color": {
+    "filename": "OpenMoji-Color.zip",
+    "name": "OpenMoji Color",
+    "sha256": "2af7fb87a8937ebf4a1653a11cc7532e52b1d08eaa0378e34a6ee1f87071ef0c",
+    "size": 12550046,
+    "tag": "v0.49.0"
+  },
+  "samsung-one-ui": {
+    "filename": "Samsung-One-UI.zip",
+    "name": "Samsung One UI",
+    "sha256": "a1141b56c8ab2aa89eb1ba68c48b4d2fda4b196b4e9047f27df0e8e6372dd222",
+    "size": 48839408,
+    "tag": "v0.49.0"
+  },
+  "toss-face": {
+    "filename": "Toss-Face.zip",
+    "name": "Toss Face",
+    "sha256": "747653d8b7a38e1fbf92ee5495ef03945c65a66cf2501b9857e6ce90d7470b17",
+    "size": 15625491,
+    "tag": "v0.49.0"
+  },
+  "twemoji": {
+    "filename": "Twemoji.zip",
+    "name": "Twemoji",
+    "sha256": "7010913d7e223b133ef0e7a8a7a29f7f4f25c6d44eed7693e7cd7ee417f165a8",
+    "size": 9164013,
+    "tag": "v0.49.0"
+  },
+  "twemoji-legacy": {
+    "filename": "Twemoji-Legacy.zip",
+    "name": "Twemoji Legacy",
+    "sha256": "275770721bd229b72885b8ec3dfafaab699f0d0c8921e6f1cda90009e0dd51bb",
+    "size": 8090280,
+    "tag": "v0.49.0"
+  },
+  "whatsapp": {
+    "filename": "WhatsApp.zip",
+    "name": "WhatsApp",
+    "sha256": "6f76f4bac0c5a0dcff4212430410e595c04e31d7b1a3ef3c369437cc0d755354",
+    "size": 51138562,
+    "tag": "v0.49.0"
+  }
+}

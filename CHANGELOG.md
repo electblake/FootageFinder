@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-23
+
+### Added
+
+- Added case-insensitive path search above the source folders list, with bulk actions scoped to matching folders.
+
+### Changed
+
+- Moved the 20 optional overlay packs out of Windows Setup. Choose packs by name and size in Overlays to download and verify only the selected ZIPs. Local ZIP imports and previously imported packs work offline.
+- Changed release packaging to publish only new or updated pack ZIPs. Each app version keeps the download locations and checksums for its complete pack list.
+
+### Fixed
+
+- Fixed the Activity progress bar staying at 0/1 or one item short after a detection queue completed.
+
 ## [0.48.0] - 2026-12-23
 
 ### Added
