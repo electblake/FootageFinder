@@ -1707,6 +1707,7 @@ class SessionTest(unittest.TestCase):
         data = Path(self.enterContext(TemporaryDirectory()))
         indexer = Indexer(data, in_memory=True)
         released = QSignalSpy(indexer.released)
+        details = QSignalSpy(indexer.scan_detail)
         workers = []
 
         def fail_batch(stop):
@@ -1719,6 +1720,7 @@ class SessionTest(unittest.TestCase):
                                       YoloRun(None, "CPU", 1), 0.5, 1, 1, frozenset(), True, (), {})
                 indexer.scan(request, Event(), ScanJob(request))
         self.addCleanup(indexer.catalog.db.close)
+        self.assertEqual(details.at(details.count() - 1)[1], "RuntimeError: inference failed")
         self.assertFalse(workers[0].is_alive())
         self.assertEqual(released.count(), 1)
         self.assertIsNone(indexer.manager)

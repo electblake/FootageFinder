@@ -237,8 +237,12 @@ class Indexer(QObject):
     def advance(self, stop, *, first=False):
         if stop is not self.stop:
             return
+        def report_failure(exc_type, error, traceback):
+            self.scan_detail.emit(stop, f"{exc_type.__name__}: {error}")
+            self.released.emit(stop)
+
         with ExitStack() as cleanup:
-            cleanup.callback(self.released.emit, stop)
+            cleanup.push(report_failure)
             if first:
                 self.start_tasks(cleanup)
                 self.pool = ThreadPoolExecutor(max_workers=self.scan_threads)

@@ -80,9 +80,6 @@ Root: HKCU; Subkey: "Software\Classes\Drive\shell\{#MyAppName}\command"; ValueTy
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{#Launcher}"; Parameters: "-I -m footagefinder"; WorkingDir: "{app}"; IconFilename: "{app}\FootageFinder.ico"; AppUserModelID: "electblake.{#MyAppName}"; Tasks: startmenuicon; Check: Installed
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{#Launcher}"; Parameters: "-I -m footagefinder"; WorkingDir: "{app}"; IconFilename: "{app}\FootageFinder.ico"; AppUserModelID: "electblake.{#MyAppName}"; Tasks: desktopicon; Check: Installed
 
-[Run]
-Filename: "{#Launcher}"; Parameters: "-I -m footagefinder"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent; Check: Installed
-
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\{#MyAppName}\venv"
 Type: filesandordirs; Name: "{localappdata}\{#MyAppName}\model-runtime"
