@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.1] - 2026-12-23
+
+### Fixed
+
+- Fixed media refresh stopping at a corrupt video. Activity now shows the failed path and decoder error, counts the failure separately, and continues through the remaining files.
+
 ## [0.43.0] - 2026-12-22
 
 ### Changed
