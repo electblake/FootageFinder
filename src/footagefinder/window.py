@@ -351,12 +351,9 @@ class Window(QMainWindow):
         self.labels.models_changed.connect(self.update_segment_models)
         self.segments.run_all.clicked.connect(lambda: self.run_segments())
         self.segments.changed.connect(self.refresh)
-        self.skin_tones = SkinTones(self.preference)
+        self.skin_tones = SkinTones(self.labels, self.settings)
         self.skin_tones.run_all.clicked.connect(lambda: self.run_skin_tones())
-        self.skin_tones.manage.clicked.connect(self.labels.manage_models)
         self.skin_tones.changed.connect(self.refresh)
-        self.labels.models_changed.connect(self.update_skin_run)
-        self.update_skin_run()
         self.labels.run_all.clicked.connect(self.run_labels)
         self.labels.changed.connect(self.refresh)
         self.color_filters = Colors(self.preference("colors/distance", 12))
@@ -378,11 +375,12 @@ class Window(QMainWindow):
         self.censorships = Censorships(data, cuda, self)
         self.censorships.run_all.clicked.connect(lambda: self.run_censorships())
         self.censorships.changed.connect(self.refresh)
-        for panel in (self.labels, self.segments, self.poses):
+        for panel in (self.labels, self.segments, self.skin_tones, self.poses):
             panel.yolo = YoloControls(cuda)
             panel.layout().insertWidget(2, panel.yolo)
         self.labels.yolo.sync_with(self.poses.yolo)
         self.labels.yolo.sync_with(self.segments.yolo)
+        self.labels.yolo.sync_with(self.skin_tones.yolo)
         device = self.labels.yolo.device
         device.setCurrentIndex(device.findData(self.preference("yolo/device", "Auto")))
         self.labels.yolo.threads.setValue(self.preference("yolo/threads", 4))
@@ -878,16 +876,18 @@ class Window(QMainWindow):
     def run_segments(self, selected=()):
         self.scan("Segment detection", "Detecting segments", {"objects"}, selected=selected, segments=True)
 
-    def skin_model_ready(self):
-        return (self.labels.data / SKIN_MODEL).is_file()
-
-    def update_skin_run(self):
-        available = self.skin_model_ready()
-        self.skin_tones.run_all.setEnabled(available and not self.packing)
-        self.skin_tones.run_all.setToolTip(
-            "Analyze skin tones in photos and sampled video frames." if available
-            else "Download YOLO Human Parsing in Manage YOLO."
-        )
+    def clear_skin_display(self, selected=()):
+        self.latest_query = None
+        panel = self.skin_tones
+        if not selected:
+            panel.included.clear()
+            panel.excluded.clear()
+        panel.set_index({})
+        targets = set(selected)
+        for item in self.grid.cards.items:
+            if not targets or item["path"] in targets:
+                item.update(skin_sample=None, skin_tones=(), observations=())
+        self.selected()
 
     def run_skin_tones(self, selected=()):
         self.scan("Skin Tones", "Detecting skin tones", {"skin_tones"}, selected=selected)
@@ -914,7 +914,9 @@ class Window(QMainWindow):
         panel = self.segments if segments else self.labels
         model = panel.detector.currentData() if "objects" in processors else None
         pose_model = self.poses.detector.currentData() if "poses" in processors else None
-        if "censorships" in processors:
+        if "skin_tones" in processors:
+            yolo = self.skin_tones.yolo.run(SKIN_MODEL)
+        elif "censorships" in processors:
             yolo = self.censorships.yolo.run(self.censorships.detector.currentData())
         else:
             yolo = self.labels.yolo.run(model, pose_model)
@@ -924,7 +926,7 @@ class Window(QMainWindow):
             yolo, self.applied_confidence,
             self.face_threads.value(), self.sources.scan_threads.value(),
             frozenset(processors), missing_only, tuple(sorted(self.audio.labels.values())),
-            self.overlays.templates() if "overlays" in processors else {}, tuple(selected), segments, self.skin_tones.sampling(),
+            self.overlays.templates() if "overlays" in processors else {}, tuple(selected), segments,
         )
         if not missing_only:
             processor = request.queue_key
@@ -974,6 +976,8 @@ class Window(QMainWindow):
             self.finish_sort("superseded")
         request = self.request = job.batches.popleft()
         self.scan_job = job
+        if "skin_tones" in request.processors:
+            self.clear_skin_display(request.selected)
         self.task = request.name
         self.action = request.action
         self.scan_trace = Trace(self.activity, self.task)
@@ -1236,8 +1240,7 @@ class Window(QMainWindow):
                 show_poses=self.tabs.currentWidget() is self.poses,
                 included_colors=self.color_filters.shades(self.color_filters.included),
                 excluded_colors=self.color_filters.shades(self.color_filters.excluded),
-                skin_maximum=self.skin_tones.maximum.value(),
-                skin_margin=self.skin_tones.margin.value(),
+                skin_threshold=self.skin_tones.threshold.value() / 100,
                 included_skin_tones=frozenset(self.skin_tones.included),
                 excluded_skin_tones=frozenset(self.skin_tones.excluded),
                 show_groups=self.tabs.currentWidget() is self.groups,
@@ -1266,7 +1269,7 @@ class Window(QMainWindow):
             return
         if query is not self.latest_query:
             return
-        self.skin_tones.set_matches(*skin_summary)
+        self.skin_tones.set_index(skin_summary)
         moved = None
         if self.packing:
             if query is not self.pack_query:
@@ -1374,13 +1377,14 @@ class Window(QMainWindow):
         if not item or self.preview.media != item["media"]:
             return
 
-        def targets(people, poses, colors, labels, overlays):
+        def targets(people, poses, colors, labels, overlays, tones):
             matches = {
                 ("Identity", face["id"]) for face in item["faces"]
                 if face["person"] in people
             }
             matches.update(("Label", key) for key in item["detections"] if key in labels)
             matches.update(("Overlay", key) for key in overlays)
+            matches.update(("Skin tone", key) for key in tones)
             matches.update(
                 ("Color", key) for key in item["color_keys"]
                 if key in self.color_filters.representative
@@ -1399,9 +1403,9 @@ class Window(QMainWindow):
 
         self.preview.show_filters(
             targets(self.included_people, self.poses.included, self.color_filters.included,
-                    self.labels.included, self.overlays.included),
+                    self.labels.included, self.overlays.included, self.skin_tones.included),
             targets(self.cast.cards.excluded, self.poses.excluded, self.color_filters.excluded,
-                    self.labels.excluded, self.overlays.excluded),
+                    self.labels.excluded, self.overlays.excluded, self.skin_tones.excluded),
         )
 
     def show_cast(self):
@@ -1556,9 +1560,9 @@ class Window(QMainWindow):
             control.setEnabled(not active)
         for i in range(self.tabs.count()):
             panel = self.tabs.widget(i)
-            if panel not in (self.labels, self.segments, self.censorships, self.poses):
+            if panel not in (self.labels, self.segments, self.skin_tones, self.censorships, self.poses):
                 panel.setEnabled(not active)
-        for panel in (self.labels, self.segments, self.censorships):
+        for panel in (self.labels, self.segments, self.skin_tones, self.censorships):
             panel.packing = active
             panel.update_run()
         self.poses.update_run()
@@ -1694,7 +1698,7 @@ class Window(QMainWindow):
             ))
         if not self.packing and self.segments.detector.count():
             menu.addAction("Detect Segments", lambda: self.run_segments(paths))
-        if not self.packing and self.skin_model_ready():
+        if not self.packing and self.skin_tones.detector.count():
             menu.addAction("Detect Skin Tones", lambda: self.run_skin_tones(paths))
         if not self.packing and self.censorships.detector.count():
             menu.addAction("Detect Censorships", lambda: self.run_censorships(paths))
@@ -1740,7 +1744,7 @@ class Window(QMainWindow):
 
         panel = {
             "Color": self.color_filters, "Label": self.labels,
-            "Pose": self.poses, "Overlay": self.overlays,
+            "Pose": self.poses, "Overlay": self.overlays, "Skin tone": self.skin_tones,
         }[kind]
         if panel is self.color_filters:
             key = panel.representative[key]
@@ -1861,7 +1865,7 @@ class Window(QMainWindow):
         self.poses.timer.stop()
         self.color_filters.distance.setValue(12)
         self.segments.ignore.setChecked(True)
-        self.skin_tones.reset_matching()
+        self.skin_tones.threshold.setValue(0)
         for name, value in {"Radius": 0.25, "Min. neighbors": 3, **WEIGHTS}.items():
             self.controls[name].setValue(value)
         for panel in self.filter_panels.values():
@@ -2028,7 +2032,7 @@ class Window(QMainWindow):
         self.settings.setValue("poses/distance", self.poses.distance.value())
         self.settings.setValue("labels/enabled", self.labels.enabled)
         self.settings.setValue("segments/models", sorted(self.labels.segment_models))
-        self.skin_tones.save(self.settings)
+        self.settings.setValue("skin/threshold", self.skin_tones.threshold.value())
         self.settings.setValue("segments/ignore", self.segments.ignore.isChecked())
         self.settings.setValue("censorships/enabled", self.censorships.enabled)
         self.settings.setValue("censorships/device", self.censorships.yolo.device.currentData())

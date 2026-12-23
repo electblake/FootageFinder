@@ -14,7 +14,7 @@ from footagefinder.catalog import DATA, Catalog, Target, still_image
 from footagefinder.models import Models
 from footagefinder.search import Library, Query
 from footagefinder.skin_tones import (
-    SAMPLE_VERSION, SKIN_MODEL, Sampling, SkinSample, match_color, sample_faces,
+    SAMPLE_VERSION, SKIN_MODEL, SWATCHES, Sampling, SkinSample, match_color, sample_faces,
 )
 from test_library import write_clip
 
@@ -24,16 +24,10 @@ def codes(sample):
 
 
 class SkinTests(unittest.TestCase):
-    def test_limits(self):
-        exact = (205, 161, 143)
-        self.assertEqual(match_color(exact, 0).accepted, ("Medium Neutral",))
-        self.assertEqual(match_color((0, 0, 0)).accepted, ())
-        sample = (183, 150, 136)
-        nearest = match_color(sample)
-        self.assertEqual(nearest.accepted, ("Medium Olive",))
-        self.assertEqual(len(match_color(sample, 10, 3).accepted), 7)
-        self.assertEqual(match_color(sample, nearest.distance, 3).accepted, nearest.accepted)
-        self.assertEqual(match_color(sample, nearest.distance - .001, 3).accepted, ())
+    def test_one_closest_tone_for_every_color(self):
+        self.assertEqual(match_color((205, 161, 143)), "Medium Neutral")
+        self.assertEqual(match_color((183, 150, 136)), "Medium Olive")
+        self.assertIn(match_color((0, 0, 0)), SWATCHES)
 
     def test_chart_and_rotated_photo(self):
         model = Models(DATA)
@@ -46,7 +40,7 @@ class SkinTests(unittest.TestCase):
             photo = sheet.crop((col * 140, row * 176, col * 140 + width, (row + 1) * 176))
             pixels = np.asarray(photo)
             _, (sample,) = model.face_segments(pixels, SKIN_MODEL)
-            self.assertEqual(match_color(sample.rgb).accepted, (expected,))
+            self.assertEqual(match_color(sample.rgb), expected)
             self.check_pixels(pixels, sample)
         path = Path(self.enterContext(TemporaryDirectory())) / "portrait.jpg"
         exif = Image.Exif()
@@ -54,7 +48,7 @@ class SkinTests(unittest.TestCase):
         photo.transpose(Image.Transpose.ROTATE_90).save(path, quality=98, exif=exif)
         pixels = np.asarray(still_image(path))
         _, (sample,) = model.face_segments(pixels, SKIN_MODEL)
-        self.assertEqual(match_color(sample.rgb).accepted, ("Dark Cool",))
+        self.assertEqual(match_color(sample.rgb), "Dark Cool")
         self.check_pixels(pixels, sample)
 
     def check_pixels(self, image, sample):
@@ -71,7 +65,6 @@ class SkinTests(unittest.TestCase):
         rgb[48:55, 136:152] = 4
         rgb[98:125, 164:172] = 12
         box = (90, 20, 120, 130)
-        points = np.array([[120, 73], [175, 84], [143, 97], [120, 123], [164, 132]])
         prototype = np.ones((1, 160, 160), np.float32)
         info = (np.ones(1, np.float32), 2, (0, 160))
         detections = [("Face", .99, box, info), ("Hand", .97, (90, 75, 49, 36), info),
@@ -79,7 +72,7 @@ class SkinTests(unittest.TestCase):
 
         def sample(minimum=32):
             return list(sample_faces(rgb, detections, prototype, 2, (0, 160),
-                                     [(box, 1, points)], Sampling(.35, minimum)))[0]
+                                     Sampling(.35, minimum)))[0]
 
         before = sample()
         self.check_pixels(rgb, before)
@@ -124,10 +117,16 @@ class SkinTests(unittest.TestCase):
         anchor = next(i for i, face in lib.faces.items() if json.loads(face["box"])[0] == 10)
         media = lib.search(Query(included_faces=(anchor,)))
         self.assertEqual(len(media), 2)
-        self.assertEqual(lib.skin_summary[0], {"Medium Neutral": 2})
+        self.assertEqual(lib.skin_summary["Medium Neutral"]["count"], 2)
         for item in media:
             self.assertEqual(item["skin_sample"]["rgb"], first.rgb)
             self.assertEqual(len(item["observations"]), 1)
+        for kind in ("Image", "Video"):
+            hits = lib.search(Query(kind=kind))
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(lib.skin_summary["Deep Cool"]["count"], 1)
+        lib.search(Query(skin_threshold=.91))
+        self.assertFalse(lib.skin_summary)
         deep = frozenset({"Deep Cool"})
         self.assertFalse(lib.search(Query(included_faces=(anchor,), included_skin_tones=deep)))
         self.assertEqual(len(lib.search(Query(included_faces=(anchor,), excluded_skin_tones=deep))), 2)

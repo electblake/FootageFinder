@@ -60,39 +60,19 @@ def to_lab(colors):
 CHART_LAB = to_lab([[int(color[i:i + 2], 16) for i in (1, 3, 5)] for color in SWATCHES.values()])
 
 
-MAX_DISTANCE = 10.0
-TIE_MARGIN = 0.0
-SAMPLE_VERSION = 2
+SAMPLE_VERSION = 3
 
 
 @dataclass(frozen=True)
 class Sampling:
-    confidence: float = 0.35
-    minimum: int = 32
-
-
-@dataclass(frozen=True)
-class ToneMatch:
-    closest: str
-    distance: float
-    accepted: tuple[str, ...]
+    confidence: float = 0.10
+    minimum: int = 12
 
 
 @lru_cache(maxsize=32768)
-def match_color(rgb, maximum=MAX_DISTANCE, margin=TIE_MARGIN):
+def match_color(rgb):
     distances = np.linalg.norm(CHART_LAB - to_lab([rgb]), axis=1)
-    order = distances.argsort(kind="stable")
-    nearest = float(distances[order[0]])
-    names = tuple(SWATCHES)
-    eligible = order if margin else order[:1]
-    accepted = tuple(names[i] for i in eligible if float(distances[i]) <= min(maximum, nearest + margin))
-    return ToneMatch(names[order[0]], nearest, accepted)
-
-
-def matching_tones(colors, maximum=MAX_DISTANCE, margin=TIE_MARGIN):
-    return tuple(dict.fromkeys(
-        tone for rgb in colors for tone in match_color(tuple(rgb), maximum, margin).accepted
-    ))
+    return tuple(SWATCHES)[distances.argmin()]
 
 
 @dataclass(frozen=True)
@@ -113,29 +93,21 @@ def overlap(a, b):
     return intersection / (w * h + s * t - intersection)
 
 
-def facial_regions(shape, landmarks):
-    """Use eye and mouth axes in the oriented input, independent of hairline and chin."""
-    left, right, nose, mouth_left, mouth_right = landmarks
-    eyes = (left + right) / 2
-    down = (mouth_left + mouth_right) / 2 - eyes
-    across = right - left
-    span = np.linalg.norm(across)
-    height = np.linalg.norm(down)
-    angle = float(np.degrees(np.arctan2(across[1], across[0])))
-    regions = np.zeros(shape, np.uint8)
-    for code, center, rx, ry in (
-        (2, eyes - 0.65 * down, .25, .15),
-        (3, left + .43 * down - .06 * across, .19, .15),
-        (4, right + .43 * down + .06 * across, .19, .15),
+def facial_regions(mask):
+    x, y, width, height = cv2.boundingRect(mask)
+    regions = np.zeros_like(mask)
+    for code, cx, cy, rx, ry in (
+        (2, .50, .10, .16, .07),
+        (3, .25, .60, .10, .065),
+        (4, .75, .60, .10, .065),
     ):
-        axes = round(span * rx), round(height * ry)
-        cv2.ellipse(regions, tuple(np.rint(center).astype(int)), axes, angle, 0, 360, code, -1)
-    for point in (left, right, nose, mouth_left, mouth_right):
-        cv2.circle(regions, tuple(np.rint(point).astype(int)), round(.19 * height), 0, -1)
+        center = x + round(width * cx), y + round(height * cy)
+        axes = round(width * rx), round(height * ry)
+        cv2.ellipse(regions, center, axes, 0, 0, 360, code, -1)
     return regions
 
 
-def sample_faces(rgb, detections, prototypes, scale, offset, landmarks, sampling):
+def sample_faces(rgb, detections, prototypes, scale, offset, sampling):
     height, width = rgb.shape[:2]
     x, y = offset
     faces = []
@@ -158,36 +130,30 @@ def sample_faces(rgb, detections, prototypes, scale, offset, landmarks, sampling
             faces.append((score, (left, top, right-left, bottom-top), crop, mask))
 
     for score, box, crop, mask in faces:
-        candidates = [points for bounds, _, points in landmarks if overlap(bounds, box) >= .35]
-        # Codes 0 and 1 mark background and rejected face pixels. 2–4 identify the samples.
         codes = mask.copy()
         reason = ""
-        if len(candidates) != 1:
-            reason = "No unique facial landmarks"
-        else:
-            regions = facial_regions(mask.shape, candidates[0] - box[:2])
-            interior = cv2.erode(mask, np.ones((5, 5), np.uint8), borderValue=0)
-            usable = (regions > 0) & (interior > 0) & (coverage[crop] == 1)
-            if usable.any():
-                # Reject deep shadows, specular highlights and high-contrast facial hair.
-                pixels = rgb[crop][usable].astype(np.float32)
-                light = pixels @ np.array([.299, .587, .114], np.float32)
-                median = np.median(light)
-                limit = max(24, 3 * np.median(np.abs(light - median)))
-                usable[usable] = (np.abs(light - median) <= limit) & (light > 16) & (light < 245)
-            codes[usable] = regions[usable]
+        regions = facial_regions(mask)
+        interior = cv2.erode(mask, np.ones((5, 5), np.uint8), borderValue=0)
+        usable = (regions > 0) & (interior > 0) & (coverage[crop] == 1)
+        if usable.any():
+            # Reject deep shadows, specular highlights and high-contrast facial hair.
+            pixels = rgb[crop][usable].astype(np.float32)
+            light = pixels @ np.array([.299, .587, .114], np.float32)
+            median = np.median(light)
+            limit = max(24, 3 * np.median(np.abs(light - median)))
+            usable[usable] = (np.abs(light - median) <= limit) & (light > 16) & (light < 245)
+        codes[usable] = regions[usable]
         selected = codes >= 2
         count = int(selected.sum())
         color = portrait = None
         if count >= sampling.minimum:
             color = tuple(np.rint(np.median(rgb[crop][selected], axis=0)).astype(int).tolist())
-            image = Image.fromarray(np.dstack((
-                np.where(selected[..., None], rgb[crop], 0), selected.astype(np.uint8) * 255,
-            )))
+            image = Image.fromarray(rgb[crop])
+            image.putalpha(Image.fromarray(mask * 255))
             image.thumbnail((140, 194), Image.Resampling.LANCZOS)
             stream = BytesIO()
             image.save(stream, format="PNG")
             portrait = stream.getvalue()
-        elif not reason:
+        else:
             reason = "Too few usable facial pixels"
         yield SkinSample(color, score, portrait, box, cv2.imencode(".png", codes)[1].tobytes(), count, reason)

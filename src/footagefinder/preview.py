@@ -29,7 +29,6 @@ from PySide6.QtWidgets import (
 from .grid import exclusion_brush, thumbnail
 from .poses import skeleton
 from .quality import quality_label
-from .skin_tones import SWATCHES
 from .skin_inspector import SkinInspector
 
 
@@ -289,11 +288,14 @@ class PreviewDetails(QDockWidget):
             cell.setData(Qt.UserRole, ("Identity", face["id"]))
         sample = item["skin_sample"]
         if sample is not None:
-            color = "#" + "".join(f"{channel:02X}" for channel in sample["rgb"])
-            text = f"{color} at {sample['seconds']:.3f} s" if video else color
-            self.add("Sampled skin color", text)
-            tone = item["skin_tones"][0]
-            self.add("Skin tone", f"{tone} · {SWATCHES[tone]}")
+            tone, = item["skin_tones"]
+            text = tone
+            if sample["score"] is not None:
+                text += f" ({sample['score']:.1%})"
+            if video:
+                text += f" at {sample['seconds']:.3f} s"
+            cell = self.add("Skin tone", text, QColor(*sample["rgb"]))
+            cell.setData(Qt.UserRole, ("Skin tone", tone))
         for model in item["object_models"]:
             self.add("YOLO model", model)
         for key, pose in item["poses"].items():

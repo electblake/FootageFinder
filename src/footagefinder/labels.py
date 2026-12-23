@@ -415,7 +415,7 @@ class YoloFilters(FilterPanel):
         return f"{self.search_text(key)} ({count})"
 
     def decoration(self, key):
-        if key in self.index:
+        if key in self.index and self.index[key]["thumb"] is not None:
             return thumbnail(self.index[key]["thumb"])
 
 

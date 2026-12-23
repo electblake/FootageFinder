@@ -238,34 +238,17 @@ class Models:
         for label, score, box, _ in self.detections(rgb, self.yolo, self.labels):
             yield label, score, box
 
-    @cached_property
-    def skin_landmarks(self):
-        return session(FACE_MODELS / "det_10g.onnx")
-
     def face_segments(self, rgb, model, sampling=Sampling()):
         if model != self.active_model:
             self.load_detector(model)
         image, scale, offset = letterbox(rgb, True)
         rows, prototypes = infer(self.yolo, image / 255)
-        detections = list(self.decode(rows[0].T, self.labels, scale, offset, sampling.confidence))
+        detections = [
+            detection for detection in self.decode(rows[0].T, self.labels, scale, offset, sampling.confidence)
+            if detection[0] == "Face" or detection[1] >= .35
+        ]
         segments = [(label, score, box) for label, score, box, _ in detections]
-        # Center each face in a padded field so a tight portrait and a distant
-        # face reach the landmark detector at the same scale.
-        landmarks = []
-        for label, _, (x, y, w, h), _ in detections:
-            if label != "Face":
-                continue
-            side = max(w, h) * 2.5
-            factor = 640 / side
-            origin = np.array([x + w / 2, y + h / 2]) - side / 2
-            matrix = np.column_stack((np.eye(2) * factor, -origin * factor))
-            field = cv2.warpAffine(rgb, matrix, (640, 640), borderValue=(114, 114, 114))
-            for box, score, points in locate_faces(self.skin_landmarks, field, .35):
-                bounds = np.array(box) / factor
-                bounds[:2] += origin
-                if np.linalg.norm(bounds[:2] + bounds[2:] / 2 - [x + w / 2, y + h / 2]) < .3 * max(w, h):
-                    landmarks.append((bounds, score, points / factor + origin))
-        return segments, list(sample_faces(rgb, detections, prototypes[0], scale, offset, landmarks, sampling))
+        return segments, list(sample_faces(rgb, detections, prototypes[0], scale, offset, sampling))
 
     def poses(self, rgb, model):
         if model != self.active_pose_model:

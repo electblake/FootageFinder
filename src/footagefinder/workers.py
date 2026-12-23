@@ -128,6 +128,13 @@ class Indexer(QObject):
         self.overlays = request.overlays
         self.catalog.missing_only = request.missing_only
         self.catalog.sampling = request.sampling
+        if "skin_tones" in request.processors:
+            paths = request.selected or self.known_paths()
+            with self.catalog.db:
+                self.catalog.db.executemany(
+                    "DELETE FROM skin_frames WHERE media=(SELECT media FROM files WHERE path=?)",
+                    ((str(path),) for path in paths),
+                )
         if "censorships" in request.processors:
             self.catalog.censorship_model = request.yolo.model
         else:

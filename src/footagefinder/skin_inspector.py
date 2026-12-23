@@ -21,7 +21,7 @@ class SkinInspector(QDialog):
 
     def __init__(self, item, indexer, parent):
         super().__init__(parent)
-        self.setWindowTitle(f"Face samples — {item['title']}")
+        self.setWindowTitle(f"Face samples for {item['title']}")
         self.resize(860, 720)
         self.item = item
         self.samples = sorted(item["observations"], key=lambda s: (s["seconds"], s["ordinal"]))
@@ -33,9 +33,11 @@ class SkinInspector(QDialog):
         names = {face["id"]: face["title"] for face in item["faces"]}
         for i, sample in enumerate(self.samples):
             identity = names[sample["face_id"]] if sample["face_id"] is not None else "Unassigned"
-            label = f"{sample['seconds']:.3f} s · Face {sample['ordinal'] + 1} · {identity}"
+            label = f"Face {sample['ordinal'] + 1} ({identity})"
+            if item["kind"] == "Video":
+                label += f" at {sample['seconds']:.3f} s"
             current = sample == item["skin_sample"]
-            self.faces.addItem(label + " · Current result" if current else label)
+            self.faces.addItem(label)
             if current:
                 self.faces.setCurrentIndex(i)
         controls = QHBoxLayout()
@@ -51,7 +53,6 @@ class SkinInspector(QDialog):
         self.canvas = QLabel(alignment=Qt.AlignCenter)
         self.canvas.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         layout.addWidget(self.canvas, 1)
-        layout.addWidget(QLabel("Cyan forehead   ·   Green left cheek   ·   Gold right cheek   ·   Red excluded"))
         self.info = QLabel()
         self.info.setWordWrap(True)
         self.info.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -65,23 +66,16 @@ class SkinInspector(QDialog):
         self.image = None
         self.canvas.clear()
         self.codes = cv2.imdecode(np.frombuffer(sample["mask"], np.uint8), cv2.IMREAD_GRAYSCALE)
-        x, y, w, h = sample["box"]
-        maximum, margin = self.item["skin_limits"]
         lines = [
-            f"Face at ({x}, {y}) · {w} × {h} px · Confidence {sample['score']:.2f} "
-            f"(minimum {sample['confidence']:.2f}) · {sample['pixels']} usable pixels "
-            f"(minimum {sample['minimum']})",
-            f"Maximum ΔE76 {maximum:g} · Near-tie margin {margin:g}",
+            f"Face confidence {sample['score']:.1%}",
+            f"{sample['pixels']} usable pixels",
         ]
         if sample["reason"]:
             lines.append(sample["reason"])
         else:
             rgb = sample["rgb"]
             color = "#" + "".join(f"{c:02X}" for c in rgb)
-            match = match_color(rgb, maximum, margin)
-            lines.append(f"Median RGB {rgb} · {color} · Nearest {match.closest} · ΔE76 {match.distance:.2f}")
-            lines.append("Accepted · " + ", ".join(match.accepted) if match.accepted
-                         else "Rejected · Nearest swatch exceeds the maximum distance")
+            lines.append(f"{match_color(rgb)} ({color})")
         self.info.setText("\n".join(lines))
         if self.item["kind"] == "Video":
             self.request_frame.emit(self.token, self.item["media"], sample["seconds"])

@@ -9,7 +9,7 @@ from scipy.cluster.hierarchy import fcluster, linkage
 from sklearn.cluster import DBSCAN
 
 from .quality import QualityFilter, video_keys
-from .skin_tones import MAX_DISTANCE, TIE_MARGIN, match_color, overlap
+from .skin_tones import match_color, overlap
 
 NO_IDENTITY = -1
 
@@ -66,8 +66,7 @@ class Query:
     excluded_poses: frozenset[str] = frozenset()
     pose_distance: float = 0.12
     show_poses: bool = field(default=False, compare=False)
-    skin_maximum: float = MAX_DISTANCE
-    skin_margin: float = TIE_MARGIN
+    skin_threshold: float = 0.0
     included_skin_tones: frozenset[str] = frozenset()
     excluded_skin_tones: frozenset[str] = frozenset()
 
@@ -597,8 +596,6 @@ class Library(Batch):
         people = {self.person_for(key) for key in anchors if key != NO_IDENTITY}
         if q.face is not None and not q.reverse_match:
             people.add(self.person_for(q.face))
-        counts = Counter()
-        portraits = {}
         candidates = []
         for item in self.items:
             media = item["media"]
@@ -612,23 +609,13 @@ class Library(Batch):
                 sample for sample in item["observations"]
                 if not people or (sample["face_id"] is not None and self.person_for(sample["face_id"]) in people)
             )
-            # One representative per file. Keep the full evidence available
-            # for inspection without pooling unrelated faces or timestamps.
-            ranked = (sample for sample in observations if sample["rgb"] is not None)
-            tones = ()
-            best = None
-            for sample in ranked:
-                tones = match_color(sample["rgb"], q.skin_maximum, q.skin_margin).accepted
-                if tones:
-                    best = sample
-                    break
-            counts.update(tones)
-            for tone in tones:
-                if best["portrait"] is not None and (tone not in portraits or best["score"] > portraits[tone]["score"]):
-                    portraits[tone] = best
+            best = next((
+                sample for sample in observations if sample["rgb"] is not None
+                and (not q.skin_threshold or sample["score"] is not None and sample["score"] >= q.skin_threshold)
+            ), None)
+            tones = (match_color(best["rgb"]),) if best is not None else ()
             candidates.append(dict(item, caption="", skin_tones=tones, skin_sample=best,
-                                   observations=observations, skin_limits=(q.skin_maximum, q.skin_margin)))
-        self.skin_summary = counts, {tone: sample["portrait"] for tone, sample in portraits.items()}
+                                   observations=observations))
         items = [
             i
             for i in candidates
@@ -662,8 +649,6 @@ class Library(Batch):
                 or not q.included_colors.isdisjoint(i["color_keys"])
             )
             and q.excluded_colors.isdisjoint(i["color_keys"])
-            and (not q.included_skin_tones or not q.included_skin_tones.isdisjoint(i["skin_tones"]))
-            and q.excluded_skin_tones.isdisjoint(i["skin_tones"])
             and all(t in i["search"] for t in terms)
         ]
         if q.show_poses or q.included_poses or q.excluded_poses:
@@ -681,6 +666,24 @@ class Library(Batch):
                 excluded_poses = self.pose_groups.media(excluded)
                 items = [i for i in items if (not included or i["media"] in included_poses)
                          and i["media"] not in excluded_poses]
+        counts = Counter()
+        portraits = {}
+        for item in items:
+            counts.update(item["skin_tones"])
+            sample = item["skin_sample"]
+            if sample is not None and sample["portrait"] is not None:
+                tone, = item["skin_tones"]
+                if tone not in portraits or sample["score"] > portraits[tone]["score"]:
+                    portraits[tone] = sample
+        self.skin_summary = {
+            tone: {"count": count, "thumb": portraits[tone]["portrait"] if tone in portraits else None}
+            for tone, count in counts.items()
+        }
+        items = [
+            item for item in items
+            if (not q.included_skin_tones or not q.included_skin_tones.isdisjoint(item["skin_tones"]))
+            and q.excluded_skin_tones.isdisjoint(item["skin_tones"])
+        ]
         if not items:
             return []
         if q.reference is not None:
