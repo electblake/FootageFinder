@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.50.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.50.0/FootageFinder-Windows-x64-Setup-0.50.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
+[Download FootageFinder-Windows-x64-Setup-0.51.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.51.0/FootageFinder-Windows-x64-Setup-0.51.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -133,9 +133,9 @@ The detection buttons include new files in enabled source folders and reuse comp
 
 ## Manage YOLO models
 
-**Device** and **CPU threads** are shared by **Labels**, **Segments** and **Poses**. Changes apply to the next run, including automatic label and pose detection. **Auto** selects CUDA on a compatible NVIDIA GPU with the Windows CUDA 13.0 runtime installed, and CPU otherwise. Choose **CPU** to force CPU inference. The CUDA 11.8 and 12.x setup options accelerate model export only.
+**Device** and **CPU threads** are shared by **Labels**, **Segments**, **Poses** and **Depth**. Changes apply to the next run, including automatic label, pose and depth detection. **Auto** selects CUDA on a compatible NVIDIA GPU with the Windows CUDA 13.0 runtime installed, and CPU otherwise. Choose **CPU** to force CPU inference. The CUDA 11.8 and 12.x setup options accelerate model export only.
 
-If you installed the Windows CPU build, finish any active scan and open **Help → Install GPU support…**. Choose **CUDA 13.0 (export and inference)** for Labels, Segments and Poses, click **Install**, then restart FootageFinder when installation finishes. CUDA requires a compatible NVIDIA driver and several GB of disk space.
+If you installed the Windows CPU build, finish any active scan and open **Help → Install GPU support…**. Choose **CUDA 13.0 (export and inference)** for Labels, Segments, Poses and Depth, click **Install**, then restart FootageFinder when installation finishes. CUDA requires a compatible NVIDIA driver and several GB of disk space.
 
 CUDA can process up to four images together for dynamic-batch YOLO detection and pose models. Existing fixed-size models keep their original input shape. **CPU threads** controls parallel work inside each YOLO inference. It starts at four. Set it to **Auto** to let ONNX Runtime choose. Scan and face detection threads are independent.
 

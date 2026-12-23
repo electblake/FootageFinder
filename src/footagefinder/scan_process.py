@@ -37,7 +37,7 @@ class ScanTasks:
         self.calls = Counter()
         self.cuda = False
         self.detector_sessions = {}
-        self.yolo_locks = {name: Lock() for name in ("objects", "poses")}
+        self.yolo_locks = {name: Lock() for name in ("objects", "poses", "depth")}
         self.frames = OrderedDict()
         self.frame_bytes = 0
         self.frame_lock = Lock()
@@ -173,7 +173,7 @@ class ScanTasks:
                     lock.release()
             if not self.cuda:
                 return
-            for processor in ("objects", "poses"):
+            for processor in ("objects", "poses", "depth"):
                 lock = self.yolo_locks[processor]
                 if lock.acquire(blocking=False):
                     self._models.release_detector(processor)
@@ -233,17 +233,11 @@ class ScanTasks:
         return {label: (score, self._catalog.censorship_preview(image, box))
                 for label, (score, box) in hits.items()}
 
-    @cached_property
-    def depth_model(self):
-        from .depth import load_depth_model
-
-        return load_depth_model(self.data)
-
     @timed
     def depth(self, path):
-        from .depth import infer_profile
-
-        return infer_profile(self.depth_model, self.pixels(path, None))
+        rgb = self.pixels(path, None)
+        with self.yolo_locks["depth"]:
+            return self._models.depth(rgb)
 
     def configure_overlays(self, templates):
         from .overlays import Matcher

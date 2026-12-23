@@ -48,7 +48,7 @@ class YoloControls(QWidget):
         self.device.addItem("CUDA", "CUDA")
         self.device.model().item(2).setEnabled(cuda)
         self.device.setToolTip(
-            "Applies to the next Labels or Poses run." if cuda else
+            "Applies to the next detection run." if cuda else
             "CUDA requires the CUDA 13.0 setup option and a compatible NVIDIA GPU."
         )
         self.threads = QSpinBox()

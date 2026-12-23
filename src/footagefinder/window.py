@@ -388,9 +388,11 @@ class Window(QMainWindow):
         self.censorships = Censorships(data, cuda, self)
         self.censorships.run_all.clicked.connect(lambda: self.run_censorships())
         self.censorships.changed.connect(self.refresh)
-        for panel in (self.labels, self.segments, self.hair, self.skin_tones, self.poses):
+        self.depth = DepthPanel(self.preference("depth/distance", DEFAULT_DEPTH_DISTANCE))
+        for panel in (self.labels, self.segments, self.hair, self.skin_tones, self.poses, self.depth):
             panel.yolo = YoloControls(cuda)
-            panel.layout().insertWidget(2, panel.yolo)
+            panel.layout().insertWidget(0 if panel is self.depth else 2, panel.yolo)
+        self.labels.yolo.sync_with(self.depth.yolo)
         self.labels.yolo.sync_with(self.poses.yolo)
         self.labels.yolo.sync_with(self.segments.yolo)
         self.labels.yolo.sync_with(self.skin_tones.yolo)
@@ -398,7 +400,6 @@ class Window(QMainWindow):
         device = self.labels.yolo.device
         device.setCurrentIndex(device.findData(self.preference("yolo/device", "Auto")))
         self.labels.yolo.threads.setValue(self.preference("yolo/threads", 4))
-        self.depth = DepthPanel(self.preference("depth/distance", DEFAULT_DEPTH_DISTANCE))
         self.depth.changed.connect(self.refresh)
         self.depth.run_all.clicked.connect(
             lambda: self.scan("Depth detection", "Detecting depth", {"depth"})

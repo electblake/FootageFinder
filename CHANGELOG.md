@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-23
+
+### Added
+
+- Added CUDA support to Detect Depth and Auto Detect Depth. The Depth tab shares its Device and CPU threads settings with Labels and Poses.
+
 ## [0.50.0] - 2026-12-23
 
 ### Added

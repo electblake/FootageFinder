@@ -193,6 +193,7 @@ class Models:
         self.label_threshold = 0.35
         self.active_model = None
         self.active_pose_model = None
+        self.depth_session = None
         self.share_parsing = False
         self.previous_parse = None
         self.device = "CPU"
@@ -203,10 +204,13 @@ class Models:
             self.device, self.threads = run.device, run.threads
             self.release_detector("objects")
             self.release_detector("poses")
+            self.release_detector("depth")
 
     def release_detector(self, processor):
         if processor == "objects":
             self.active_model = self.yolo = None
+        elif processor == "depth":
+            self.depth_session = None
         else:
             self.active_pose_model = self.pose_yolo = None
 
@@ -218,11 +222,21 @@ class Models:
     def open_detector(self, model):
         path = self.data / model
         export_detector(self.data, path.with_suffix(".pt"))
+        detector = self.open_session(path)
+        return detector, detector_names(detector)
+
+    def open_session(self, path):
         if self.device == "CUDA":
             with cuda_lock:
                 preload_cuda(self.data)
-        detector = session(path, self.device, self.threads)
-        return detector, detector_names(detector)
+        return session(path, self.device, self.threads)
+
+    def depth(self, rgb):
+        from .depth import depth_model_path, infer_profile
+
+        if self.depth_session is None:
+            self.depth_session = self.open_session(depth_model_path(self.data))
+        return infer_profile(self.depth_session, rgb)
 
     def load_detector(self, model):
         self.yolo, self.labels = self.open_detector(model)

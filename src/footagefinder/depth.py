@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
 
-from .models import infer, session
+from .models import infer
 
 MODEL = "depth_anything_v2_metric_hypersim_vits_518.onnx"
 REVISION = "5494458701c7274fa82af484e2f2d226c948b54d"
@@ -16,7 +16,7 @@ PROFILE_VERSION = 1
 DEFAULT_DEPTH_DISTANCE = 15
 
 
-def load_depth_model(data):
+def depth_model_path(data):
     folder = data / "depth"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / MODEL
@@ -27,7 +27,7 @@ def load_depth_model(data):
             with urlopen(url) as response, download.open("wb") as output:
                 copyfileobj(response, output)
             download.replace(path)
-    return session(path)
+    return path
 
 
 def depth_profile(meters):

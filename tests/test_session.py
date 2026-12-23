@@ -2612,13 +2612,20 @@ os._exit(9)
         labels, poses = w.labels.yolo, w.poses.yolo
         self.assertEqual(labels.device.currentData(), "Auto")
         self.assertEqual(poses.threads.value(), 4)
-        poses.threads.setValue(3)
+        w.depth.yolo.threads.setValue(3)
+        self.assertEqual(poses.threads.value(), 3)
         self.assertEqual(labels.threads.value(), 3)
         with patch("footagefinder.catalog.Models") as factory:
             models = factory.return_value
             models.poses.return_value = ()
             models.objects.return_value = ()
             models.batch.side_effect = lambda images, model, poses: [() for _ in images]
+            models.depth.return_value = np.ones(18, np.float32)
+            w.depth.run_all.click()
+            self.wait_for(lambda: not w.scanning)
+            models.configure_yolo.assert_called_once_with(YoloRun(None, "CUDA", 3))
+            self.assertTrue(models.depth.called)
+            models.configure_yolo.reset_mock()
             w.poses.run_all.click()
             labels.device.setCurrentIndex(labels.device.findData("CPU"))
             self.assertEqual(poses.device.currentData(), "CPU")
@@ -2634,7 +2641,7 @@ os._exit(9)
         w.close()
         reopened = self.open_window([])
         self.addCleanup(reopened.close)
-        for panel in (reopened.labels, reopened.poses):
+        for panel in (reopened.labels, reopened.poses, reopened.depth):
             self.assertEqual(panel.yolo.device.currentData(), "CPU")
             self.assertFalse(panel.yolo.device.model().item(2).isEnabled())
             self.assertEqual(panel.yolo.threads.value(), 0)

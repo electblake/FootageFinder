@@ -74,7 +74,7 @@ class GpuDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(
             "Choose a YOLO runtime. CUDA requires a compatible NVIDIA driver\n"
-            "and several GB of disk space. Choose CUDA 13.0 for Labels and Poses."
+            "and several GB of disk space. Choose CUDA 13.0 for Labels, Poses and Depth."
         ))
         self.backend = QComboBox()
         self.backend.setAccessibleName("YOLO runtime")
