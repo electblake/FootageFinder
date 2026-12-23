@@ -48,6 +48,21 @@ def write_clip(path, sticker=None, size=(160, 120)):
 
 
 class LibraryTest(unittest.TestCase):
+    def test_censorship_detector_uses_shared_cuda_runtime(self):
+        data = Path(self.enterContext(TemporaryDirectory()))
+        model = "censorships/kitsumed-yolo11m.onnx"
+        path = data / model
+        path.parent.mkdir()
+        path.touch()
+        models = Models(data)
+        models.configure_yolo(YoloRun(model, "CUDA", 4))
+        with patch("footagefinder.models.preload_cuda") as preload, patch("footagefinder.models.session") as session:
+            session.return_value.get_modelmeta.return_value.custom_metadata_map = {"names": "{0: 'bar'}"}
+            models.load_detector(model)
+        preload.assert_called_once_with(data)
+        session.assert_called_once_with(path, "CUDA", 4)
+
+
     def test_audio_scan_skips_silent_video_and_reuses_prompt_set(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         clip = root / "clip.mp4"

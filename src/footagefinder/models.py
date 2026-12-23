@@ -85,9 +85,6 @@ def preload_cuda(data):
 def session(path, device="CPU", threads=4):
     options = ort.SessionOptions()
     options.intra_op_num_threads = threads
-    if device == "CUDA":
-        with cuda_lock:
-            preload_cuda(path.parent)
     return ort.InferenceSession(
         str(path), options, providers=[f"{device}ExecutionProvider"], enable_fallback=False
     )
@@ -218,6 +215,9 @@ class Models:
     def open_detector(self, model):
         path = self.data / model
         export_detector(self.data, path.with_suffix(".pt"))
+        if self.device == "CUDA":
+            with cuda_lock:
+                preload_cuda(self.data)
         detector = session(path, self.device, self.threads)
         return detector, detector_names(detector)
 
