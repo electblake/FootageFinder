@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from threading import Lock
 from time import monotonic
 
+from .skin_tones import Sampling
+
 
 @dataclass
 class Task:
@@ -93,6 +95,7 @@ class ScanRequest:
     overlays: dict
     selected: tuple = ()
     segments: bool = False
+    sampling: Sampling = Sampling()
 
     @property
     def queue_key(self):

@@ -1,6 +1,7 @@
 """Facial color sampling and matching against the FootageFinder chart."""
 
 from dataclasses import dataclass
+from functools import lru_cache
 from io import BytesIO
 
 import cv2
@@ -59,73 +60,134 @@ def to_lab(colors):
 CHART_LAB = to_lab([[int(color[i:i + 2], 16) for i in (1, 3, 5)] for color in SWATCHES.values()])
 
 
-def matching_tones(colors):
-    if not colors:
-        return ()
-    distances = np.linalg.norm(to_lab(colors)[:, None] - CHART_LAB, axis=2)
-    # Each appearance contributes its closest swatch and near ties.
-    matches = (distances <= distances.min(axis=1, keepdims=True) + 3).any(axis=0)
-    return tuple(name for name, matched in zip(SWATCHES, matches, strict=True) if matched)
+MAX_DISTANCE = 10.0
+TIE_MARGIN = 0.0
+SAMPLE_VERSION = 2
+
+
+@dataclass(frozen=True)
+class Sampling:
+    confidence: float = 0.35
+    minimum: int = 32
+
+
+@dataclass(frozen=True)
+class ToneMatch:
+    closest: str
+    distance: float
+    accepted: tuple[str, ...]
+
+
+@lru_cache(maxsize=32768)
+def match_color(rgb, maximum=MAX_DISTANCE, margin=TIE_MARGIN):
+    distances = np.linalg.norm(CHART_LAB - to_lab([rgb]), axis=1)
+    order = distances.argsort(kind="stable")
+    nearest = float(distances[order[0]])
+    names = tuple(SWATCHES)
+    eligible = order if margin else order[:1]
+    accepted = tuple(names[i] for i in eligible if float(distances[i]) <= min(maximum, nearest + margin))
+    return ToneMatch(names[order[0]], nearest, accepted)
+
+
+def matching_tones(colors, maximum=MAX_DISTANCE, margin=TIE_MARGIN):
+    return tuple(dict.fromkeys(
+        tone for rgb in colors for tone in match_color(tuple(rgb), maximum, margin).accepted
+    ))
 
 
 @dataclass(frozen=True)
 class SkinSample:
-    rgb: tuple[int, int, int]
+    rgb: tuple[int, int, int] | None
     score: float
-    portrait: bytes
+    portrait: bytes | None
+    box: tuple[int, int, int, int]
+    mask: bytes
+    count: int
+    reason: str
 
 
-def sample_faces(rgb, detections, prototypes, scale, offset):
-    """Decode only the face and exclusion masks needed for color sampling."""
-    source_height, source_width = rgb.shape[:2]
-    limit = min(1, 960 / max(source_height, source_width))
-    width, height = round(source_width * limit), round(source_height * limit)
-    if limit < 1:
-        rgb = cv2.resize(rgb, (width, height), interpolation=cv2.INTER_AREA)
-    sx, sy = width / source_width, height / source_height
+def overlap(a, b):
+    x, y, w, h = a
+    u, v, s, t = b
+    intersection = max(0, min(x + w, u + s) - max(x, u)) * max(0, min(y + h, v + t) - max(y, v))
+    return intersection / (w * h + s * t - intersection)
+
+
+def facial_regions(shape, landmarks):
+    """Use eye and mouth axes in the oriented input, independent of hairline and chin."""
+    left, right, nose, mouth_left, mouth_right = landmarks
+    eyes = (left + right) / 2
+    down = (mouth_left + mouth_right) / 2 - eyes
+    across = right - left
+    span = np.linalg.norm(across)
+    height = np.linalg.norm(down)
+    angle = float(np.degrees(np.arctan2(across[1], across[0])))
+    regions = np.zeros(shape, np.uint8)
+    for code, center, rx, ry in (
+        (2, eyes - 0.65 * down, .25, .15),
+        (3, left + .43 * down - .06 * across, .19, .15),
+        (4, right + .43 * down + .06 * across, .19, .15),
+    ):
+        axes = round(span * rx), round(height * ry)
+        cv2.ellipse(regions, tuple(np.rint(center).astype(int)), axes, angle, 0, 360, code, -1)
+    for point in (left, right, nose, mouth_left, mouth_right):
+        cv2.circle(regions, tuple(np.rint(point).astype(int)), round(.19 * height), 0, -1)
+    return regions
+
+
+def sample_faces(rgb, detections, prototypes, scale, offset, landmarks, sampling):
+    height, width = rgb.shape[:2]
     x, y = offset
-    masks = []
+    faces = []
+    coverage = np.zeros((height, width), np.uint16)
     for label, score, box, (coefficients, _, _) in detections:
-        if label not in {"Face", "Hair", "Outfit", "Phone"}:
+        if label not in {"Face", "Hair", "Outfit", "Phone", "Hand", "Neck"}:
             continue
+        bx, by, bw, bh = box
+        left, top = max(0, round(bx)), max(0, round(by))
+        right, bottom = min(width, round(bx + bw)), min(height, round(by + bh))
+        if right <= left or bottom <= top:
+            continue
+        crop = np.s_[top:bottom, left:right]
         logits = coefficients @ prototypes.reshape(len(prototypes), -1)
         logits = cv2.resize(logits.reshape(prototypes.shape[1:]), (640, 640))
-        logits = logits[y:y + round(source_height * scale), x:x + round(source_width * scale)]
-        bx, by, bw, bh = box
-        left, top = max(0, round(bx * sx)), max(0, round(by * sy))
-        right = max(0, min(width, round((bx + bw) * sx)))
-        bottom = max(0, min(height, round((by + bh) * sy)))
-        mask = np.zeros((height, width), dtype=np.uint8)
-        mask[top:bottom, left:right] = (
-            cv2.resize(logits, (width, height))[top:bottom, left:right] > 0
-        )
-        masks.append((label, score, mask))
-    excluded = np.zeros((height, width), dtype=np.uint8)
-    for label, _, mask in masks:
-        if label != "Face":
-            excluded |= mask
-    for label, score, mask in masks:
-        if label != "Face":
-            continue
-        left, top, w, h = cv2.boundingRect(mask)
-        # Use the same regions as the chart, staying inside the face boundary.
-        patches = np.zeros_like(mask)
-        for dx, dy, rx, ry in ((.50, .20, .18, .085), (.24, .64, .085, .08), (.76, .64, .085, .08)):
-            center = round(left + dx * w), round(top + dy * h)
-            axes = round(rx * w), round(ry * h)
-            cv2.ellipse(patches, center, axes, 0, 0, 360, 1, -1)
-        interior = cv2.erode(mask, np.ones((5, 5), dtype=np.uint8))
-        selected = (patches & interior & (1 - excluded)).astype(bool)
-        pixels = rgb[selected]
-        if len(pixels) >= 32:
-            region = np.s_[top:top + h, left:left + w]
-            visible = selected[region]
-            portrait = Image.fromarray(np.dstack((
-                np.where(visible[..., None], rgb[region], 0),
-                visible.astype(np.uint8) * 255,
+        logits = logits[y:y + round(height * scale), x:x + round(width * scale)]
+        mask = (cv2.resize(logits, (width, height))[crop] > 0).astype(np.uint8)
+        coverage[crop] += mask
+        if label == "Face":
+            faces.append((score, (left, top, right-left, bottom-top), crop, mask))
+
+    for score, box, crop, mask in faces:
+        candidates = [points for bounds, _, points in landmarks if overlap(bounds, box) >= .35]
+        # Codes 0 and 1 mark background and rejected face pixels. 2–4 identify the samples.
+        codes = mask.copy()
+        reason = ""
+        if len(candidates) != 1:
+            reason = "No unique facial landmarks"
+        else:
+            regions = facial_regions(mask.shape, candidates[0] - box[:2])
+            interior = cv2.erode(mask, np.ones((5, 5), np.uint8), borderValue=0)
+            usable = (regions > 0) & (interior > 0) & (coverage[crop] == 1)
+            if usable.any():
+                # Reject deep shadows, specular highlights and high-contrast facial hair.
+                pixels = rgb[crop][usable].astype(np.float32)
+                light = pixels @ np.array([.299, .587, .114], np.float32)
+                median = np.median(light)
+                limit = max(24, 3 * np.median(np.abs(light - median)))
+                usable[usable] = (np.abs(light - median) <= limit) & (light > 16) & (light < 245)
+            codes[usable] = regions[usable]
+        selected = codes >= 2
+        count = int(selected.sum())
+        color = portrait = None
+        if count >= sampling.minimum:
+            color = tuple(np.rint(np.median(rgb[crop][selected], axis=0)).astype(int).tolist())
+            image = Image.fromarray(np.dstack((
+                np.where(selected[..., None], rgb[crop], 0), selected.astype(np.uint8) * 255,
             )))
-            portrait.thumbnail((140, 194), Image.Resampling.LANCZOS)
+            image.thumbnail((140, 194), Image.Resampling.LANCZOS)
             stream = BytesIO()
-            portrait.save(stream, format="PNG")
-            color = tuple(np.rint(np.median(pixels, axis=0)).astype(int).tolist())
-            yield SkinSample(color, score, stream.getvalue())
+            image.save(stream, format="PNG")
+            portrait = stream.getvalue()
+        elif not reason:
+            reason = "Too few usable facial pixels"
+        yield SkinSample(color, score, portrait, box, cv2.imencode(".png", codes)[1].tobytes(), count, reason)

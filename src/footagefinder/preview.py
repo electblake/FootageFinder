@@ -30,6 +30,7 @@ from .grid import exclusion_brush, thumbnail
 from .poses import skeleton
 from .quality import quality_label
 from .skin_tones import SWATCHES
+from .skin_inspector import SkinInspector
 
 
 class PreviewImage(QLabel):
@@ -144,7 +145,6 @@ class PreviewDetails(QDockWidget):
         self.setObjectName("PreviewDetails")
         self.setMinimumWidth(245)
         self.split = QSplitter(Qt.Vertical)
-        self.setWidget(self.split)
         self.viewer = QStackedWidget()
         self.split.addWidget(self.viewer)
         self.image = PreviewImage()
@@ -172,6 +172,20 @@ class PreviewDetails(QDockWidget):
         header.setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.media = None
+        self.inspect = QPushButton("Inspect face samples…")
+        self.inspect.clicked.connect(self.inspect_samples)
+        self.inspect.hide()
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.split, 1)
+        layout.addWidget(self.inspect)
+        self.setWidget(panel)
+
+    def inspect_samples(self):
+        dialog = SkinInspector(self.current_item, self.parentWidget().indexer, self)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.open()
 
     def details_menu(self, position):
         value = self.table.indexAt(position).siblingAtColumn(1)
@@ -225,6 +239,8 @@ class PreviewDetails(QDockWidget):
     def display(self, item, overlays=()):
         offset = self.table.verticalScrollBar().value()
         self.table.setRowCount(0)
+        self.current_item = item
+        self.inspect.setVisible(bool(item and any(s["box"] for s in item["observations"])))
         source = (item["path"], item["modified"]) if item else None
         if source != self.source:
             self.source = source
@@ -271,13 +287,13 @@ class PreviewDetails(QDockWidget):
                 text += f" at {face['seconds']:.3f} s"
             cell = self.add(f"Face #{face['id']}", text, thumbnail(face["crop"]))
             cell.setData(Qt.UserRole, ("Identity", face["id"]))
-        for seconds, rgb in dict.fromkeys(item["skin_samples"]):
-            color = "#" + "".join(f"{channel:02X}" for channel in rgb)
-            text = f"{color} at {seconds:.3f} s" if video else color
+        sample = item["skin_sample"]
+        if sample is not None:
+            color = "#" + "".join(f"{channel:02X}" for channel in sample["rgb"])
+            text = f"{color} at {sample['seconds']:.3f} s" if video else color
             self.add("Sampled skin color", text)
-        for tone, color in SWATCHES.items():
-            if tone in item["skin_tones"]:
-                self.add("Skin tone", f"{tone} · {color}")
+            tone = item["skin_tones"][0]
+            self.add("Skin tone", f"{tone} · {SWATCHES[tone]}")
         for model in item["object_models"]:
             self.add("YOLO model", model)
         for key, pose in item["poses"].items():

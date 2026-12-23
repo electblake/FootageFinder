@@ -632,7 +632,7 @@ class SessionTest(unittest.TestCase):
         w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
         w.sources.remove_folder()
         self.assertEqual(titles(), {"blue.png", "green.png"})
-        w.show_results(old_stop, old_query, old_items, None, None, None)
+        w.show_results(old_stop, old_query, old_items, None, None, None, ({}, {}))
         self.assertEqual(titles(), {"blue.png", "green.png"})
         w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
         w.sources.remove_folder()
@@ -2624,7 +2624,7 @@ os._exit(9)
             self.assertEqual(models.return_value.objects.call_count, 3)
             models.return_value.faces.assert_not_called()
 
-    def test_skin_tones_share_only_matching_segments_and_filter_media(self):
+    def test_skin_tones_replace_results_independently_of_segments(self):
         self.use_local_tasks()
         source = self.sample_library()
         w = self.open_window([str(source)])
@@ -2657,18 +2657,22 @@ os._exit(9)
         def sample(rgb, score, size):
             image = BytesIO()
             Image.new("RGBA", size, (*rgb, 255)).save(image, format="PNG")
-            return SkinSample(rgb, score, image.getvalue())
+            mask = BytesIO()
+            Image.new("L", (48, 48), 2).save(mask, format="PNG")
+            return SkinSample(rgb, score, image.getvalue(), tuple(box), mask.getvalue(), 48 * 48, "")
 
         first_fair = sample((217, 182, 179), .74, (20, 24))
         best_fair = sample(first_fair.rgb, .96, (24, 28))
-        tan = sample((187, 145, 123), .95, (20, 24))
+        tan = sample((187, 145, 123), .65, (20, 24))
         deep = sample((110, 87, 88), .95, (20, 24))
         with patch("footagefinder.catalog.Models") as models:
             parse = models.return_value.face_segments
             parse.side_effect = [
                 ([("Face", .95, box)], [first_fair, tan]),
+                ([("Face", .95, box)], [first_fair]),
                 ([("Face", .96, box)], [deep, best_fair]),
-                ([], []),
+                ([], [deep]),
+                ([], []), ([], []), ([], []),
             ]
             model = "other-seg.onnx"
             (self.config / model).touch()
@@ -2689,10 +2693,15 @@ os._exit(9)
             w.labels.set_models([OBJECT_MODEL, SKIN_MODEL, model], OBJECT_MODEL)
             w.labels.models_changed.emit()
             w.segments.detector.setCurrentIndex(w.segments.detector.findData(SKIN_MODEL))
-            self.assertEqual(w.segments.index["Face"]["count"], 1)
+            self.assertFalse(w.segments.index)
+            models.return_value.objects.return_value = [("Face", .95, box)]
             w.run_segments()
+            self.wait_for(lambda: not w.scanning and w.segments.caption("Face") == "Face (3)")
+            self.assertEqual(parse.call_count, 1)
+            self.assertEqual(w.skin_tones.index["Tan Olive"], 0)
+            w.run_skin_tones()
             self.wait_for(lambda: not w.scanning and w.skin_tones.index["Deep Cool"] == 1)
-            self.assertEqual(w.segments.index["Face"]["count"], 2)
+            self.assertEqual(w.segments.index["Face"]["count"], 3)
             counts = [w.skin_tones.index[tone] for tone in w.skin_tones.model.keys]
             self.assertEqual(counts, sorted(counts, reverse=True))
             self.assertEqual(w.skin_tones.model.keys[0], "Fair Cool")
@@ -2704,25 +2713,94 @@ os._exit(9)
                 [tone for tone, count in w.skin_tones.index.items() if count],
             )
 
-            w.skin_tones.toggle("Tan Olive", False)
+            w.skin_tones.toggle("Deep Cool", False)
             self.wait_for(lambda: len(w.grid.cards.items) == 1)
-            self.assertEqual(w.grid.cards.items[0]["title"], "1.jpg")
+            self.assertEqual(w.grid.cards.items[0]["title"], "3.jpg")
             w.skin_tones.show_unmatched.click()
             self.assertEqual(len(w.skin_tones.model.keys), 24)
-            self.assertEqual(w.skin_tones.included, {"Tan Olive"})
+            self.assertEqual(w.skin_tones.included, {"Deep Cool"})
             w.skin_tones.show_unmatched.click()
-            self.assertFalse(w.identities)
-            self.assertFalse(w.included_faces or w.excluded_faces)
             w.grid.setCurrentIndex(w.grid.cards.index(0))
-            properties = [w.preview.table.item(i, 0).text() for i in range(w.preview.table.rowCount())]
-            self.assertIn("Sampled skin color", properties)
-            self.assertIn("Skin tone", properties)
 
-            w.skin_tones.run_all.click()
-            self.assertTrue(w.scanning)
-            self.wait_for(lambda: not w.scanning)
-            self.assertEqual(parse.call_count, 3)
+            def properties():
+                return [w.preview.table.item(i, 0).text() for i in range(w.preview.table.rowCount())]
+
+            self.assertEqual(properties().count("Skin tone"), 1)
+            self.assertIn("Sampled skin color", properties())
+            w.skin_tones.clear.click()
+            self.wait_for(lambda: len(w.grid.cards.items) == 3)
+            w.run_skin_tones((str(source / "3.jpg"),))
+            self.wait_for(lambda: not w.scanning and not w.skin_tones.index["Deep Cool"])
+            self.assertEqual(w.skin_tones.index["Fair Cool"], 2)
+            self.assertNotIn("Skin tone", properties())
+            self.assertEqual(parse.call_count, 5)
+            self.assertEqual(w.segments.caption("Face"), "Face (3)")
             models.return_value.faces.assert_not_called()
+
+    def test_skin_tones_video_inspector(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "videos"
+        source.mkdir()
+        (self.config / SKIN_MODEL).touch()
+        write_clip(source / "faces.mp4")
+        w = self.open_window([str(source)])
+        w.sources.frame_count.setValue(2)
+
+        def detect(rgb, model, settings):
+            samples = []
+            for x in (10, 80):
+                mask = BytesIO()
+                Image.new("L", (32, 32), 3).save(mask, format="PNG")
+                color = tuple(np.rint(np.median(rgb[20:52, x:x+32], axis=(0, 1))).astype(int).tolist())
+                samples.append(SkinSample(color, .85, mask.getvalue(), (x, 20, 32, 32),
+                                          mask.getvalue(), 1024, ""))
+            return [], samples
+
+        with patch("footagefinder.catalog.Models") as models:
+            models.return_value.face_segments.side_effect = detect
+            w.skin_tones.run_all.click()
+            self.wait_for(lambda: not w.scanning and len(w.grid.cards.items[0]["observations"]) == 4)
+        w.grid.setCurrentIndex(w.grid.cards.index(0))
+        w.preview.inspect.click()
+        dialog = self.app.activeModalWidget()
+        self.assertEqual(dialog.faces.count(), 4)
+        for n in (3, 0, 2, 1):
+            dialog.faces.setCurrentIndex(n)
+            self.wait_for(lambda: dialog.image is not None)
+            dialog.resize(650, 460)
+            self.app.processEvents()
+            x, y, width, height = dialog.sample["box"]
+            region = dialog.image[y:y+height, x:x+width]
+            median = np.median(region[dialog.codes >= 2], axis=0)
+            self.assertEqual(tuple(np.rint(median)), dialog.sample["rgb"])
+            self.assertIn("Rejected", dialog.info.text())
+        dialog.layers[2].click()
+        self.assertFalse(any(layer.isChecked() for layer in dialog.layers))
+        dialog.close()
+
+    def test_skin_tones_seven_swatches_one_result(self):
+        source = self.sample_library()
+        db = Catalog(self.config).db
+        with db:
+            db.execute("INSERT INTO skin_frames VALUES(1,0,'[[183,150,136]]')")
+        db.close()
+        w = self.open_window([str(source)])
+        w.grid.setCurrentIndex(w.grid.cards.index(0))
+        self.assertEqual(w.skin_tones.model.keys, ["Medium Olive"])
+        w.skin_tones.margin.setValue(3)
+        self.wait_for(lambda: len(w.skin_tones.model.keys) == 7)
+        self.assertEqual(sum(w.preview.table.item(i, 0).text() == "Skin tone"
+                             for i in range(w.preview.table.rowCount())), 1)
+        w.skin_tones.slider.setValue(60)
+        self.wait_for(lambda: not w.skin_tones.model.keys)
+        self.assertEqual(w.skin_tones.maximum.value(), 6)
+        w.close()
+        w = self.open_window([])
+        self.assertEqual(w.skin_tones.maximum.value(), 6)
+        self.assertEqual(w.skin_tones.margin.value(), 3)
+        w.reset.click()
+        self.wait_for(lambda: w.skin_tones.model.keys == ["Medium Olive"])
 
     def test_parallel_media_scan(self):
         self.use_local_tasks()

@@ -250,13 +250,13 @@ class ScanTasks:
         self._models.configure_yolo(run)
 
     @timed
-    def skin_tones(self, path, blob):
+    def skin_tones(self, path, blob, sampling):
         from .skin_tones import SKIN_MODEL
 
         rgb = self.pixels(path, blob)
         with self.yolo_locks["objects"]:
-            segments, samples = self._models.face_segments(rgb, SKIN_MODEL)
-        return rgb.shape[:2], segments, samples
+            _, samples = self._models.face_segments(rgb, SKIN_MODEL, sampling)
+        return rgb.shape[:2], samples
 
     @timed
     def objects(self, rgb, model):

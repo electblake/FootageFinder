@@ -23,7 +23,7 @@ from .features.texture import extract_texture_features
 from .jobs import QueueJob
 from .models import DEFAULT_FACE_CONFIDENCE, OBJECT_MODEL, POSE_MODEL, Models
 from .scan_process import ScanTasks
-from .skin_tones import SKIN_MODEL, matching_tones
+from .skin_tones import SAMPLE_VERSION, Sampling
 
 DATA = user_data_path("FootageFinder", appauthor=False)
 FRAME_QUALITY = {
@@ -98,6 +98,17 @@ CREATE INDEX IF NOT EXISTS face_person ON faces(person);
 CREATE TABLE IF NOT EXISTS skin_frames(
  media INTEGER REFERENCES media, seconds REAL NOT NULL, samples TEXT NOT NULL,
  PRIMARY KEY(media,seconds)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS skin_runs(
+ media INTEGER, seconds REAL, version INTEGER, confidence REAL, minimum INTEGER,
+ PRIMARY KEY(media,seconds),
+ FOREIGN KEY(media,seconds) REFERENCES skin_frames(media,seconds) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS skin_faces(
+ media INTEGER, seconds REAL, ordinal INTEGER, box TEXT, frame_box TEXT, score REAL,
+ mask BLOB, pixels INTEGER, reason TEXT, portrait BLOB,
+ PRIMARY KEY(media,seconds,ordinal),
+ FOREIGN KEY(media,seconds) REFERENCES skin_frames(media,seconds) ON DELETE CASCADE
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS skin_portraits(
  media INTEGER, seconds REAL, tone TEXT, score REAL NOT NULL, portrait BLOB NOT NULL,
  PRIMARY KEY(media,seconds,tone),
@@ -334,6 +345,7 @@ class Detections:
         self.queues = queues
         self.completed = set()
         self.write_seconds = 0.0
+        self.replaced_skin = set()
 
     def enqueue(self, media, file, video):
         catalog = self.catalog
@@ -390,7 +402,7 @@ class Detections:
         if name == "overlays":
             return queue.pool.submit(tasks.overlays, *inputs[0])
         if name == "skin_tones":
-            return queue.pool.submit(tasks.skin_tones, *inputs[0][:2])
+            return queue.pool.submit(tasks.skin_tones, *inputs[0][:2], catalog.sampling)
         model = catalog.pose_model if name == "poses" else catalog.object_model
         return queue.pool.submit(tasks.detect, name, inputs, model, catalog.face_confidence)
 
@@ -414,6 +426,11 @@ class Detections:
             )
         elif name == "skin_tones":
             item, = items
+            # Replace a file on the first completed frame. Later frames belong
+            # to this run only, even if the video sampling interval changed.
+            if item.media not in self.replaced_skin:
+                db.execute("DELETE FROM skin_frames WHERE media=?", (item.media,))
+                self.replaced_skin.add(item.media)
             catalog.save_skin_tones(item, *results)
         else:
             for item, ((h, w), values) in zip(items, results, strict=True):
@@ -460,6 +477,7 @@ class Catalog:
         self.frame_quality = DEFAULT_FRAME_QUALITY
         self.processors = {"faces", "objects"}
         self.missing_only = False
+        self.sampling = Sampling()
         self.object_model = OBJECT_MODEL
         self.pose_model = POSE_MODEL
         self.face_confidence = DEFAULT_FACE_CONFIDENCE
@@ -573,43 +591,34 @@ class Catalog:
         ).fetchall()
 
     def pending_skin_tones(self, media, video):
+        if not video:
+            return [(0, None)]
         return self.db.execute(
-            """WITH frames AS (
-                SELECT seconds FROM video_samples WHERE media=? AND ?
-                UNION SELECT 0 WHERE NOT ?)
-            SELECT seconds,NULL FROM frames EXCEPT
-            SELECT seconds,NULL FROM skin_frames AS frame JOIN object_runs USING(media,seconds)
-            WHERE media=? AND model=? AND (json_array_length(frame.samples)=0 OR EXISTS (
-                SELECT 1 FROM skin_portraits AS example
-                WHERE example.media=frame.media AND example.seconds=frame.seconds
-            )) ORDER BY seconds""",
-            (media, video, video, media, SKIN_MODEL),
-        ).fetchall()
+            "SELECT seconds,NULL FROM video_samples WHERE media=? ORDER BY seconds", (media,)
+        )
 
-    def save_skin_tones(self, item, shape, segments, samples):
+    def save_skin_tones(self, item, shape, samples):
         media, seconds = item.media, item.seconds
         h, w = shape
+        width, height = item.size or self.db.execute(
+            "SELECT width,height FROM media WHERE id=?", (media,)
+        ).fetchone()
         self.db.execute(
             "INSERT OR REPLACE INTO skin_frames VALUES(?,?,?)",
             (media, seconds, json.dumps([sample.rgb for sample in samples])),
         )
-        portraits = {}
-        for sample in samples:
-            for tone in matching_tones([sample.rgb]):
-                if tone not in portraits or sample.score > portraits[tone].score:
-                    portraits[tone] = sample
-        self.db.executemany(
-            "INSERT INTO skin_portraits VALUES(?,?,?,?,?)",
-            ((media, seconds, tone, sample.score, sample.portrait) for tone, sample in portraits.items()),
+        self.db.execute(
+            "INSERT INTO skin_runs VALUES(?,?,?,?,?)",
+            (media, seconds, SAMPLE_VERSION, self.sampling.confidence, self.sampling.minimum),
         )
-        if not self.db.execute(
-            "SELECT 1 FROM object_runs WHERE media=? AND seconds=? AND model=?",
-            (media, seconds, SKIN_MODEL),
-        ).fetchone():
-            frame_width, frame_height = item.size or self.db.execute(
-                "SELECT width,height FROM media WHERE id=?", (media,)
-            ).fetchone()
-            self.save_objects(media, seconds, SKIN_MODEL, (frame_width / w, frame_height / h), segments)
+        for ordinal, sample in enumerate(samples):
+            x, y, bw, bh = sample.box
+            frame_box = (x * width / w, y * height / h, bw * width / w, bh * height / h)
+            self.db.execute(
+                "INSERT INTO skin_faces VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (media, seconds, ordinal, json.dumps(sample.box), json.dumps(frame_box),
+                 sample.score, sample.mask, sample.count, sample.reason, sample.portrait),
+            )
 
     def analyze_image(self, media, preview, pool, stop):
         image, size, vector = preview
@@ -924,9 +933,7 @@ class Catalog:
                 and ("audio" not in self.processors or path.suffix.lower() in IMAGES
                      or self.audio_cached(hit["media"]))
                 and ("faces" not in self.processors or not self.pending_faces(hit["media"]))
-                and ("skin_tones" not in self.processors or not self.pending_skin_tones(
-                    hit["media"], path.suffix.lower() in VIDEOS
-                ))
+                and "skin_tones" not in self.processors
                 and ("poses" not in self.processors or self.labeled(
                     hit["media"], path.suffix.lower() in VIDEOS, self.pose_model, self.missing_only, poses=True
                 ))

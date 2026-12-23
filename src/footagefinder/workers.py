@@ -19,6 +19,7 @@ from .search import NO_IDENTITY, Batch, Library, face_tree
 
 
 class Indexer(QObject):
+    sample_ready = Signal(object, object)
     cache_sizes_ready = Signal(object, bool)
     memory_cleared = Signal(str)
     restored = Signal(object, object)
@@ -126,6 +127,7 @@ class Indexer(QObject):
         self.catalog.overlay_keys = set(request.overlays)
         self.overlays = request.overlays
         self.catalog.missing_only = request.missing_only
+        self.catalog.sampling = request.sampling
         if "censorships" in request.processors:
             self.catalog.censorship_model = request.yolo.model
         else:
@@ -397,6 +399,13 @@ class Indexer(QObject):
         self.catalog.name_group(face_ids, name)
         self.snapshot()
 
+    @Slot(object, object, object)
+    def load_sample(self, token, media, seconds):
+        blob, = self.catalog.db.execute(
+            "SELECT image FROM video_frames WHERE media=? AND seconds=?", (media, seconds)
+        ).fetchone()
+        self.sample_ready.emit(token, blob)
+
     def detect_selected(self, stop):
         # Use saved samples and the same detector queue as full-folder requests.
         self.paths = self.known_paths()
@@ -433,7 +442,7 @@ class Grouper(QObject):
 
 class Worker(QObject):
     loaded = Signal(object, object, object, object, object, object, object, object, int, object, object, int, object)
-    results = Signal(object, object, object, object, object, object)
+    results = Signal(object, object, object, object, object, object, object)
     cluster = Signal(object, object)
     grouping = Signal(object, object, int)
     grouped_count = Signal(object, int, bool)
@@ -522,21 +531,13 @@ class Worker(QObject):
             self.publish(request)
 
     def publish(self, request=None):
-        skin_counts = Counter()
-        skin_portraits = {}
-        for item in self.library.items:
-            skin_counts.update(item["skin_tones"])
-            for tone, (score, portrait) in item["skin_portraits"].items():
-                if tone not in skin_portraits or score > skin_portraits[tone][0]:
-                    skin_portraits[tone] = score, portrait
         self.loaded.emit(
             self.stop,
             self.library.identities,
             list(self.library.faces.values()),
             (self.library.label_index.copy(),
              {name: index.copy() for name, index in self.library.segment_indexes.items()},
-             {name: index.copy() for name, index in self.library.censorship_indexes.items()},
-             skin_counts, {tone: portrait for tone, (_, portrait) in skin_portraits.items()}),
+             {name: index.copy() for name, index in self.library.censorship_indexes.items()}),
             dict(self.library.palettes),
             self.library.quality_counts.copy(),
             set(self.library.features),
@@ -553,7 +554,7 @@ class Worker(QObject):
             index = self.library.group_index
             self.results.emit(
                 stop, query, items, index, self.library.groups if index is not None else None,
-                self.library.pose_groups,
+                self.library.pose_groups, self.library.skin_summary,
             )
 
     @Slot()

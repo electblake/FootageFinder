@@ -17,7 +17,7 @@ import onnxruntime as ort
 import win32event
 from PIL import Image, ImageOps
 
-from .skin_tones import sample_faces
+from .skin_tones import Sampling, sample_faces
 
 DEFAULT_FACE_CONFIDENCE = 0.55
 FACE_MODELS = Path.home() / ".insightface/models/buffalo_l"
@@ -108,6 +108,7 @@ def letterbox(rgb, centered):
     return canvas, scale, (x, y)
 
 
+@cache
 def anchors(stride):
     size = 640 // stride
     grid = np.indices((size, size))[::-1].transpose(1, 2, 0)
@@ -237,14 +238,34 @@ class Models:
         for label, score, box, _ in self.detections(rgb, self.yolo, self.labels):
             yield label, score, box
 
-    def face_segments(self, rgb, model):
+    @cached_property
+    def skin_landmarks(self):
+        return session(FACE_MODELS / "det_10g.onnx")
+
+    def face_segments(self, rgb, model, sampling=Sampling()):
         if model != self.active_model:
             self.load_detector(model)
         image, scale, offset = letterbox(rgb, True)
         rows, prototypes = infer(self.yolo, image / 255)
-        detections = list(self.decode(rows[0].T, self.labels, scale, offset))
+        detections = list(self.decode(rows[0].T, self.labels, scale, offset, sampling.confidence))
         segments = [(label, score, box) for label, score, box, _ in detections]
-        return segments, list(sample_faces(rgb, detections, prototypes[0], scale, offset))
+        # Center each face in a padded field so a tight portrait and a distant
+        # face reach the landmark detector at the same scale.
+        landmarks = []
+        for label, _, (x, y, w, h), _ in detections:
+            if label != "Face":
+                continue
+            side = max(w, h) * 2.5
+            factor = 640 / side
+            origin = np.array([x + w / 2, y + h / 2]) - side / 2
+            matrix = np.column_stack((np.eye(2) * factor, -origin * factor))
+            field = cv2.warpAffine(rgb, matrix, (640, 640), borderValue=(114, 114, 114))
+            for box, score, points in locate_faces(self.skin_landmarks, field, .35):
+                bounds = np.array(box) / factor
+                bounds[:2] += origin
+                if np.linalg.norm(bounds[:2] + bounds[2:] / 2 - [x + w / 2, y + h / 2]) < .3 * max(w, h):
+                    landmarks.append((bounds, score, points / factor + origin))
+        return segments, list(sample_faces(rgb, detections, prototypes[0], scale, offset, landmarks, sampling))
 
     def poses(self, rgb, model):
         if model != self.active_pose_model:
@@ -293,51 +314,55 @@ class Models:
         yield from Models.decode(rows, names, scale, offset)
 
     @staticmethod
-    def decode(rows, names, scale, offset):
+    def decode(rows, names, scale, offset, threshold=0.35):
         end = 4 + len(names)
-        rows = rows[rows[:, 4:end].max(axis=1) > 0.35]
+        rows = rows[rows[:, 4:end].max(axis=1) > threshold]
         labels = rows[:, 4:end].argmax(axis=1).tolist()
         scores = rows[:, 4:end].max(axis=1).tolist()
         rows[:, :2] -= rows[:, 2:4] / 2 + offset
         boxes = (rows[:, :4] / scale).tolist()
-        for j in cv2.dnn.NMSBoxesBatched(boxes, scores, labels, 0.35, 0.45):
+        for j in cv2.dnn.NMSBoxesBatched(boxes, scores, labels, threshold, 0.45):
             label = names[labels[j]]
             yield label[:1].upper() + label[1:], scores[j], boxes[j], (rows[j, end:], scale, offset)
+
+
+def locate_faces(detector, rgb, threshold):
+    image, scale, _ = letterbox(rgb, False)
+    heads = infer(detector, (image - 127.5) / 128)
+    boxes, scores, landmarks = [], [], []
+    for i, stride in enumerate((8, 16, 32)):
+        confidence = heads[i].ravel()
+        keep = confidence > threshold
+        center = anchors(stride)[keep]
+        distances = heads[i + 3][keep] * stride
+        xy = center - distances[:, :2]
+        wh = distances[:, :2] + distances[:, 2:]
+        boxes.extend((np.column_stack((xy, wh)) / scale).tolist())
+        scores.extend(confidence[keep].tolist())
+        points = heads[i + 6][keep].reshape(-1, 5, 2) * stride + center[:, None]
+        landmarks.extend(points / scale)
+
+    for j in cv2.dnn.NMSBoxes(boxes, scores, threshold, 0.4):
+        yield boxes[j], scores[j], landmarks[j]
 
 
 class FaceModels:
     def __init__(self):
         self.detector = session(FACE_MODELS / "det_10g.onnx")
         self.encoder = session(FACE_MODELS / "w600k_r50.onnx")
-        self.centers = [anchors(s) for s in (8, 16, 32)]
 
     def detect(self, rgb, threshold, previous):
-        image, scale, _ = letterbox(rgb, False)
-        heads = infer(self.detector, (image - 127.5) / 128)
-        boxes, scores, landmarks = [], [], []
-        for i, stride in enumerate((8, 16, 32)):
-            confidence = heads[i].ravel()
-            keep = confidence > threshold
-            center = self.centers[i][keep]
-            distances = heads[i + 3][keep] * stride
-            xy = center - distances[:, :2]
-            wh = distances[:, :2] + distances[:, 2:]
-            boxes.extend((np.column_stack((xy, wh)) / scale).tolist())
-            scores.extend(confidence[keep].tolist())
-            points = heads[i + 6][keep].reshape(-1, 5, 2) * stride + center[:, None]
-            landmarks.extend(points / scale)
-
         results = []
-        for j in cv2.dnn.NMSBoxes(boxes, scores, threshold, 0.4):
+        for box, score, points in locate_faces(self.detector, rgb, threshold):
             # Higher scores still suppress overlapping boxes, but are already encoded.
-            if previous is not None and scores[j] > np.float32(previous):
+            if previous is not None and score > np.float32(previous):
                 continue
             transform, _ = cv2.estimateAffinePartial2D(
-                np.float32(landmarks[j]), TEMPLATE, method=cv2.LMEDS
+                np.float32(points), TEMPLATE, method=cv2.LMEDS
             )
             crop = cv2.warpAffine(rgb, transform, (112, 112))
             vector = infer(self.encoder, (crop.astype(np.float32) - 127.5) / 127.5)[0][
                 0
             ]
-            results.append((crop, vector / np.linalg.norm(vector), scores[j], boxes[j]))
+            results.append((crop, vector / np.linalg.norm(vector), score, box))
         return results

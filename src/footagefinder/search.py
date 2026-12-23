@@ -9,7 +9,7 @@ from scipy.cluster.hierarchy import fcluster, linkage
 from sklearn.cluster import DBSCAN
 
 from .quality import QualityFilter, video_keys
-from .skin_tones import matching_tones
+from .skin_tones import MAX_DISTANCE, TIE_MARGIN, match_color, overlap
 
 NO_IDENTITY = -1
 
@@ -66,6 +66,8 @@ class Query:
     excluded_poses: frozenset[str] = frozenset()
     pose_distance: float = 0.12
     show_poses: bool = field(default=False, compare=False)
+    skin_maximum: float = MAX_DISTANCE
+    skin_margin: float = TIE_MARGIN
     included_skin_tones: frozenset[str] = frozenset()
     excluded_skin_tones: frozenset[str] = frozenset()
 
@@ -184,18 +186,24 @@ class Batch:
         self.features = {}
         face_media = {face["media"] for face in self.raw_faces}
         sample_times = defaultdict(list)
-        skin_samples = defaultdict(list)
-        for media, seconds, samples in db.execute(
-            """SELECT media,seconds,samples FROM skin_frames JOIN active_frames USING(media,seconds)
-            ORDER BY media,seconds"""
-        ):
-            skin_samples[media].extend((seconds, tuple(rgb)) for rgb in json.loads(samples))
-        skin_portraits = defaultdict(dict)
-        for media, tone, score, portrait in db.execute(
-            """SELECT media,tone,max(score),portrait FROM skin_portraits
-            JOIN active_frames USING(media,seconds) GROUP BY media,tone"""
-        ):
-            skin_portraits[media][tone] = score, portrait
+        observations = defaultdict(list)
+        for row in db.execute("""
+                WITH samples AS (
+                    SELECT media,seconds,j.key AS ordinal,j.value AS rgb
+                    FROM skin_frames JOIN active_frames USING(media,seconds),
+                         json_each(skin_frames.samples) j)
+                SELECT media,seconds,ordinal,rgb,box,frame_box,score,mask,pixels,reason,portrait,
+                       version,confidence,minimum
+                FROM samples LEFT JOIN skin_runs USING(media,seconds)
+                LEFT JOIN skin_faces USING(media,seconds,ordinal)
+                ORDER BY media,seconds,ordinal"""):
+            sample = dict(row)
+            if sample["rgb"] is not None:
+                sample["rgb"] = tuple(json.loads(sample["rgb"]))
+            if sample["box"] is not None:
+                sample["box"] = tuple(json.loads(sample["box"]))
+                sample["frame_box"] = tuple(json.loads(sample["frame_box"]))
+            observations[sample["media"]].append(sample)
         overlays = defaultdict(dict)
         # SQLite returns seconds from the row supplying the single MAX.
         for media, key, score, seconds in db.execute("""
@@ -221,9 +229,9 @@ class Batch:
             item["overlays"] = overlays[item["media"]]
             item["quality"] = video_keys(item) if item["codec"] is not None else ()
             item["has_faces"] = media in face_media
-            item["skin_samples"] = tuple(skin_samples[media])
-            item["skin_tones"] = matching_tones([rgb for _, rgb in item["skin_samples"]])
-            item["skin_portraits"] = skin_portraits[media]
+            item["observations"] = tuple(sorted(
+                observations[media], key=lambda s: (s["score"] is not None, s["score"]), reverse=True
+            ))
             item["sample_times"] = sample_times[media]
             item["frame_count"] = len(item["sample_times"])
             self.features[media] = np.frombuffer(item.pop("features"), "f")
@@ -521,6 +529,21 @@ class Library(Batch):
         }
         for item in items:
             item["faces"] = self.media_faces[item["media"]]
+            # Match only within the same frame and require a unique pairing
+            # in both directions. Group IDs can change after regrouping.
+            matches = []
+            for sample in item["observations"]:
+                candidates = [
+                    face for face in item["faces"]
+                    if sample["frame_box"] and face["seconds"] == sample["seconds"]
+                    and face["box"] and overlap(sample["frame_box"], json.loads(face["box"])) >= .35
+                ]
+                matches.append(candidates[0]["id"] if len(candidates) == 1 else None)
+            counts = Counter(matches)
+            item["observations"] = tuple(
+                dict(sample, face_id=key if counts[key] == 1 else None)
+                for sample, key in zip(item["observations"], matches, strict=True)
+            )
             item["objects"] = set(item["detections"])
             item["tags"] = ", ".join(
                 sorted(item["objects"] | self.names[item["media"]])
@@ -570,9 +593,45 @@ class Library(Batch):
             for face in self.faces.values():
                 similarity = anchor @ np.frombuffer(face["embedding"], "f")
                 scores[face["media"]] = max(scores[face["media"]], similarity)
+        anchors = q.excluded_faces if q.reverse_match else q.included_faces
+        people = {self.person_for(key) for key in anchors if key != NO_IDENTITY}
+        if q.face is not None and not q.reverse_match:
+            people.add(self.person_for(q.face))
+        counts = Counter()
+        portraits = {}
+        candidates = []
+        for item in self.items:
+            media = item["media"]
+            if media in excluded_media or (require_included and media not in included_media):
+                continue
+            if q.has_faces is not None and item["has_faces"] != q.has_faces:
+                continue
+            if q.face is not None and (scores[media] >= q.threshold) == q.reverse_match:
+                continue
+            observations = tuple(
+                sample for sample in item["observations"]
+                if not people or (sample["face_id"] is not None and self.person_for(sample["face_id"]) in people)
+            )
+            # One representative per file. Keep the full evidence available
+            # for inspection without pooling unrelated faces or timestamps.
+            ranked = (sample for sample in observations if sample["rgb"] is not None)
+            tones = ()
+            best = None
+            for sample in ranked:
+                tones = match_color(sample["rgb"], q.skin_maximum, q.skin_margin).accepted
+                if tones:
+                    best = sample
+                    break
+            counts.update(tones)
+            for tone in tones:
+                if best["portrait"] is not None and (tone not in portraits or best["score"] > portraits[tone]["score"]):
+                    portraits[tone] = best
+            candidates.append(dict(item, caption="", skin_tones=tones, skin_sample=best,
+                                   observations=observations, skin_limits=(q.skin_maximum, q.skin_margin)))
+        self.skin_summary = counts, {tone: sample["portrait"] for tone, sample in portraits.items()}
         items = [
-            dict(i, caption="")
-            for i in self.items
+            i
+            for i in candidates
             if (q.kind == "All media" or q.kind == i["kind"])
             and q.matches_subdirs(i["path"])
             and q.quality.matches(i)
@@ -586,8 +645,6 @@ class Library(Batch):
                 or (q.orientation == "Portrait" and i["width"] < i["height"])
                 or (q.orientation == "Landscape" and i["width"] >= i["height"])
             )
-            and (q.has_faces is None or i["has_faces"] == q.has_faces)
-            and i["media"] not in excluded_media
             and (
                 not q.included_labels or not q.included_labels.isdisjoint(i["objects"])
             )
@@ -607,10 +664,6 @@ class Library(Batch):
             and q.excluded_colors.isdisjoint(i["color_keys"])
             and (not q.included_skin_tones or not q.included_skin_tones.isdisjoint(i["skin_tones"]))
             and q.excluded_skin_tones.isdisjoint(i["skin_tones"])
-            and (not require_included or i["media"] in included_media)
-            and (
-                q.face is None or (scores[i["media"]] >= q.threshold) != q.reverse_match
-            )
             and all(t in i["search"] for t in terms)
         ]
         if q.show_poses or q.included_poses or q.excluded_poses:

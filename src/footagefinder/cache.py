@@ -19,7 +19,7 @@ TABLES = {
     "Video quality measurements": ("video_encoding",),
     FACES: ("face_runs", "faces"),
     "Label and segment detections": ("object_runs", "objects"),
-    "Skin tone samples": ("skin_portraits", "skin_frames"),
+    "Skin tone samples": ("skin_faces", "skin_runs", "skin_portraits", "skin_frames"),
     "Censorship detections": ("censorship_runs",),
     "Pose detections": ("pose_frames",),
     "Audio detections": ("audio_runs",),

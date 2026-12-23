@@ -351,7 +351,7 @@ class Window(QMainWindow):
         self.labels.models_changed.connect(self.update_segment_models)
         self.segments.run_all.clicked.connect(lambda: self.run_segments())
         self.segments.changed.connect(self.refresh)
-        self.skin_tones = SkinTones()
+        self.skin_tones = SkinTones(self.preference)
         self.skin_tones.run_all.clicked.connect(lambda: self.run_skin_tones())
         self.skin_tones.manage.clicked.connect(self.labels.manage_models)
         self.skin_tones.changed.connect(self.refresh)
@@ -915,8 +915,6 @@ class Window(QMainWindow):
     def scan(self, task, action, processors, *, missing_only=False, selected=(), segments=False):
         panel = self.segments if segments else self.labels
         model = panel.detector.currentData() if "objects" in processors else None
-        if segments and model == SKIN_MODEL:
-            processors = {"skin_tones"}
         pose_model = self.poses.detector.currentData() if "poses" in processors else None
         if "censorships" in processors:
             yolo = self.censorships.yolo.run(self.censorships.detector.currentData())
@@ -928,7 +926,7 @@ class Window(QMainWindow):
             yolo, self.applied_confidence,
             self.face_threads.value(), self.sources.scan_threads.value(),
             frozenset(processors), missing_only, tuple(sorted(self.audio.labels.values())),
-            self.overlays.templates() if "overlays" in processors else {}, tuple(selected), segments,
+            self.overlays.templates() if "overlays" in processors else {}, tuple(selected), segments, self.skin_tones.sampling(),
         )
         if not missing_only:
             processor = request.queue_key
@@ -1166,11 +1164,10 @@ class Window(QMainWindow):
                 self.activity.status.setText(message)
         self.active = stop
         self.sources.set_results(source_counts)
-        labels, segments, censorships, skin_counts, skin_portraits = objects
+        labels, segments, censorships = objects
         self.censorships.set_indexes(censorships)
         self.labels.set_index(labels)
         self.segments.set_indexes(segments)
-        self.skin_tones.set_matches(skin_counts, skin_portraits)
         self.audio.set_scores(audio_scores)
         self.overlays.set_scores(overlay_scores)
         self.color_filters.set_index(colors)
@@ -1241,6 +1238,8 @@ class Window(QMainWindow):
                 show_poses=self.tabs.currentWidget() is self.poses,
                 included_colors=self.color_filters.shades(self.color_filters.included),
                 excluded_colors=self.color_filters.shades(self.color_filters.excluded),
+                skin_maximum=self.skin_tones.maximum.value(),
+                skin_margin=self.skin_tones.margin.value(),
                 included_skin_tones=frozenset(self.skin_tones.included),
                 excluded_skin_tones=frozenset(self.skin_tones.excluded),
                 show_groups=self.tabs.currentWidget() is self.groups,
@@ -1264,11 +1263,12 @@ class Window(QMainWindow):
             self.queryRequested.emit(self.active, query)
             return query
 
-    def show_results(self, stop, query, items, group_index, groups, pose_groups):
+    def show_results(self, stop, query, items, group_index, groups, pose_groups, skin_summary):
         if stop is not self.stop:
             return
         if query is not self.latest_query:
             return
+        self.skin_tones.set_matches(*skin_summary)
         moved = None
         if self.packing:
             if query is not self.pack_query:
@@ -1863,6 +1863,7 @@ class Window(QMainWindow):
         self.poses.timer.stop()
         self.color_filters.distance.setValue(12)
         self.segments.ignore.setChecked(True)
+        self.skin_tones.reset_matching()
         for name, value in {"Radius": 0.25, "Min. neighbors": 3, **WEIGHTS}.items():
             self.controls[name].setValue(value)
         for panel in self.filter_panels.values():
@@ -2029,6 +2030,7 @@ class Window(QMainWindow):
         self.settings.setValue("poses/distance", self.poses.distance.value())
         self.settings.setValue("labels/enabled", self.labels.enabled)
         self.settings.setValue("segments/models", sorted(self.labels.segment_models))
+        self.skin_tones.save(self.settings)
         self.settings.setValue("segments/ignore", self.segments.ignore.isChecked())
         self.settings.setValue("censorships/enabled", self.censorships.enabled)
         self.settings.setValue("censorships/device", self.censorships.yolo.device.currentData())
