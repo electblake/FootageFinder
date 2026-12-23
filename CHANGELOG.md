@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-23
+
+### Added
+
+- Added a draggable divider below the source folders list. The controls scroll when space is tight, and the divider position is saved between sessions.
+- Added **Remove from database** to the source folder menu. After confirmation, it removes catalog entries and detection results for the selected folders and their subfolders. Media files stay on disk, and results shared with files elsewhere are preserved.
+
 ## [0.46.0] - 2026-12-23
 
 ### Added
