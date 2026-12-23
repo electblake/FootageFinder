@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-22
+
+### Added
+
+- Added **Inspect face samples** in Preview Details with exact frame times, facial regions, excluded pixels, median RGB and color distances.
+- Added controls for maximum color distance, near ties, face mask confidence and minimum sample size.
+
+### Changed
+
+- Made **Detect Skin Tones** independent of Segments. Each scan replaced the previous samples for the files it analyzed, including empty results.
+- Matched Skin Tones to the selected Casting identity on each sampled frame.
+
+### Fixed
+
+- Fixed a single sample producing multiple Skin tone rows in Properties. Each file now shows one current match at most.
+- Corrected sampling drift by positioning the forehead and cheek regions from facial landmarks and excluding overlapping masks and extreme lighting.
+
 ## [0.39.0] - 2026-12-22
 
 ### Added

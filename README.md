@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.39.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.39.0/FootageFinder-Windows-x64-Setup-0.39.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.40.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.40.0/FootageFinder-Windows-x64-Setup-0.40.0.exe) (online installer)
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -153,13 +153,15 @@ In **Filters → Segments**, select an enabled segmentation model and click **De
 
 ### Skin Tones
 
-Open **Filters → Skin Tones** to see tones ordered by matching file count. Each matched tone shows the pixels sampled from its highest-confidence face match. Turn on **Show unmatched skin tones** to see the remaining tones with their chart portraits. Click a tone to include matching media, or Ctrl-click to exclude it. **Preview Details** shows the sampled colors and chart matches for the current file.
+Download **YOLO Human Parsing** in **Manage YOLO** and save. Run **Detect Skin Tones** on the Skin Tones tab or right-click selected files. Each run replaces the previous measurements for those files, even when it finds no usable face. Run detection once after upgrading to refresh old measurements and enable the inspector. Segments runs and caches are independent.
 
-Run **Detect Skin Tones** again to add thumbnails to results saved before sample images were stored.
+The grid uses the highest-confidence face with an accepted color across the current samples. Select a Casting identity to restrict measurements to that person's unambiguous face matches on the same frame. **Preview Details** shows at most one Skin tone row. Click **Inspect face samples** to switch faces and frames, see the exact pixels and read why a sample was rejected. Uncheck all layers for the original view.
 
-Download **YOLO Human Parsing** in **Manage YOLO**, click **Save**, then click **Detect Skin Tones** to analyze your sources. Right-click selected files to analyze just those files. Track the scan in **Activity**. If you enable and select the same model in **Segments**, either scan saves both results from the same inference.
+- **Max ΔE76** defaults to 10 to reject distant colors. Smaller values require a closer match. Black is about 40 units from the nearest chart color and is rejected.
+- **Near-tie margin** defaults to zero for one closest swatch. At 3, RGB (183, 150, 136) can match seven filter swatches instead of only Medium Olive. Both limits apply immediately to cached RGB samples. Properties always shows only the closest accepted swatch.
+- **Face mask confidence** defaults to 0.35 and **Min. usable pixels** to 32. Run detection again after changing these sampling controls.
 
-FootageFinder samples the cheeks and forehead inside each YOLO face mask and matches the median color to the chart. A file can match multiple swatches across faces and video frames. Lighting, makeup, white balance and face angle can change the result.
+Lighting, makeup, occlusion and camera processing affect the measured color. See the [24-portrait check](SKIN_TONES.md) for measured differences and remaining mismatches.
 
 Each label model remembers its included and excluded labels across scans, source changes and restarts. Switching models applies that model’s filters to all saved detections. Selected labels with no matches stay visible with a count of zero. **Clear filters** clears the current model’s choices.
 
