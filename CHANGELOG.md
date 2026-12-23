@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.2] - 2026-12-23
+
+### Fixed
+
+- Removed the launch checkbox from Windows Setup. Opening FootageFinder from its shortcut after installation lets it scan mounted media folders under the user's normal desktop session.
+- Activity now records the underlying error when a scan worker fails.
+
 ## [0.43.1] - 2026-12-23
 
 ### Fixed
