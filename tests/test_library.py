@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image
 
 from footagefinder.catalog import DATA, Catalog, censorship_preview, discover, features, segment_frame, video_encoding
+from footagefinder.depth import depth_profile
 from footagefinder.models import Models, OBJECT_MODEL, YoloRun, export_detector
 from footagefinder.search import Library, PoseTree, Query
 
@@ -48,6 +49,16 @@ def write_clip(path, sticker=None, size=(160, 120)):
 
 
 class LibraryTest(unittest.TestCase):
+    def test_depth_profile_retains_metric_scale_and_spatial_layout(self):
+        flat = np.full((9, 12), 2, dtype=np.float32)
+        np.testing.assert_equal(depth_profile(flat), np.full(18, 2))
+        np.testing.assert_equal(depth_profile(flat * 8), np.full(18, 16))
+        flat[:3] = 16
+        top, bottom = depth_profile(flat), depth_profile(flat[::-1])
+        np.testing.assert_equal(top[:9], bottom[:9])
+        np.testing.assert_equal(top[9:], [16, 16, 16, 2, 2, 2, 2, 2, 2])
+        np.testing.assert_equal(bottom[9:], [2, 2, 2, 2, 2, 2, 16, 16, 16])
+
     def test_censorship_crop_requires_visible_detection_before_padding(self):
         rgb = np.zeros((40, 80, 3), dtype=np.uint8)
         self.assertIsNone(censorship_preview(rgb, (-21, 5, 20, 10)))

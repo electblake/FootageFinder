@@ -22,6 +22,7 @@ from .features.histograms import extract_histogram_features
 from .features.spatial_color import extract_spatial_color_features
 from .features.texture import extract_texture_features
 from .jobs import QueueJob
+from .depth import MODEL as DEPTH_MODEL, PROFILE_VERSION
 from .models import DEFAULT_FACE_CONFIDENCE, OBJECT_MODEL, POSE_MODEL, Models
 from .scan_process import ScanTasks
 from .skin_tones import SAMPLE_VERSION, Sampling
@@ -71,6 +72,8 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS media(
  id INTEGER PRIMARY KEY, digest BLOB UNIQUE, kind TEXT, width INTEGER, height INTEGER,
  duration REAL, thumb BLOB, features BLOB, palette TEXT);
+CREATE TABLE IF NOT EXISTS depth_profiles(
+ media INTEGER PRIMARY KEY REFERENCES media, model TEXT NOT NULL, version INTEGER NOT NULL, profile BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS overlay_runs(
  media INTEGER REFERENCES media, seconds REAL, template TEXT, score REAL,
  x REAL, y REAL, width REAL, height REAL,
@@ -395,6 +398,8 @@ class Detections:
                 pending = catalog.pending_censorships(media, video)
             elif name == "overlays":
                 pending = catalog.pending_overlays(media, video)
+            elif name == "depth":
+                pending = [(0, None)] if not video and not catalog.depth_cached(media) else []
             elif name == "audio":
                 pending = [(0, None)] if video and not catalog.audio_cached(media) else []
             elif name == "segments" or (name == "objects" and catalog.scan_labels):
@@ -426,6 +431,8 @@ class Detections:
         catalog = self.catalog
         tasks = catalog.tasks
         name = queue.processor
+        if name == "depth":
+            return queue.pool.submit(tasks.depth, items[0].path)
         if name == "audio":
             return queue.pool.submit(tasks.audio, items[0].path, catalog.audio_prompts)
         inputs = []
@@ -458,6 +465,9 @@ class Detections:
                 "INSERT OR REPLACE INTO audio_runs VALUES(?,?,?)",
                 (items[0].media, json.dumps(catalog.audio_prompts), json.dumps(results)),
             )
+        elif name == "depth":
+            db.execute("INSERT OR REPLACE INTO depth_profiles VALUES(?,?,?,?)",
+                       (items[0].media, DEPTH_MODEL, PROFILE_VERSION, results.tobytes()))
         elif name == "censorships":
             key = items[0].media, catalog.censorship_model, items[0].seconds
             scores = {label: score for label, (score, _) in results.items()}
@@ -891,7 +901,7 @@ class Catalog:
                     self.tasks.sample, file.path, frame_count, file.keyframes, self.frame_quality
                 )
         elif not known:
-            need_pixels = bool(self.processors & {"objects", "faces", "poses", "skin_tones", "hair"})
+            need_pixels = bool(self.processors & {"depth", "objects", "faces", "poses", "skin_tones", "hair"})
             file.analysis = pool.submit(self.tasks.preview, file.path, need_pixels)
 
     def index(self, file, frame_count, stop, detections, pool):
@@ -964,6 +974,12 @@ class Catalog:
                 AND (has_previews>=2 OR (has_previews=1 AND scores='{}'))""",
             (media, video, video, media, self.censorship_model),
         )
+
+    def depth_cached(self, media):
+        return self.db.execute(
+            "SELECT 1 FROM depth_profiles WHERE media=? AND model=? AND version=?",
+            (media, DEPTH_MODEL, PROFILE_VERSION),
+        ).fetchone() is not None
 
     def pending_overlays(self, media, video):
         times = [0]
@@ -1069,6 +1085,8 @@ class Catalog:
                 and ("overlays" not in self.processors or not any(
                     self.pending_overlays(hit["media"], path.suffix.lower() in VIDEOS)
                 ))
+                and ("depth" not in self.processors or path.suffix.lower() in VIDEOS
+                     or self.depth_cached(hit["media"]))
                 and ("audio" not in self.processors or path.suffix.lower() in IMAGES
                      or self.audio_cached(hit["media"]))
                 and ("faces" not in self.processors or not self.pending_faces(hit["media"]))

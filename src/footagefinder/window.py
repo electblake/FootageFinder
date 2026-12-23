@@ -58,6 +58,8 @@ from .labels import Colors, FilterPanel, Groups, Labels, Segments
 from .memory import MemoryPanel
 from .censorships import Censorships
 from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL, POSE_MODEL, POSE_MODELS, cuda_available
+from .depth import DEFAULT_DEPTH_DISTANCE
+from .depth_panel import DepthPanel
 from .poses import Poses
 from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog, pack_files
 from .preview import PreviewDetails
@@ -396,6 +398,11 @@ class Window(QMainWindow):
         device = self.labels.yolo.device
         device.setCurrentIndex(device.findData(self.preference("yolo/device", "Auto")))
         self.labels.yolo.threads.setValue(self.preference("yolo/threads", 4))
+        self.depth = DepthPanel(self.preference("depth/distance", DEFAULT_DEPTH_DISTANCE))
+        self.depth.changed.connect(self.refresh)
+        self.depth.run_all.clicked.connect(
+            lambda: self.scan("Depth detection", "Detecting depth", {"depth"})
+        )
         self.audio = Audio(self.settings)
         self.overlays = Overlays(
             None if no_profile else data / "overlays", self.preference("overlays/sensitivity", 35)
@@ -408,7 +415,7 @@ class Window(QMainWindow):
         self.audio.run_all.clicked.connect(
             lambda: self.scan("Audio detection", "Detecting audio", {"audio"})
         )
-        self.auto_panels = {"hair": self.hair, "skin_tones": self.skin_tones, "segments": self.segments, "audio": self.audio,
+        self.auto_panels = {"depth": self.depth, "hair": self.hair, "skin_tones": self.skin_tones, "segments": self.segments, "audio": self.audio,
                             "overlays": self.overlays, "censorships": self.censorships}
         for panel in self.auto_panels.values():
             panel.changed.connect(self.update_auto_detectors)
@@ -426,6 +433,7 @@ class Window(QMainWindow):
             "Audio": self.audio,
             "Overlays": self.overlays,
             "Censorships": self.censorships,
+            "Depth": self.depth,
         }
         order = self.preference("panelOrder", [])
         selected_panel = self.preference("panel", 0)
@@ -680,7 +688,7 @@ class Window(QMainWindow):
             self.tabs.setCurrentWidget(panel)
 
     def tab_changed(self):
-        if self.tabs.currentWidget() in (self.groups, self.poses):
+        if self.tabs.currentWidget() in (self.groups, self.poses, self.depth):
             self.refresh()
 
     def restore_filters(self):
@@ -713,6 +721,8 @@ class Window(QMainWindow):
         self.overlays.excluded = set(self.preference("session/excludedOverlays", []))
         self.overlays.search.setText(s.value("session/overlaySearch", type=str))
         self.overlays.populate()
+        self.depth.included = set(self.preference("session/includedDepth", []))
+        self.depth.excluded = set(self.preference("session/excludedDepth", []))
         self.poses.included = set(self.preference("session/includedPoses", []))
         self.poses.excluded = set(self.preference("session/excludedPoses", []))
         self.color_filters.search.setText(s.value("session/colorSearch", type=str))
@@ -758,6 +768,7 @@ class Window(QMainWindow):
             "segments": self.segments.list,
             "censorships": self.censorships.list,
             "poses": self.poses.list,
+            "depth": self.depth.list,
             "audio": self.audio.list,
             "overlays": self.overlays.list,
             "colors": self.color_filters.list,
@@ -795,6 +806,8 @@ class Window(QMainWindow):
         s.setValue("session/overlaySearch", self.overlays.search.text())
         s.setValue("session/includedOverlays", sorted(self.overlays.included))
         s.setValue("session/excludedOverlays", sorted(self.overlays.excluded))
+        s.setValue("session/includedDepth", sorted(self.depth.included))
+        s.setValue("session/excludedDepth", sorted(self.depth.excluded))
         s.setValue("session/includedPoses", sorted(self.poses.included))
         s.setValue("session/excludedPoses", sorted(self.poses.excluded))
         s.setValue("session/colorSearch", self.color_filters.search.text())
@@ -1291,6 +1304,10 @@ class Window(QMainWindow):
                 excluded_audio=self.audio.media(self.audio.excluded),
                 included_overlays=self.overlays.media(self.overlays.included) if self.overlays.included else None,
                 excluded_overlays=self.overlays.media(self.overlays.excluded),
+                included_depth=frozenset(self.depth.included),
+                excluded_depth=frozenset(self.depth.excluded),
+                depth_distance=self.depth.distance.value(),
+                show_depth=self.tabs.currentWidget() is self.depth,
                 included_poses=frozenset(self.poses.included),
                 excluded_poses=frozenset(self.poses.excluded),
                 pose_distance=self.poses.distance.value() / 100,
@@ -1323,7 +1340,7 @@ class Window(QMainWindow):
             self.queryRequested.emit(self.active, query)
             return query
 
-    def show_results(self, stop, query, items, group_index, groups, pose_groups, skin_summary, hair_index):
+    def show_results(self, stop, query, items, group_index, groups, pose_groups, skin_summary, hair_index, depth_groups):
         if stop is not self.stop:
             return
         if query is not self.latest_query:
@@ -1340,6 +1357,9 @@ class Window(QMainWindow):
             self.publishing_pack = False
             if not self.pack_job.waiting:
                 self.finish_pack()
+        if depth_groups is not None and depth_groups is not self.depth.groups:
+            self.depth.set_groups(depth_groups)
+            self.update_filter_tabs()
         if pose_groups is not None and pose_groups is not self.poses.groups:
             self.poses.set_groups(pose_groups)
             self.update_filter_tabs()
@@ -1945,6 +1965,7 @@ class Window(QMainWindow):
         self.overlays.sensitivity.setValue(35)
         self.censorships.confidence.setValue(35)
         self.labels.confidence.setValue(35)
+        self.depth.distance.setValue(DEFAULT_DEPTH_DISTANCE)
         self.poses.distance.setValue(12)
         self.poses.timer.stop()
         self.color_filters.distance.setValue(12)
@@ -2113,6 +2134,7 @@ class Window(QMainWindow):
         self.settings.setValue("audio/threshold", self.audio.threshold.value())
         self.settings.setValue("overlays/sensitivity", self.overlays.sensitivity.value())
         self.settings.setValue("poses/model", self.poses.detector.currentData())
+        self.settings.setValue("depth/distance", self.depth.distance.value())
         self.settings.setValue("poses/distance", self.poses.distance.value())
         self.settings.setValue("labels/enabled", self.labels.enabled)
         self.settings.setValue("segments/models", sorted(self.labels.segment_models))

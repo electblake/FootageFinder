@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-23
+
+### Added
+
+- Added the Depth filter for still images. Group photos by estimated distance and the layout of near and far surfaces, then adjust Depth distance to split or merge groups using saved profiles.
+- Added Auto Detect Depth in Sources and a Depth checkbox under View > Filters.
+
 ## [0.49.0] - 2026-12-23
 
 ### Added

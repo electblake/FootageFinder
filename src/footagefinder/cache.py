@@ -23,6 +23,7 @@ TABLES = {
     "Skin tone samples": ("skin_faces", "skin_runs", "skin_portraits", "skin_frames"),
     "Censorship detections": ("censorship_previews", "censorship_runs"),
     "Pose detections": ("pose_frames",),
+    "Depth profiles": ("depth_profiles",),
     "Audio detections": ("audio_runs",),
     "Overlay detections": ("overlay_runs",),
 }

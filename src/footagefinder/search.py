@@ -9,6 +9,7 @@ import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
 from sklearn.cluster import DBSCAN
 
+from .depth import DEFAULT_DEPTH_DISTANCE, MODEL as DEPTH_MODEL, PROFILE_VERSION, DepthTree
 from .quality import QualityFilter, video_keys
 from .hair import nearest_shade
 from .skin_tones import filter_skin_options, match_color, overlap
@@ -71,6 +72,10 @@ class Query:
     excluded_poses: frozenset[str] = frozenset()
     pose_distance: float = 0.12
     show_poses: bool = field(default=False, compare=False)
+    included_depth: frozenset[str] = frozenset()
+    excluded_depth: frozenset[str] = frozenset()
+    depth_distance: int = DEFAULT_DEPTH_DISTANCE
+    show_depth: bool = field(default=False, compare=False)
     included_hair: frozenset[str] = frozenset()
     excluded_hair: frozenset[str] = frozenset()
     skin_threshold: float = 0.0
@@ -229,16 +234,20 @@ class Batch:
                 JOIN video_samples USING(media) ORDER BY media,segment"""):
             sample_times[media].append(seconds)
         rows = db.execute("""SELECT files.*,m.kind,m.width,m.height,m.duration,m.thumb,
-                m.features,m.palette,e.codec,e.fps,e.bitrate,a.scores,
+                d.profile AS depth_profile,m.features,m.palette,e.codec,e.fps,e.bitrate,a.scores,
                 CASE WHEN m.kind='Video' THEN
                     (SELECT count(*) FROM video_frames WHERE media=m.id)
                 END AS saved_frames
                 FROM scope JOIN files USING(path) JOIN media m ON files.media=m.id
                 LEFT JOIN video_encoding e ON e.media=m.id
-                LEFT JOIN audio_runs a ON a.media=m.id""")
+                LEFT JOIN audio_runs a ON a.media=m.id
+                LEFT JOIN depth_profiles d ON d.media=m.id AND d.model=? AND d.version=?""",
+                          (DEPTH_MODEL, PROFILE_VERSION))
         for row in rows:
             item = dict(row)
             media = item["media"]
+            if item["depth_profile"] is not None:
+                item["depth_profile"] = tuple(np.frombuffer(item["depth_profile"], np.float32))
             scores = item.pop("scores")
             item["hair"] = tuple(hair[media])
             item["audio"] = json.loads(scores) if scores is not None else None
@@ -491,6 +500,7 @@ class PoseGroups:
 class Library(Batch):
     def __init__(self, db, distance=DEFAULT_DISTANCE, *, grouping_started=None, segment_models=()):
         super().__init__(db, segment_models)
+        self.depth_tree = self.depth_groups = self.depth_distance = None
         self.group_params = None
         self.group_index = None
         self.pose_tree = self.pose_groups = None
@@ -506,6 +516,10 @@ class Library(Batch):
             for item in batch.items if item["path"] in self.by_path
         ]
         self.by_path.update((item["path"], item) for item in batch.items)
+        if any(i["depth_profile"] is not None for i in batch.items) or any(
+            old["depth_profile"] is not None for old, _ in replaced
+        ):
+            self.depth_tree = self.depth_groups = self.depth_distance = None
         self.features.update(batch.features)
         self.update_tags(batch.items)
         if batch.pose_index or any(old["poses"] for old, _ in replaced):
@@ -731,6 +745,17 @@ class Library(Batch):
             and q.excluded_colors.isdisjoint(i["color_keys"])
             and all(t in i["search"] for t in terms)
         ]
+        if q.show_depth or q.included_depth or q.excluded_depth:
+            if self.depth_tree is None:
+                self.depth_tree = DepthTree(self.items)
+            if self.depth_distance != q.depth_distance:
+                self.depth_groups = self.depth_tree.cut(q.depth_distance, self.items)
+                self.depth_distance = q.depth_distance
+            by_media, _ = self.depth_groups
+            excluded = {by_media[k] for k in q.excluded_depth if k in by_media}
+            included = {by_media[k] for k in q.included_depth if k in by_media} - excluded
+            items = [i for i in items if by_media.get(str(i["media"])) not in excluded
+                     and (not included or by_media.get(str(i["media"])) in included)]
         if q.show_poses or q.included_poses or q.excluded_poses:
             # Scope the pose list to every other filter so multiple poses remain selectable.
             files = Counter(i["media"] for i in items if i["poses"])

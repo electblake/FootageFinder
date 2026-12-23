@@ -233,6 +233,18 @@ class ScanTasks:
         return {label: (score, self._catalog.censorship_preview(image, box))
                 for label, (score, box) in hits.items()}
 
+    @cached_property
+    def depth_model(self):
+        from .depth import load_depth_model
+
+        return load_depth_model(self.data)
+
+    @timed
+    def depth(self, path):
+        from .depth import infer_profile
+
+        return infer_profile(self.depth_model, self.pixels(path, None))
+
     def configure_overlays(self, templates):
         from .overlays import Matcher
 
@@ -340,6 +352,6 @@ ScanManager.register(
     "tasks", ScanTasks,
     exposed=("cancel", "clear_memory", "timings", "next_samples", "detect",
              "discover", "stat", "digest", "encoding", "preview", "image", "sample",
-             "audio", "censorships", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces",
+             "depth", "audio", "censorships", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces",
              "skin_tones", "hair", "configure_detector", "set_label_threshold"),
 )

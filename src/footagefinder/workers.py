@@ -483,7 +483,7 @@ class Grouper(QObject):
 class Worker(QObject):
     scan_published = Signal(object)
     loaded = Signal(object, object, object, object, object, object, object, object, int, object, object, int, object)
-    results = Signal(object, object, object, object, object, object, object, object)
+    results = Signal(object, object, object, object, object, object, object, object, object)
     cluster = Signal(object, object)
     grouping = Signal(object, object, int)
     grouped_count = Signal(object, int, bool)
@@ -598,7 +598,7 @@ class Worker(QObject):
             index = self.library.group_index
             self.results.emit(
                 stop, query, items, index, self.library.groups if index is not None else None,
-                self.library.pose_groups, self.library.skin_summary, self.library.hair_index,
+                self.library.pose_groups, self.library.skin_summary, self.library.hair_index, self.library.depth_groups,
             )
 
     @Slot()
