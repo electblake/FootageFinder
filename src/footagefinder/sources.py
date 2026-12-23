@@ -195,10 +195,10 @@ class SourceFolders(QDockWidget):
             "Load photos and videos, previews, colors and visual similarity data. "
             "Automatic detection skips previously processed photos and video frames."
         )
-        layout.addWidget(self.refresh_media)
+        dock_layout.addWidget(self.refresh_media)
         self.stop = QPushButton("Stop")
         self.stop.setEnabled(False)
-        layout.addWidget(self.stop)
+        dock_layout.addWidget(self.stop)
         layout.addWidget(self.show_all)
         self.scroll.setWidget(controls)
         self.split.setSizes([self.roots.sizeHint().height(), controls.sizeHint().height()])

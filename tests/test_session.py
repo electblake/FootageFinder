@@ -2170,7 +2170,7 @@ os._exit(9)
             self.assertEqual((faces.text(), labels.text()), ("Auto Detect Faces", "Auto Detect Labels"))
             poses = w.sources.auto_poses
             self.assertEqual(poses.text(), "Auto Detect Poses")
-            self.assertEqual(layout.indexOf(faces), layout.indexOf(w.sources.refresh_media) - 3 - len(w.sources.auto_detectors))
+            self.assertEqual(layout.indexOf(faces), layout.indexOf(w.sources.show_all) - 3 - len(w.sources.auto_detectors))
             self.assertEqual(layout.indexOf(labels), layout.indexOf(faces) + 1)
             self.assertEqual(layout.indexOf(poses), layout.indexOf(labels) + 1)
             for offset, (key, checkbox) in enumerate(w.sources.auto_detectors.items(), 1):
@@ -2415,6 +2415,8 @@ os._exit(9)
             QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, handle.mapFromGlobal(target))
             self.app.processEvents()
 
+        buttons = (panel.refresh_media, panel.stop)
+        positions = [button.mapToGlobal(QPoint()) for button in buttons]
         original = panel.roots.height()
         drag(180)
         self.assertGreater(panel.roots.height(), original)
@@ -2423,6 +2425,8 @@ os._exit(9)
         bar.setValue(bar.maximum())
         viewport = panel.scroll.viewport()
         self.assertTrue(viewport.rect().contains(panel.show_all.mapTo(viewport, panel.show_all.rect().center())))
+        self.assertEqual([button.mapToGlobal(QPoint()) for button in buttons], positions)
+        self.assertTrue(all(button.isVisible() for button in buttons))
         drag(-500)
         self.assertLess(panel.roots.height(), original)
         self.assertFalse(bar.isVisible())
@@ -2497,9 +2501,10 @@ os._exit(9)
             self.assertEqual(w.dockWidgetArea(w.sources), Qt.LeftDockWidgetArea)
             self.assertEqual(w.sources.findChildren(QPushButton), [w.sources.refresh_media, w.sources.stop])
             self.assertFalse(w.sources.stop.isEnabled())
-            source_layout = w.sources.scroll.widget().layout()
-            self.assertIs(source_layout.itemAt(source_layout.count() - 3).widget(), w.sources.refresh_media)
+            source_layout = w.sources.widget().layout()
+            self.assertIs(source_layout.itemAt(source_layout.count() - 2).widget(), w.sources.refresh_media)
             for panel, action in (
+                (w.sources.widget(), w.sources.stop),
                 (w.sources.scroll.widget(), w.sources.show_all),
                 (w.tabs.widget(0), w.run_casting),
                 (w.labels, w.labels.run_all),
@@ -3906,6 +3911,31 @@ os._exit(9)
         self.assertEqual(w.color_filters.distance.value(), 12)
         self.assertTrue(w.segments.ignore.isChecked())
         self.assertFalse(w.tabs.isTabVisible(5))
+
+    def test_view_filter_visibility_controls_auto_detect_checkboxes(self):
+        w = self.open_window([str(self.sample_library())])
+        actions = {action.text(): action for action in w.filter_menu.actions()}
+        checks = {"Casting": w.sources.auto_faces, "Labels": w.sources.auto_labels,
+                  "Poses": w.sources.auto_poses, "Depth": w.sources.auto_detectors["depth"],
+                  "Hair Color": w.sources.auto_detectors["hair"], "Skin Tones": w.sources.auto_detectors["skin_tones"],
+                  "Segments": w.sources.auto_detectors["segments"], "Audio": w.sources.auto_detectors["audio"],
+                  "Overlays": w.sources.auto_detectors["overlays"], "Censorships": w.sources.auto_detectors["censorships"]}
+        w.sources.auto_faces.setChecked(True)
+        for name, checkbox in checks.items():
+            action = actions[name]
+            action.setChecked(False)
+            self.assertTrue(checkbox.isHidden(), name)
+            action.setChecked(True)
+            self.assertFalse(checkbox.isHidden(), name)
+        actions["Casting"].setChecked(False)
+        w.close()
+        w = self.open_window([])
+        self.assertTrue(w.sources.auto_faces.isHidden())
+        self.assertTrue(w.sources.auto_faces.isChecked())
+        self.assertFalse(w.sources.auto_labels.isHidden())
+        next(action for action in w.filter_menu.actions() if action.text() == "Casting").trigger()
+        self.assertFalse(w.sources.auto_faces.isHidden())
+        self.assertTrue(w.sources.auto_faces.isChecked())
 
     def test_filter_tab_order(self):
         w = self.open_window([str(self.sample_library())])

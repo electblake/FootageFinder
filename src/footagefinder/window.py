@@ -418,6 +418,12 @@ class Window(QMainWindow):
         )
         self.auto_panels = {"depth": self.depth, "hair": self.hair, "skin_tones": self.skin_tones, "segments": self.segments, "audio": self.audio,
                             "overlays": self.overlays, "censorships": self.censorships}
+        self.auto_checkboxes = {panel: self.sources.auto_detectors[key] for key, panel in self.auto_panels.items()}
+        self.auto_checkboxes.update({
+            self.casting_panel: self.sources.auto_faces,
+            self.labels: self.sources.auto_labels,
+            self.poses: self.sources.auto_poses,
+        })
         for panel in self.auto_panels.values():
             panel.changed.connect(self.update_auto_detectors)
         self.update_auto_detectors()
@@ -680,6 +686,8 @@ class Window(QMainWindow):
     def show_filter_tab(self, panel, visible):
         index = self.tabs.indexOf(panel)
         self.tabs.setTabVisible(index, visible)
+        if panel in self.auto_checkboxes:
+            self.auto_checkboxes[panel].setVisible(visible)
         if visible and not self.tabs.isTabVisible(self.tabs.currentIndex()):
             self.tabs.setCurrentIndex(index)
         self.tabs.setVisible(any(self.tabs.isTabVisible(i) for i in range(self.tabs.count())))

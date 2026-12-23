@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.51.1] - 2026-12-23
+
+### Changed
+
+- Matched Auto Detect checkbox visibility to the filter tabs selected in View. Hiding a tab preserves its scan preference.
+- Fixed Refresh Media and Stop at the bottom of Source folders so both buttons stay accessible when the settings scroll.
+
 ## [0.51.0] - 2026-12-23
 
 ### Added
