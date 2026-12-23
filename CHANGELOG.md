@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.3] - 2026-12-23
+
+### Fixed
+
+- Fixed CUDA initialization for censorship detectors stored in the censorship model library. These detectors now use the shared GPU runtime.
+
 ## [0.43.2] - 2026-12-23
 
 ### Fixed
