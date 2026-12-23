@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.1] - 2026-12-23
+
+### Fixed
+
+- Restored the Launch FootageFinder checkbox on the last page of Windows Setup. It opens the installed shortcut and remembers your choice.
+- Included censorship matches at the exact minimum confidence. Filter thumbnails use the strongest available crop that meets the cutoff, including when other frames have scores only.
+- Prevented thumbnail padding from displaying unrelated pixels for detections wholly outside the frame.
+
 ## [0.44.0] - 2026-12-23
 
 ### Added
