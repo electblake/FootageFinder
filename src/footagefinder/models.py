@@ -4,7 +4,7 @@ import os
 import subprocess
 import sys
 from ast import literal_eval
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache, cached_property
 from pathlib import Path
 from shutil import copyfile
@@ -17,7 +17,7 @@ import onnxruntime as ort
 import win32event
 from PIL import Image, ImageOps
 
-from .skin_tones import Sampling, sample_faces
+from .skin_tones import Sampling, overlap, sample_faces
 
 DEFAULT_FACE_CONFIDENCE = 0.55
 FACE_MODELS = Path.home() / ".insightface/models/buffalo_l"
@@ -241,6 +241,29 @@ class Models:
     def face_segments(self, rgb, model, sampling=Sampling()):
         if model != self.active_model:
             self.load_detector(model)
+        segments, samples = self.measure_face_segments(rgb, sampling)
+        phones = [box for label, _, box in segments if label == "Phone"]
+        for i, sample in enumerate(samples):
+            if sample.count >= sampling.minimum:
+                continue
+            # Resolve an undersampled face at the model's full input resolution.
+            x, y, w, h = sample.box
+            if any(px <= x + w / 2 <= px + pw and py <= y + h / 2 <= py + ph
+                   for px, py, pw, ph in phones):
+                continue
+            left, top = max(0, x - w // 2), max(0, y - h // 2)
+            crop = rgb[top:y + h + h // 2, left:x + w + w // 2]
+            # A close crop can cut off the phone that obscured the original face.
+            excluded = [(px - left, py - top, pw, ph) for px, py, pw, ph in phones]
+            _, detailed = self.measure_face_segments(crop, sampling, excluded)
+            local_box = (x - left, y - top, w, h)
+            matched = max(detailed, key=lambda face: overlap(local_box, face.box), default=None)
+            if matched is not None and overlap(local_box, matched.box) >= .5:
+                cx, cy, cw, ch = matched.box
+                samples[i] = replace(matched, box=(cx + left, cy + top, cw, ch), score=sample.score)
+        return segments, samples
+
+    def measure_face_segments(self, rgb, sampling, excluded=()):
         image, scale, offset = letterbox(rgb, True)
         rows, prototypes = infer(self.yolo, image / 255)
         detections = [
@@ -248,7 +271,7 @@ class Models:
             if detection[0] == "Face" or detection[1] >= .35
         ]
         segments = [(label, score, box) for label, score, box, _ in detections]
-        return segments, list(sample_faces(rgb, detections, prototypes[0], scale, offset, sampling))
+        return segments, list(sample_faces(rgb, detections, prototypes[0], scale, offset, sampling, excluded))
 
     def poses(self, rgb, model):
         if model != self.active_pose_model:

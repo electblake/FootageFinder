@@ -24,6 +24,30 @@ def codes(sample):
 
 
 class SkinTests(unittest.TestCase):
+    def test_refined_face_keeps_source_coordinates_and_identity(self):
+        model = Models(DATA)
+        model.active_model = SKIN_MODEL
+        image = np.zeros((120, 160, 3), np.uint8)
+        sparse = SkinSample(None, .7, None, (80, 60, 24, 30), b"", 3, "Too few usable facial pixels")
+        detailed = SkinSample((180, 133, 120), .8, b"", (12, 15, 24, 30), b"", 32, "")
+        neighbor = SkinSample((150, 101, 90), .95, b"", (0, 0, 12, 10), b"", 15, "")
+        with patch.object(model, "measure_face_segments", side_effect=[
+            ([], [sparse]), ([], [neighbor, detailed])
+        ]) as measure:
+            _, (result,) = model.face_segments(image, SKIN_MODEL)
+        self.assertEqual(measure.call_args.args[0].shape, (60, 48, 3))
+        self.assertEqual(result.box, sparse.box)
+        self.assertEqual(result.rgb, detailed.rgb)
+        self.assertEqual(result.score, sparse.score)
+        phone = ("Phone", .9, sparse.box)
+        with patch.object(model, "measure_face_segments", return_value=([phone], [sparse])) as measure:
+            self.assertEqual(model.face_segments(image, SKIN_MODEL)[1], [sparse])
+            measure.assert_called_once()
+        with patch.object(model, "measure_face_segments", side_effect=[
+            ([], [sparse]), ([], [neighbor])
+        ]):
+            self.assertEqual(model.face_segments(image, SKIN_MODEL)[1], [sparse])
+
     def test_one_closest_tone_for_every_color(self):
         self.assertEqual(match_color((205, 161, 143)), "Medium Neutral")
         self.assertEqual(match_color((183, 150, 136)), "Medium Olive")
@@ -74,6 +98,9 @@ class SkinTests(unittest.TestCase):
             return list(sample_faces(rgb, detections, prototype, 2, (0, 160),
                                      Sampling(.35, minimum)))[0]
 
+        covered = list(sample_faces(rgb, detections, prototype, 2, (0, 160),
+                                    Sampling(), [(90, 20, 120, 130)]))
+        self.assertIsNone(covered[0].rgb)
         before = sample()
         self.check_pixels(rgb, before)
         mask = codes(before)

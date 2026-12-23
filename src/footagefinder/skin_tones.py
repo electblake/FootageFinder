@@ -60,7 +60,7 @@ def to_lab(colors):
 CHART_LAB = to_lab([[int(color[i:i + 2], 16) for i in (1, 3, 5)] for color in SWATCHES.values()])
 
 
-SAMPLE_VERSION = 3
+SAMPLE_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -107,11 +107,15 @@ def facial_regions(mask):
     return regions
 
 
-def sample_faces(rgb, detections, prototypes, scale, offset, sampling):
+def sample_faces(rgb, detections, prototypes, scale, offset, sampling, excluded=()):
     height, width = rgb.shape[:2]
     x, y = offset
     faces = []
     coverage = np.zeros((height, width), np.uint16)
+    for bx, by, bw, bh in excluded:
+        left, top = max(0, int(np.floor(bx))), max(0, int(np.floor(by)))
+        right, bottom = max(0, int(np.ceil(bx + bw))), max(0, int(np.ceil(by + bh)))
+        coverage[top:bottom, left:right] = 1
     for label, score, box, (coefficients, _, _) in detections:
         if label not in {"Face", "Hair", "Outfit", "Phone", "Hand", "Neck"}:
             continue
