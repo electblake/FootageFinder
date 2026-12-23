@@ -37,7 +37,7 @@ class SkinTests(unittest.TestCase):
 
     def test_chart_and_rotated_photo(self):
         model = Models(DATA)
-        sheet = Image.open(Path(__file__).parents[1] / "src/footagefinder/skin-tone-portraits.jpg")
+        sheet = Image.open(Path(__file__).with_name("skin-tone-portraits.jpg"))
         self.addCleanup(sheet.close)
         for i, expected in [(12, "Medium Warm"), (13, "Medium Neutral"),
                             (14, "Medium Olive"), (19, "Dark Cool")]:

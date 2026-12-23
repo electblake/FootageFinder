@@ -1,9 +1,7 @@
-from pathlib import Path
-
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QSlider, QSpinBox,
+    QDoubleSpinBox, QFormLayout, QHBoxLayout, QPushButton, QSlider, QSpinBox,
+    QToolButton, QWidget,
 )
 
 from .grid import thumbnail
@@ -14,32 +12,27 @@ from .skin_tones import CHART_ALIASES, MAX_DISTANCE, SWATCHES, TIE_MARGIN, Sampl
 class SkinTones(FilterPanel):
     def __init__(self, preference):
         super().__init__("skin tone")
-        sheet = QPixmap(str(Path(__file__).with_name("skin-tone-portraits.jpg")))
-        self.portraits = {}
-        # The sheet preserves each chart row's crop proportions at twice display size.
-        widths = (115, 118, 130, 139)
-        for i, (name, color) in enumerate(SWATCHES.items()):
-            row, column = divmod(i, 6)
-            width = widths[row]
-            portrait = QPixmap(width, 194)
-            portrait.fill(QColor(color))
-            with QPainter(portrait) as painter:
-                painter.drawPixmap(0, 0, sheet.copy(column * 140, row * 176, width, 176))
-            portrait.setDevicePixelRatio(2)
-            self.portraits[name] = portrait
-        self.list.setIconSize(QSize(70, 97))
-        self.list.setUniformItemSizes(False)
         actions = QHBoxLayout()
         self.run_all = QPushButton("Detect Skin Tones")
         self.manage = QPushButton("Manage YOLO")
         actions.addWidget(self.run_all)
         actions.addWidget(self.manage)
         self.layout().insertLayout(0, actions)
-        self.show_unmatched = QCheckBox("Show unmatched skin tones")
-        self.show_unmatched.toggled.connect(self.populate)
-        self.layout().insertWidget(2, self.show_unmatched)
-        form = QFormLayout()
-        self.layout().insertLayout(1, form)
+        self.options = QToolButton()
+        self.options.setText("Options")
+        self.options.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.options.setArrowType(Qt.RightArrow)
+        self.options.setCheckable(True)
+        self.layout().insertWidget(1, self.options)
+        self.fields = QWidget()
+        self.fields.hide()
+        self.layout().insertWidget(2, self.fields)
+        self.options.toggled.connect(self.fields.setVisible)
+        self.options.toggled.connect(
+            lambda opened: self.options.setArrowType(Qt.DownArrow if opened else Qt.RightArrow)
+        )
+        form = QFormLayout(self.fields)
+        form.setContentsMargins(0, 0, 0, 0)
         line = QHBoxLayout()
         self.maximum = QDoubleSpinBox()
         self.maximum.setRange(0, 100)
@@ -62,7 +55,6 @@ class SkinTones(FilterPanel):
         form.addRow("Near-tie margin", self.margin)
         self.maximum.valueChanged.connect(self.changed)
         self.margin.valueChanged.connect(self.changed)
-        form.addRow(QLabel("Sampling · run Detect again to apply"))
         self.confidence = QDoubleSpinBox()
         self.confidence.setRange(.01, .99)
         self.confidence.setSingleStep(.05)
@@ -72,6 +64,8 @@ class SkinTones(FilterPanel):
         self.minimum.setRange(1, 1000000)
         self.minimum.setValue(preference("skin/minimum", Sampling.minimum))
         form.addRow("Min. usable pixels", self.minimum)
+        for control in (self.confidence, self.minimum):
+            control.setToolTip("Run Detect Skin Tones again to apply this setting.")
         self.set_matches({}, {})
 
     def sampling(self):
@@ -87,18 +81,14 @@ class SkinTones(FilterPanel):
 
     def set_matches(self, counts, portraits):
         self.matched_portraits = portraits
-        tones = sorted(SWATCHES, key=lambda tone: -counts.get(tone, 0))
-        self.set_index({tone: counts.get(tone, 0) for tone in tones})
+        self.index = dict(sorted(counts.items(), key=lambda pair: (-pair[1], pair[0])))
+        self.populate()
 
     def visible_keys(self):
-        if self.show_unmatched.isChecked():
-            return self.index
-        return (tone for tone, count in self.index.items() if count > 0 or tone in self.included or tone in self.excluded)
+        return (tone for tone, count in self.index.items() if count > 0)
 
     def caption(self, key):
-        color = SWATCHES[key]
-        rgb = ", ".join(str(int(color[i:i + 2], 16)) for i in (1, 3, 5))
-        return f"{key} ({self.index[key]})\n{color}  ·  RGB {rgb}"
+        return f"{key} ({self.index[key]})"
 
     def search_text(self, key):
         category, _ = key.rsplit(" ", 1)
@@ -107,5 +97,3 @@ class SkinTones(FilterPanel):
     def decoration(self, key):
         if key in self.matched_portraits:
             return thumbnail(self.matched_portraits[key])
-        if not self.index[key]:
-            return self.portraits[key]

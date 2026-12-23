@@ -1,6 +1,6 @@
 # Skin Tones measurement check
 
-CPU run with the bundled portrait sheet, YOLO Human Parsing and the installed five-point landmark detector. Each row uses six 176-pixel-high crops with widths of 115, 118, 130 and 139 pixels by row. The chart colors agree with the original RGB table. The original column below is a separate check on the full-resolution chart using the central forehead and both cheeks.
+CPU run with the test portrait sheet, YOLO Human Parsing and the installed five-point landmark detector. Each row uses six 176-pixel-high crops with widths of 115, 118, 130 and 139 pixels by row. The chart colors agree with the original RGB table. The original column below is a separate check on the full-resolution chart using the central forehead and both cheeks.
 
 The old ellipses were positioned from the mask bounds. Lower hairlines and longer masks shifted the patches onto brows and the lower face. The new measurements use eye and mouth positions on a padded face crop. The parser mask is unpadded and mapped back to oriented source pixels before sampling. Regions overlapping another face or detected obstructions are excluded. The stored region map identifies the pixels retained after brightness trimming. The measurement is their channel-wise median in RGB, converted to CIELAB for ΔE76 ranking.
 
