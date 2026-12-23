@@ -148,6 +148,8 @@ def censorship_preview(rgb, box):
         return None
     x, y, w, h = box
     height, width = rgb.shape[:2]
+    if min(width, x + w) <= max(0, x) or min(height, y + h) <= max(0, y):
+        return None
     left, top = max(0, floor(x - .2 * w)), max(0, floor(y - .2 * h))
     right, bottom = min(width, ceil(x + 1.2 * w)), min(height, ceil(y + 1.2 * h))
     if right <= left or bottom <= top:
@@ -439,7 +441,7 @@ class Detections:
         elif name == "censorships":
             key = items[0].media, catalog.censorship_model, items[0].seconds
             scores = {label: score for label, (score, _) in results.items()}
-            db.execute("INSERT OR REPLACE INTO censorship_runs VALUES(?,?,?,?,1)", (*key, json.dumps(scores)))
+            db.execute("INSERT OR REPLACE INTO censorship_runs VALUES(?,?,?,?,2)", (*key, json.dumps(scores)))
             db.executemany("INSERT INTO censorship_previews VALUES(?,?,?,?,?)",
                            ((*key, label, thumb) for label, (_, thumb) in results.items()))
         elif name == "overlays":
@@ -902,7 +904,7 @@ class Catalog:
                 UNION SELECT 0 WHERE NOT ?)
             SELECT seconds,NULL FROM frames EXCEPT
             SELECT seconds,NULL FROM censorship_runs r WHERE media=? AND model=?
-                AND has_previews=1""",
+                AND (has_previews>=2 OR (has_previews=1 AND scores='{}'))""",
             (media, video, video, media, self.censorship_model),
         )
 

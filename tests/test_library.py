@@ -12,7 +12,7 @@ import av
 import numpy as np
 from PIL import Image
 
-from footagefinder.catalog import DATA, Catalog, discover, features, segment_frame, video_encoding
+from footagefinder.catalog import DATA, Catalog, censorship_preview, discover, features, segment_frame, video_encoding
 from footagefinder.models import Models, OBJECT_MODEL, YoloRun, export_detector
 from footagefinder.search import Library, PoseTree, Query
 
@@ -48,6 +48,11 @@ def write_clip(path, sticker=None, size=(160, 120)):
 
 
 class LibraryTest(unittest.TestCase):
+    def test_censorship_crop_requires_visible_detection_before_padding(self):
+        rgb = np.zeros((40, 80, 3), dtype=np.uint8)
+        self.assertIsNone(censorship_preview(rgb, (-21, 5, 20, 10)))
+        self.assertEqual(Image.open(BytesIO(censorship_preview(rgb, (-1, 5, 20, 10)))).size, (23, 14))
+
     def test_censorship_detector_uses_shared_cuda_runtime(self):
         data = Path(self.enterContext(TemporaryDirectory()))
         model = "censorships/kitsumed-yolo11m.onnx"

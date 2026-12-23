@@ -249,16 +249,23 @@ class Batch:
 
     def load_censorships(self, db):
         detections = defaultdict(lambda: defaultdict(dict))
+        for media, model, label, score in db.execute("""
+                SELECT media,model,entry.key,max(entry.value)
+                FROM censorship_runs JOIN active_frames USING(media,seconds), json_each(scores) entry
+                GROUP BY media,model,entry.key"""):
+            detections[media][model][label] = score
+        crops = defaultdict(dict)
+        # SQLite takes the thumbnail from the row that supplies the maximum.
         for media, model, label, score, thumb in db.execute("""
-                SELECT r.media,r.model,entry.key,max(entry.value),p.thumb
-                FROM censorship_runs r JOIN active_frames USING(media,seconds)
-                JOIN json_each(r.scores) AS entry
-                LEFT JOIN censorship_previews p ON (p.media,p.model,p.seconds,p.label)
-                    =(r.media,r.model,r.seconds,entry.key)
-                GROUP BY r.media,r.model,entry.key"""):
-            detections[media][model][label] = score, thumb
+                SELECT p.media,p.model,p.label,max(entry.value),p.thumb
+                FROM censorship_previews p JOIN active_frames USING(media,seconds)
+                JOIN censorship_runs r USING(media,model,seconds)
+                JOIN json_each(r.scores) entry ON entry.key=p.label
+                WHERE p.thumb IS NOT NULL GROUP BY p.media,p.model,p.label"""):
+            crops[media][model, label] = score, thumb
         for item in self.items:
             item["censorships"] = dict(detections[item["media"]])
+            item["censorship_crops"] = crops[item["media"]]
 
     def load_poses(self, db):
         poses = defaultdict(dict)
@@ -340,9 +347,12 @@ class Batch:
             self.count_labels(self.label_index, item["detections"], item["thumb"])
             for model, hits in item["censorships"].items():
                 index = self.censorship_indexes.setdefault(model, {})
-                for label, (score, thumb) in hits.items():
-                    self.count_label(index, label, score, thumb)
-                    index[label].setdefault("scores", []).append(score)
+                for label, score in hits.items():
+                    entry = index.setdefault(label, {"scores": [], "preview_score": 0, "thumb": None})
+                    entry["scores"].append(score)
+                    crop = item["censorship_crops"].get((model, label))
+                    if crop and crop[0] > entry["preview_score"]:
+                        entry["preview_score"], entry["thumb"] = crop
             for model, scores in item["segments"].items():
                 self.count_labels(self.segment_indexes.setdefault(model, {}), scores, item["thumb"])
 
@@ -484,7 +494,13 @@ class Library(Batch):
         self.quality_counts.update(batch.quality_counts)
         self.merge_counts(self.label_index, batch.label_index)
         for model, index in batch.censorship_indexes.items():
-            self.merge_counts(self.censorship_indexes.setdefault(model, {}), index)
+            target = self.censorship_indexes.setdefault(model, {})
+            for label, entry in index.items():
+                if label in target:
+                    previous = target[label]
+                    best = max((previous, entry), key=lambda hit: hit["preview_score"])
+                    entry = dict(best, scores=previous["scores"] + entry["scores"])
+                target[label] = entry
         for model, index in batch.segment_indexes.items():
             self.merge_counts(self.segment_indexes.setdefault(model, {}), index)
 
@@ -495,8 +511,6 @@ class Library(Batch):
                 previous = target[label]
                 merged = dict(max((entry, previous), key=lambda e: e["score"]),
                               count=previous["count"] + entry["count"])
-                if "scores" in entry:
-                    merged["scores"] = previous["scores"] + entry["scores"]
                 entry = merged
             target[label] = entry
 
@@ -646,10 +660,10 @@ class Library(Batch):
             )
             and q.excluded_labels.isdisjoint(i["objects"])
             and (not q.included_censorships or any(
-                score > q.censorship_confidence and label in q.included_censorships
-                for label, (score, _) in i["censorships"].get(q.censorship_model, {}).items()))
-            and not any(score > q.censorship_confidence and label in q.excluded_censorships
-                        for label, (score, _) in i["censorships"].get(q.censorship_model, {}).items())
+                score >= q.censorship_confidence and label in q.included_censorships
+                for label, score in i["censorships"].get(q.censorship_model, {}).items()))
+            and not any(score >= q.censorship_confidence and label in q.excluded_censorships
+                        for label, score in i["censorships"].get(q.censorship_model, {}).items())
             and (not q.included_segments or not q.included_segments.isdisjoint(
                 i["segments"].get(q.segment_model, ())
             ))

@@ -2623,6 +2623,9 @@ os._exit(9)
         self.assertEqual(len(matches), 2)
         self.assertEqual(panel.confidence.value(), 35)
         panel.toggle("Pixelation", False)
+        panel.confidence.setValue(80)
+        self.assertEqual(panel.caption("Pixelation"), "Pixelation (1)")
+        self.wait_for(lambda: len(w.grid.cards.items) == 1)
         panel.confidence.setValue(85)
         self.wait_for(lambda: not w.grid.cards.items)
         self.assertEqual(panel.caption("Pixelation"), "Pixelation (0)")
@@ -2670,11 +2673,17 @@ os._exit(9)
         w.sources.frame_count.setValue(3)
         with patch("footagefinder.catalog.Models") as models:
             detect = models.return_value.objects
-            detect.return_value = [("Blur", 0.8, None)]
+            detect.side_effect = [
+                [("Blur", 0.95, None)], [("Blur", 0.8, (0, 0, 20, 10))], []
+            ]
             panel.run_all.click()
             self.wait_for(lambda: not w.scanning and "Blur" in panel.index)
             self.assertEqual(detect.call_count, 3)
             self.assertEqual(panel.caption("Blur"), "Blur (1)")
+            self.assertEqual(Image.open(BytesIO(panel.index["Blur"]["thumb"])).size, (24, 12))
+            panel.confidence.setValue(85)
+            self.assertEqual(panel.caption("Blur"), "Blur (1)")
+            self.assertIsNone(panel.decoration("Blur"))
 
     def test_segment_detection_and_filters(self):
         self.use_local_tasks()
