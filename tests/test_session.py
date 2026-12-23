@@ -654,7 +654,7 @@ class SessionTest(unittest.TestCase):
         w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
         w.sources.remove_folder()
         self.assertEqual(titles(), {"blue.png", "green.png"})
-        w.show_results(old_stop, old_query, old_items, None, None, None, ({}, {}))
+        w.show_results(old_stop, old_query, old_items, None, None, None, ({}, {}), {})
         self.assertEqual(titles(), {"blue.png", "green.png"})
         w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
         w.sources.remove_folder()
@@ -2170,7 +2170,7 @@ os._exit(9)
             self.assertEqual((faces.text(), labels.text()), ("Auto Detect Faces", "Auto Detect Labels"))
             poses = w.sources.auto_poses
             self.assertEqual(poses.text(), "Auto Detect Poses")
-            self.assertEqual(layout.indexOf(faces), layout.indexOf(w.sources.refresh_media) - 8)
+            self.assertEqual(layout.indexOf(faces), layout.indexOf(w.sources.refresh_media) - 9)
             self.assertEqual(layout.indexOf(labels), layout.indexOf(faces) + 1)
             self.assertEqual(layout.indexOf(poses), layout.indexOf(labels) + 1)
             for offset, (key, checkbox) in enumerate(w.sources.auto_detectors.items(), 1):
@@ -2229,6 +2229,7 @@ os._exit(9)
             checkbox.click()
         self.enterContext(patch("footagefinder.censorships.ensure_checkpoint"))
         models = self.enterContext(patch("footagefinder.catalog.Models")).return_value
+        models.hair_segments.return_value = []
         models.face_segments.return_value = None, []
         models.objects.return_value = []
         audio = self.enterContext(patch.object(ScanTasks, "audio", return_value={}))
@@ -2237,6 +2238,7 @@ os._exit(9)
         self.assertEqual({call.args[1] for call in models.objects.call_args_list},
                          {OBJECT_MODEL, "parse.onnx", "censorships/kitsumed-yolo11m.onnx"})
         self.assertEqual(models.objects.call_count, 6)
+        self.assertEqual(models.hair_segments.call_count, 2)
         self.assertEqual(models.face_segments.call_count, 2)
         self.assertEqual(audio.call_args.args[0], source / "clip.mp4")
         audio.assert_called_once()
@@ -2246,6 +2248,7 @@ os._exit(9)
         w.sources.refresh_media.click()
         self.wait_for(lambda: not w.scanning)
         self.assertEqual(models.objects.call_count, 6)
+        self.assertEqual(models.hair_segments.call_count, 2)
         self.assertEqual(models.face_segments.call_count, 2)
         audio.assert_called_once()
         w.audio.labels["Traffic"] = "passing vehicles"
@@ -2258,6 +2261,7 @@ os._exit(9)
         self.assertIn("passing vehicles", audio.call_args.args[1])
         self.assertEqual(catalog.db.execute("SELECT count(*) FROM overlay_runs").fetchone()[0], 4)
         self.assertEqual(models.objects.call_count, 6)
+        self.assertEqual(models.hair_segments.call_count, 2)
         self.assertEqual(models.face_segments.call_count, 2)
         w.close()
         with patch("footagefinder.labels.model_details", return_value=(1, 1, "segment")):
@@ -3002,6 +3006,46 @@ os._exit(9)
             self.assertEqual(models.return_value.objects.call_count, 3)
             models.return_value.faces.assert_not_called()
 
+    def test_hair_cards_scan_select_inspect_and_replace(self):
+        from footagefinder.hair import sample_hair
+        from footagefinder.skin_inspector import SkinInspector
+
+        self.use_local_tasks()
+        source = self.sample_library()
+        (self.config / SKIN_MODEL).touch()
+        w = self.open_window([str(source)])
+        path = str(source / "1.jpg")
+        rgb = np.full((64, 64, 3), (31, 20, 16), np.uint8)
+        rgb[:, 32:] = (235, 203, 166)
+        info = (np.ones(1, np.float32), 10, (0, 0))
+        detections = [("Hair", .9, (0, 0, 32, 64), info), ("Hair", .8, (32, 0, 32, 64), info)]
+        samples = list(sample_hair(rgb, detections, np.ones((1, 16, 16), np.float32), 10, (0, 0)))
+        with patch("footagefinder.catalog.Models") as models:
+            parse = models.return_value.hair_segments
+            parse.return_value = samples
+            w.run_hair((path,))
+            self.wait_for(lambda: not w.scanning and len(w.hair.index) == 2)
+            self.assertEqual(parse.call_count, 1)
+            a, b = w.hair.model.keys
+            self.assertFalse(w.hair.decoration(a).isNull())
+            self.assertEqual(w.hair.index[a]["count"], 1)
+            w.filter_from_preview("Hair color", a, "Include")
+            self.wait_for(lambda: len(w.grid.cards.items) == 1)
+            self.assertEqual(w.grid.cards.items[0]["path"], path)
+            w.grid.setCurrentIndex(w.grid.cards.index(0))
+            w.preview.inspect_hair.click()
+            dialog = w.preview.findChild(SkinInspector)
+            self.assertEqual(dialog.faces.count(), 2)
+            self.assertIn("Nearest hair shade", dialog.info.text())
+            dialog.close()
+            w.hair.toggle(b, True)
+            self.wait_for(lambda: not w.grid.cards.items)
+            w.hair.clear.click()
+            parse.return_value = []
+            w.run_hair((path,))
+            self.wait_for(lambda: not w.scanning and not w.hair.index)
+            self.assertEqual(len(w.grid.cards.items), 3)
+
     def test_skin_tones_replace_results_independently_of_segments(self):
         self.use_local_tasks()
         source = self.sample_library()
@@ -3657,7 +3701,8 @@ os._exit(9)
     def test_filter_actions_visibility_and_order(self):
         w = self.open_window([str(self.sample_library())])
         actions = {a.text(): a for a in w.filter_menu.actions()}
-        self.assertEqual(len(actions), 11)
+        self.assertIn("Hair Color", actions)
+        self.assertEqual(len(actions), 12)
         self.assertTrue(all(a.isChecked() for a in actions.values()))
         w.tabs.setCurrentWidget(w.labels)
         w.tabs.tabBar().moveTab(w.tabs.indexOf(w.labels), 4)
@@ -3679,7 +3724,7 @@ os._exit(9)
         self.assertIs(w.tabs.currentWidget(), w.labels)
         for action in w.filter_menu.actions():
             action.setChecked(True)
-        self.assertTrue(all(w.tabs.isTabVisible(i) for i in range(11)))
+        self.assertTrue(all(w.tabs.isTabVisible(i) for i in range(w.tabs.count())))
 
     def test_filter_actions_clear_tab_and_hidden_selection(self):
         source = self.sample_library()
@@ -3738,7 +3783,7 @@ os._exit(9)
             self.assertTrue(buttons[0].isVisible(), name)
             if panel is w.casting_panel:
                 continue
-            panel.excluded.add("hidden")
+            panel.excluded.add("4.3" if panel is w.hair else "hidden")
             panel.populate()
             buttons[0].click()
             self.assertFalse(panel.excluded, name)

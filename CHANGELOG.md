@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-23
+
+### Added
+
+- Added a **Hair Color** filter with masked hair previews, measured color chips, nearest Neal & Wolf shades, and include/exclude selection for photos and sampled video frames.
+- Added automatic hair detection in Sources, selected-file detection, a View menu toggle, and an inspector showing which hair pixels contributed to each measurement.
+
 ## [0.47.0] - 2026-12-23
 
 ### Added

@@ -262,15 +262,17 @@ class Indexer(QObject):
                 self.plan_scan(stop)
                 if not stop.is_set() and "overlays" in self.catalog.processors:
                     self.catalog.tasks.configure_overlays(self.overlays)
-                if not stop.is_set() and self.catalog.processors & {"objects", "poses", "segments", "censorships", "skin_tones"}:
+                if not stop.is_set() and self.catalog.processors & {"objects", "poses", "segments", "censorships", "skin_tones", "hair"}:
                     self.catalog.models.configure_yolo(self.scan_yolo)
                     if self.catalog.scan_labels:
                         self.catalog.tasks.set_label_threshold(min(.35, self.catalog.label_confidence))
                     if "censorships" in self.request.processors and self.request.missing_only:
                         self.catalog.tasks.configure_detector("censorships", self.request.censorship_run)
-                    for name in ("segments", "skin_tones"):
-                        if name in self.request.processors and self.request.missing_only:
-                            self.catalog.tasks.configure_detector(name, self.scan_yolo)
+                    if self.request.missing_only and self.request.processors & {"skin_tones", "hair"}:
+                        self.catalog.tasks.configure_detector("skin_tones", self.scan_yolo,
+                                                              {"skin_tones", "hair"} <= self.request.processors)
+                    if "segments" in self.request.processors and self.request.missing_only:
+                        self.catalog.tasks.configure_detector("segments", self.scan_yolo)
             else:
                 cleanup.callback(self.stop_tasks)
             if not first or not stop.is_set():
@@ -481,7 +483,7 @@ class Grouper(QObject):
 class Worker(QObject):
     scan_published = Signal(object)
     loaded = Signal(object, object, object, object, object, object, object, object, int, object, object, int, object)
-    results = Signal(object, object, object, object, object, object, object)
+    results = Signal(object, object, object, object, object, object, object, object)
     cluster = Signal(object, object)
     grouping = Signal(object, object, int)
     grouped_count = Signal(object, int, bool)
@@ -596,7 +598,7 @@ class Worker(QObject):
             index = self.library.group_index
             self.results.emit(
                 stop, query, items, index, self.library.groups if index is not None else None,
-                self.library.pose_groups, self.library.skin_summary,
+                self.library.pose_groups, self.library.skin_summary, self.library.hair_index,
             )
 
     @Slot()

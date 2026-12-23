@@ -179,10 +179,14 @@ class PreviewDetails(QDockWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.split, 1)
         layout.addWidget(self.inspect)
+        self.inspect_hair = QPushButton("Inspect hair samples…")
+        self.inspect_hair.clicked.connect(lambda: self.inspect_samples(hair=True))
+        self.inspect_hair.hide()
+        layout.addWidget(self.inspect_hair)
         self.setWidget(panel)
 
-    def inspect_samples(self):
-        dialog = SkinInspector(self.current_item, self.parentWidget().indexer, self)
+    def inspect_samples(self, *, hair=False):
+        dialog = SkinInspector(self.current_item, self.parentWidget().indexer, self, hair=hair)
         dialog.setAttribute(Qt.WA_DeleteOnClose)
         dialog.open()
 
@@ -239,6 +243,7 @@ class PreviewDetails(QDockWidget):
         offset = self.table.verticalScrollBar().value()
         self.table.setRowCount(0)
         self.current_item = item
+        self.inspect_hair.setVisible(bool(item and item["hair"]))
         self.inspect.setVisible(bool(item and any(s["box"] for s in item["observations"])))
         source = (item["path"], item["modified"]) if item else None
         if source != self.source:
@@ -286,6 +291,14 @@ class PreviewDetails(QDockWidget):
                 text += f" at {face['seconds']:.3f} s"
             cell = self.add(f"Face #{face['id']}", text, thumbnail(face["crop"]))
             cell.setData(Qt.UserRole, ("Identity", face["id"]))
+        for hair in item["hair"]:
+            code = hair["shade"]
+            color = QColor(*hair["rgb"]).name().upper()
+            text = f"{color} · nearest shade {code}"
+            if video:
+                text += f" at {hair['seconds']:.3f} s"
+            cell = self.add("Hair color", text, thumbnail(hair["preview"]))
+            cell.setData(Qt.UserRole, ("Hair color", code))
         sample = item["skin_sample"]
         if sample is not None:
             tone, = item["skin_tones"]

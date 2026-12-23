@@ -149,17 +149,20 @@ def facial_regions(mask):
     return regions
 
 
-def sample_faces(rgb, detections, prototypes, scale, offset, sampling, excluded=()):
+def segment_masks(rgb, detections, prototypes, scale, offset, target, excluded=()):
     height, width = rgb.shape[:2]
     x, y = offset
-    faces = []
+    targets = []
+    labels = {"Face", "Hair", "Outfit", "Phone", "Hand", "Neck"}
+    if target == "Hair":
+        labels.update(("Arm", "Leg", "Foot", "Back"))
     coverage = np.zeros((height, width), np.uint16)
     for bx, by, bw, bh in excluded:
         left, top = max(0, int(np.floor(bx))), max(0, int(np.floor(by)))
         right, bottom = max(0, int(np.ceil(bx + bw))), max(0, int(np.ceil(by + bh)))
         coverage[top:bottom, left:right] = 1
     for label, score, box, (coefficients, _, _) in detections:
-        if label not in {"Face", "Hair", "Outfit", "Phone", "Hand", "Neck"}:
+        if label not in labels:
             continue
         bx, by, bw, bh = box
         left, top = max(0, round(bx)), max(0, round(by))
@@ -172,9 +175,14 @@ def sample_faces(rgb, detections, prototypes, scale, offset, sampling, excluded=
         logits = logits[y:y + round(height * scale), x:x + round(width * scale)]
         mask = (cv2.resize(logits, (width, height))[crop] > 0).astype(np.uint8)
         coverage[crop] += mask
-        if label == "Face":
-            faces.append((score, (left, top, right-left, bottom-top), crop, mask))
+        if label == target:
+            targets.append((score, (left, top, right-left, bottom-top), crop, mask))
 
+    return coverage, targets
+
+
+def sample_faces(rgb, detections, prototypes, scale, offset, sampling, excluded=()):
+    coverage, faces = segment_masks(rgb, detections, prototypes, scale, offset, "Face", excluded)
     for score, box, crop, mask in faces:
         codes = mask.copy()
         reason = ""

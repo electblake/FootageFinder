@@ -173,7 +173,7 @@ class SourceFolders(QDockWidget):
         layout.addWidget(self.auto_labels)
         layout.addWidget(self.auto_poses)
         self.auto_detectors = {}
-        for key, title in (("skin_tones", "Skin Tones"), ("segments", "Segments"),
+        for key, title in (("skin_tones", "Skin Tones"), ("hair", "Hair Color"), ("segments", "Segments"),
                            ("audio", "Audio"), ("overlays", "Overlays"), ("censorships", "Censorships")):
             checkbox = QCheckBox(f"Auto Detect {title}")
             checkbox.setChecked(parent.preference(f"sources/auto/{key}", False))

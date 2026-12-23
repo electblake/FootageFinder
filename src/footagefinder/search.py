@@ -10,6 +10,7 @@ from scipy.cluster.hierarchy import fcluster, linkage
 from sklearn.cluster import DBSCAN
 
 from .quality import QualityFilter, video_keys
+from .hair import nearest_shade
 from .skin_tones import filter_skin_options, match_color, overlap
 
 NO_IDENTITY = -1
@@ -70,6 +71,8 @@ class Query:
     excluded_poses: frozenset[str] = frozenset()
     pose_distance: float = 0.12
     show_poses: bool = field(default=False, compare=False)
+    included_hair: frozenset[str] = frozenset()
+    excluded_hair: frozenset[str] = frozenset()
     skin_threshold: float = 0.0
     included_skin_tones: frozenset[str] = frozenset()
     excluded_skin_tones: frozenset[str] = frozenset()
@@ -207,6 +210,15 @@ class Batch:
                 sample["box"] = tuple(json.loads(sample["box"]))
                 sample["frame_box"] = tuple(json.loads(sample["frame_box"]))
             observations[sample["media"]].append(sample)
+        hair = defaultdict(list)
+        for row in db.execute("""SELECT media,seconds,ordinal,box,frame_box,confidence,rgb,preview,mask,pixels FROM hair_samples
+                                 JOIN active_frames USING(media,seconds) ORDER BY media,seconds,ordinal"""):
+            sample = dict(row)
+            sample["rgb"] = tuple(json.loads(sample["rgb"]))
+            sample["frame_box"] = tuple(json.loads(sample["frame_box"]))
+            sample["box"] = tuple(json.loads(sample["box"]))
+            sample["shade"] = nearest_shade(sample["rgb"])
+            hair[sample["media"]].append(sample)
         overlays = defaultdict(dict)
         # SQLite returns seconds from the row supplying the single MAX.
         for media, key, score, seconds in db.execute("""
@@ -228,6 +240,7 @@ class Batch:
             item = dict(row)
             media = item["media"]
             scores = item.pop("scores")
+            item["hair"] = tuple(hair[media])
             item["audio"] = json.loads(scores) if scores is not None else None
             item["overlays"] = overlays[item["media"]]
             item["quality"] = video_keys(item) if item["codec"] is not None else ()
@@ -590,6 +603,15 @@ class Library(Batch):
                 dict(sample, face_id=key if counts[key] == 1 else None)
                 for sample, key in zip(item["observations"], matches, strict=True)
             )
+            for sample in item["hair"]:
+                x, y, w, h = sample["frame_box"]
+                candidates = []
+                for face in item["faces"]:
+                    if face["seconds"] == sample["seconds"] and face["box"]:
+                        fx, fy, fw, fh = json.loads(face["box"])
+                        if x <= fx + fw / 2 <= x + w and fy - fh / 3 <= y + h and y <= fy + fh / 4:
+                            candidates.append(face["id"])
+                sample["face_id"] = candidates[0] if len(candidates) == 1 else None
             item["objects"] = set(item["detections"])
             item["tags"] = ", ".join(
                 sorted(item["objects"] | self.names[item["media"]])
@@ -669,7 +691,9 @@ class Library(Batch):
                 item = dict(item, objects=set(hits), detections={k: v[0] for k, v in hits.items()},
                             label_hits={k: v[1:] for k, v in hits.items()}, tags=tags,
                             search=(item["path"] + " " + tags).casefold())
-            candidates.append(dict(item, caption="", skin_tones=tones, skin_sample=best,
+            hair = tuple(sample for sample in item["hair"]
+                         if not people or (sample["face_id"] is not None and self.person_for(sample["face_id"]) in people))
+            candidates.append(dict(item, caption="", hair=hair, skin_tones=tones, skin_sample=best,
                                    observations=observations))
         items = [
             i
@@ -723,6 +747,21 @@ class Library(Batch):
                 items = [i for i in items if (not included or i["media"] in included_poses)
                          and i["media"] not in excluded_poses]
         items, self.skin_summary = filter_skin_options(items, q.included_skin_tones, q.excluded_skin_tones)
+        self.hair_index = {}
+        visible = []
+        for item in items:
+            shades = set()
+            for sample in item["hair"]:
+                key = sample["shade"]
+                entry = self.hair_index.setdefault(key, {"count": 0, "confidence": -1})
+                if sample["confidence"] > entry["confidence"]:
+                    entry.update(thumb=sample["preview"], rgb=sample["rgb"], confidence=sample["confidence"])
+                shades.add(key)
+            for key in shades:
+                self.hair_index[key]["count"] += 1
+            if (not q.included_hair or not q.included_hair.isdisjoint(shades)) and q.excluded_hair.isdisjoint(shades):
+                visible.append(item)
+        items = visible
         if not items:
             return []
         if q.reference is not None:

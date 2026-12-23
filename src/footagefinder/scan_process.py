@@ -265,9 +265,10 @@ class ScanTasks:
             return
         return {}
 
-    def configure_detector(self, processor, run):
+    def configure_detector(self, processor, run, share_parsing=False):
         detector = self._catalog.Models(self.data)
         detector.configure_yolo(run)
+        detector.share_parsing = share_parsing
         self.detector_sessions[processor] = detector
         self.yolo_locks[processor] = Lock()
 
@@ -277,6 +278,15 @@ class ScanTasks:
     def configure_yolo(self, run):
         self.cuda = run.device == "CUDA"
         self._models.configure_yolo(run)
+
+    @timed
+    def hair(self, path, blob):
+        from .skin_tones import SKIN_MODEL
+
+        rgb = self.pixels(path, blob)
+        detector = self.detector_sessions.get("skin_tones", self._models)
+        with self.yolo_locks.get("skin_tones", self.yolo_locks["objects"]):
+            return rgb.shape[:2], detector.hair_segments(rgb, SKIN_MODEL)
 
     @timed
     def skin_tones(self, path, blob, sampling):
@@ -331,5 +341,5 @@ ScanManager.register(
     exposed=("cancel", "clear_memory", "timings", "next_samples", "detect",
              "discover", "stat", "digest", "encoding", "preview", "image", "sample",
              "audio", "censorships", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces",
-             "skin_tones", "configure_detector", "set_label_threshold"),
+             "skin_tones", "hair", "configure_detector", "set_label_threshold"),
 )

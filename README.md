@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.47.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.47.0/FootageFinder-Windows-x64-Setup-0.47.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
+[Download FootageFinder-Windows-x64-Setup-0.48.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.48.0/FootageFinder-Windows-x64-Setup-0.48.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -150,6 +150,12 @@ Choose [Lada Mosaic Detection v4 Fast or Accurate](https://huggingface.co/ladaap
 In **Filters → Segments**, select an enabled segmentation model and click **Detect Segments**. Search the results and click a segment such as **Hair** to include matching footage, or Ctrl-click to exclude it. Counts show how many files match the selected model. **Invert filters** swaps included and excluded segments. **Clear filters** resets the current model’s choices.
 
 **Ignore background and empty segments** starts checked. Uncheck it to see blank entries and classes named Background or Empty. Checking it again removes those filters immediately without another scan. Class 0 stays visible when it has a name such as Hair.
+
+### Hair Color
+
+Install **YOLO Human Parsing** in **Manage YOLO** and select **Detect Hair Colors** for enabled folders or selected files. **Auto Detect Hair Color** in Sources processes new images and sampled video frames on refresh. Show or hide the tab under **View → Filters → Hair Color**.
+
+Each card shows an observed hair crop, its measured color, and the nearest eligible [Neal & Wolf chart shade](assets/charts/Neal-Wolf-Hair-Shades.html). Click to include that shade or Ctrl-click to exclude it. A file can match several shades across people or frames. In Preview, **Inspect hair samples** shows the outline and pixels used for the median RGB. Lighting and highlights affect these measurements.
 
 ### Skin Tones
 

@@ -96,6 +96,12 @@ CREATE TABLE IF NOT EXISTS faces(
  seconds REAL, score REAL, box TEXT, crop BLOB, embedding BLOB);
 CREATE INDEX IF NOT EXISTS face_media ON faces(media);
 CREATE INDEX IF NOT EXISTS face_person ON faces(person);
+CREATE TABLE IF NOT EXISTS hair_frames(
+ media INTEGER REFERENCES media, seconds REAL NOT NULL, PRIMARY KEY(media,seconds)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS hair_samples(
+ media INTEGER, seconds REAL, ordinal INTEGER, box TEXT, frame_box TEXT, confidence REAL,
+ rgb TEXT, mask BLOB, pixels INTEGER, preview BLOB, PRIMARY KEY(media,seconds,ordinal),
+ FOREIGN KEY(media,seconds) REFERENCES hair_frames(media,seconds) ON DELETE CASCADE) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS skin_frames(
  media INTEGER REFERENCES media, seconds REAL NOT NULL, samples TEXT NOT NULL,
  PRIMARY KEY(media,seconds)) WITHOUT ROWID;
@@ -381,6 +387,8 @@ class Detections:
         for name, queue in self.queues.items():
             if name == "faces":
                 pending = catalog.pending_faces(media)
+            elif name == "hair":
+                pending = catalog.pending_hair(media, video)
             elif name == "skin_tones":
                 pending = catalog.pending_skin_tones(media, video)
             elif name == "censorships":
@@ -409,7 +417,7 @@ class Detections:
             for seconds, extra in pending:
                 # A clip can change resolution between segments. Fresh YOLO
                 # detections use that segment's source geometry, as before.
-                size = file.new_sizes.get(seconds) if name in {"objects", "poses", "skin_tones"} else None
+                size = file.new_sizes.get(seconds) if name in {"objects", "poses", "skin_tones", "hair"} else None
                 target = Target(media, file.path, seconds, video, extra, size)
                 added |= queue.enqueue((media, seconds), target)
         return added
@@ -433,6 +441,8 @@ class Detections:
             return queue.pool.submit(tasks.censorships, items[0].path, inputs[0][1], catalog.censorship_model)
         if name == "overlays":
             return queue.pool.submit(tasks.overlays, *inputs[0])
+        if name == "hair":
+            return queue.pool.submit(tasks.hair, *inputs[0][:2])
         if name == "skin_tones":
             return queue.pool.submit(tasks.skin_tones, *inputs[0][:2], catalog.sampling)
         model = catalog.pose_model if name == "poses" else catalog.object_model
@@ -459,6 +469,8 @@ class Detections:
                 "INSERT INTO overlay_runs VALUES(?,?,?,?,?,?,?,?)",
                 ((items[0].media, items[0].seconds, key, *hit) for key, hit in results),
             )
+        elif name == "hair":
+            catalog.save_hair(items[0], *results)
         elif name == "skin_tones":
             item, = items
             # Replace a file on the first completed frame. Later frames belong
@@ -632,6 +644,26 @@ class Catalog:
             WHERE threshold IS NULL OR (NOT ? AND threshold>?)""",
             (media, media, self.missing_only, self.face_confidence),
         ).fetchall()
+
+    def pending_hair(self, media, video):
+        return self.db.execute(
+            """WITH frames AS (SELECT seconds FROM video_samples WHERE media=? AND ?
+                UNION SELECT 0 WHERE NOT ?)
+            SELECT seconds,NULL FROM frames EXCEPT SELECT seconds,NULL FROM hair_frames
+            WHERE media=? AND ? ORDER BY seconds""", (media, video, video, media, self.missing_only))
+
+    def save_hair(self, item, shape, samples):
+        h, w = shape
+        width, height = item.size or self.db.execute(
+            "SELECT width,height FROM media WHERE id=?", (item.media,)
+        ).fetchone()
+        self.db.execute("INSERT OR REPLACE INTO hair_frames VALUES(?,?)", (item.media, item.seconds))
+        for ordinal, sample in enumerate(samples):
+            x, y, bw, bh = sample.box
+            frame_box = (x * width / w, y * height / h, bw * width / w, bh * height / h)
+            self.db.execute("INSERT INTO hair_samples VALUES(?,?,?,?,?,?,?,?,?,?)",
+                            (item.media, item.seconds, ordinal, json.dumps(sample.box), json.dumps(frame_box),
+                             sample.score, json.dumps(sample.rgb), sample.mask, sample.count, sample.preview))
 
     def pending_skin_tones(self, media, video):
         if self.missing_only:
@@ -859,7 +891,7 @@ class Catalog:
                     self.tasks.sample, file.path, frame_count, file.keyframes, self.frame_quality
                 )
         elif not known:
-            need_pixels = bool(self.processors & {"objects", "faces", "poses", "skin_tones"})
+            need_pixels = bool(self.processors & {"objects", "faces", "poses", "skin_tones", "hair"})
             file.analysis = pool.submit(self.tasks.preview, file.path, need_pixels)
 
     def index(self, file, frame_count, stop, detections, pool):
@@ -1040,6 +1072,8 @@ class Catalog:
                 and ("audio" not in self.processors or path.suffix.lower() in IMAGES
                      or self.audio_cached(hit["media"]))
                 and ("faces" not in self.processors or not self.pending_faces(hit["media"]))
+                and ("hair" not in self.processors or not any(
+                    self.pending_hair(hit["media"], path.suffix.lower() in VIDEOS)))
                 and ("skin_tones" not in self.processors or not any(
                     self.pending_skin_tones(hit["media"], path.suffix.lower() in VIDEOS)))
                 and ("segments" not in self.processors or not any(self.pending_objects(
@@ -1072,7 +1106,7 @@ class Catalog:
         if cached:
             progress(len(cached), total, 0)
         new = 0
-        if pending and self.processors & {"objects", "poses", "faces", "skin_tones"}:
+        if pending and self.processors & {"objects", "poses", "faces", "skin_tones", "hair"}:
             self.tasks._models = self.models
         detections = Detections(self, {name: QueueJob(name) for name in self.processors})
         pool = ThreadPoolExecutor(max_workers=1)

@@ -193,6 +193,8 @@ class Models:
         self.label_threshold = 0.35
         self.active_model = None
         self.active_pose_model = None
+        self.share_parsing = False
+        self.previous_parse = None
         self.device = "CPU"
         self.threads = 4
 
@@ -265,15 +267,33 @@ class Models:
                 samples[i] = replace(matched, box=(cx + left, cy + top, cw, ch), score=sample.score)
         return segments, samples
 
-    def measure_face_segments(self, rgb, sampling, excluded=()):
+    def parsing_output(self, rgb):
+        if self.share_parsing and self.previous_parse is not None and self.previous_parse[0] is rgb:
+            return self.previous_parse[1]
         image, scale, offset = letterbox(rgb, True)
         rows, prototypes = infer(self.yolo, image / 255)
+        output = rows[0].T, prototypes[0], scale, offset
+        if self.share_parsing:
+            self.previous_parse = rgb, output
+        return output
+
+    def hair_segments(self, rgb, model):
+        from .hair import sample_hair
+
+        if model != self.active_model:
+            self.load_detector(model)
+        rows, prototypes, scale, offset = self.parsing_output(rgb)
+        detections = self.decode(rows, self.labels, scale, offset, .35)
+        return list(sample_hair(rgb, detections, prototypes, scale, offset))
+
+    def measure_face_segments(self, rgb, sampling, excluded=()):
+        rows, prototypes, scale, offset = self.parsing_output(rgb)
         detections = [
-            detection for detection in self.decode(rows[0].T, self.labels, scale, offset, sampling.confidence)
+            detection for detection in self.decode(rows, self.labels, scale, offset, sampling.confidence)
             if detection[0] == "Face" or detection[1] >= .35
         ]
         segments = [(label, score, box) for label, score, box, _ in detections]
-        return segments, list(sample_faces(rgb, detections, prototypes[0], scale, offset, sampling, excluded))
+        return segments, list(sample_faces(rgb, detections, prototypes, scale, offset, sampling, excluded))
 
     def poses(self, rgb, model):
         if model != self.active_pose_model:

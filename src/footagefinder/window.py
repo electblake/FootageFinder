@@ -63,6 +63,7 @@ from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialo
 from .preview import PreviewDetails
 from .quality_panel import Quality
 from .search import DEFAULT_DISTANCE, NO_IDENTITY, SORTS, WEIGHTS, Query
+from .hair_panel import HairColors
 from .skin_tone_panel import SkinTones
 from .skin_tones import MATCH_OPTIONS, SKIN_MODEL
 from .sources import SourceFolders
@@ -358,6 +359,9 @@ class Window(QMainWindow):
         self.labels.models_changed.connect(self.update_segment_models)
         self.segments.run_all.clicked.connect(lambda: self.run_segments())
         self.segments.changed.connect(self.refresh)
+        self.hair = HairColors(self.labels, self.settings)
+        self.hair.run_all.clicked.connect(lambda: self.run_hair())
+        self.hair.changed.connect(self.refresh)
         self.skin_tones = SkinTones(self.labels, self.settings)
         self.skin_tones.run_all.clicked.connect(lambda: self.run_skin_tones())
         self.skin_tones.changed.connect(self.refresh)
@@ -382,12 +386,13 @@ class Window(QMainWindow):
         self.censorships = Censorships(data, cuda, self)
         self.censorships.run_all.clicked.connect(lambda: self.run_censorships())
         self.censorships.changed.connect(self.refresh)
-        for panel in (self.labels, self.segments, self.skin_tones, self.poses):
+        for panel in (self.labels, self.segments, self.hair, self.skin_tones, self.poses):
             panel.yolo = YoloControls(cuda)
             panel.layout().insertWidget(2, panel.yolo)
         self.labels.yolo.sync_with(self.poses.yolo)
         self.labels.yolo.sync_with(self.segments.yolo)
         self.labels.yolo.sync_with(self.skin_tones.yolo)
+        self.labels.yolo.sync_with(self.hair.yolo)
         device = self.labels.yolo.device
         device.setCurrentIndex(device.findData(self.preference("yolo/device", "Auto")))
         self.labels.yolo.threads.setValue(self.preference("yolo/threads", 4))
@@ -403,7 +408,7 @@ class Window(QMainWindow):
         self.audio.run_all.clicked.connect(
             lambda: self.scan("Audio detection", "Detecting audio", {"audio"})
         )
-        self.auto_panels = {"skin_tones": self.skin_tones, "segments": self.segments, "audio": self.audio,
+        self.auto_panels = {"hair": self.hair, "skin_tones": self.skin_tones, "segments": self.segments, "audio": self.audio,
                             "overlays": self.overlays, "censorships": self.censorships}
         for panel in self.auto_panels.values():
             panel.changed.connect(self.update_auto_detectors)
@@ -414,6 +419,7 @@ class Window(QMainWindow):
             "Segments": self.segments,
             "Colors": self.color_filters,
             "Skin Tones": self.skin_tones,
+            "Hair Color": self.hair,
             "Groups": self.groups,
             "Quality": self.quality,
             "Poses": self.poses,
@@ -693,6 +699,9 @@ class Window(QMainWindow):
         self.invert_all.setChecked(s.value("session/invertFilters", False, type=bool))
         self.censorships.search.setText(s.value("session/censorshipSearch", type=str))
         self.segments.search.setText(s.value("session/segmentSearch", type=str))
+        self.hair.search.setText(s.value("session/hairSearch", type=str))
+        self.hair.included = set(self.preference("session/includedHair", []))
+        self.hair.excluded = set(self.preference("session/excludedHair", []))
         self.skin_tones.search.setText(s.value("session/skinToneSearch", type=str))
         self.skin_tones.included = set(self.preference("session/includedSkinOptions", []))
         self.skin_tones.excluded = set(self.preference("session/excludedSkinOptions", []))
@@ -744,6 +753,7 @@ class Window(QMainWindow):
             "media": self.grid,
             "casting": self.cast,
             "skinTones": self.skin_tones.list,
+            "hair": self.hair.list,
             "labels": self.labels.list,
             "segments": self.segments.list,
             "censorships": self.censorships.list,
@@ -772,6 +782,9 @@ class Window(QMainWindow):
         s.setValue("session/reverseMatch", self.reverse_match)
         s.setValue("session/censorshipSearch", self.censorships.search.text())
         s.setValue("session/segmentSearch", self.segments.search.text())
+        s.setValue("session/hairSearch", self.hair.search.text())
+        s.setValue("session/includedHair", sorted(self.hair.included))
+        s.setValue("session/excludedHair", sorted(self.hair.excluded))
         s.setValue("session/skinToneSearch", self.skin_tones.search.text())
         s.setValue("session/includedSkinOptions", sorted(self.skin_tones.included))
         s.setValue("session/excludedSkinOptions", sorted(self.skin_tones.excluded))
@@ -914,6 +927,9 @@ class Window(QMainWindow):
                 item.update(skin_sample=None, skin_tones=(), observations=())
         self.selected()
 
+    def run_hair(self, selected=()):
+        self.scan("Hair Color", "Detecting hair color", {"hair"}, selected=selected)
+
     def run_skin_tones(self, selected=()):
         self.scan("Skin Tones", "Detecting skin tones", {"skin_tones"}, selected=selected)
 
@@ -939,7 +955,7 @@ class Window(QMainWindow):
         panel = self.segments if segments else self.labels
         model = panel.detector.currentData() if "objects" in processors else None
         pose_model = self.poses.detector.currentData() if "poses" in processors else None
-        if not missing_only and "skin_tones" in processors:
+        if not missing_only and processors & {"hair", "skin_tones"}:
             yolo = self.skin_tones.yolo.run(SKIN_MODEL)
         elif not missing_only and "censorships" in processors:
             yolo = self.censorships.yolo.run(self.censorships.detector.currentData())
@@ -1281,6 +1297,8 @@ class Window(QMainWindow):
                 show_poses=self.tabs.currentWidget() is self.poses,
                 included_colors=self.color_filters.shades(self.color_filters.included),
                 excluded_colors=self.color_filters.shades(self.color_filters.excluded),
+                included_hair=frozenset(self.hair.included),
+                excluded_hair=frozenset(self.hair.excluded),
                 skin_threshold=self.skin_tones.threshold.value() / 100,
                 included_skin_tones=frozenset(self.skin_tones.included),
                 excluded_skin_tones=frozenset(self.skin_tones.excluded),
@@ -1305,12 +1323,13 @@ class Window(QMainWindow):
             self.queryRequested.emit(self.active, query)
             return query
 
-    def show_results(self, stop, query, items, group_index, groups, pose_groups, skin_summary):
+    def show_results(self, stop, query, items, group_index, groups, pose_groups, skin_summary, hair_index):
         if stop is not self.stop:
             return
         if query is not self.latest_query:
             return
         self.skin_tones.set_index(skin_summary)
+        self.hair.set_index(hair_index)
         moved = None
         if self.packing:
             if query is not self.pack_query:
@@ -1418,13 +1437,14 @@ class Window(QMainWindow):
         if not item or self.preview.media != item["media"]:
             return
 
-        def targets(people, poses, colors, labels, overlays, tones):
+        def targets(people, poses, colors, labels, overlays, tones, hair):
             matches = {
                 ("Identity", face["id"]) for face in item["faces"]
                 if face["person"] in people
             }
             matches.update(("Label", key) for key in item["detections"] if key in labels)
             matches.update(("Overlay", key) for key in overlays)
+            matches.update(("Hair color", s["shade"]) for s in item["hair"] if s["shade"] in hair)
             matches.update(("Skin tone", key) for key in item["skin_tones"] if not tones.isdisjoint(MATCH_OPTIONS[key]))
             matches.update(
                 ("Color", key) for key in item["color_keys"]
@@ -1444,9 +1464,9 @@ class Window(QMainWindow):
 
         self.preview.show_filters(
             targets(self.included_people, self.poses.included, self.color_filters.included,
-                    self.labels.included, self.overlays.included, self.skin_tones.included),
+                    self.labels.included, self.overlays.included, self.skin_tones.included, self.hair.included),
             targets(self.cast.cards.excluded, self.poses.excluded, self.color_filters.excluded,
-                    self.labels.excluded, self.overlays.excluded, self.skin_tones.excluded),
+                    self.labels.excluded, self.overlays.excluded, self.skin_tones.excluded, self.hair.excluded),
         )
 
     def show_cast(self):
@@ -1601,9 +1621,9 @@ class Window(QMainWindow):
             control.setEnabled(not active)
         for i in range(self.tabs.count()):
             panel = self.tabs.widget(i)
-            if panel not in (self.labels, self.segments, self.skin_tones, self.censorships, self.poses):
+            if panel not in (self.labels, self.segments, self.hair, self.skin_tones, self.censorships, self.poses):
                 panel.setEnabled(not active)
-        for panel in (self.labels, self.segments, self.skin_tones, self.censorships):
+        for panel in (self.labels, self.segments, self.hair, self.skin_tones, self.censorships):
             panel.packing = active
             panel.update_run()
         self.poses.update_run()
@@ -1756,6 +1776,8 @@ class Window(QMainWindow):
             ))
         if not self.packing and self.segments.detector.count():
             menu.addAction("Detect Segments", lambda: self.run_segments(paths))
+        if not self.packing and self.hair.detector.count():
+            menu.addAction("Detect Hair Colors", lambda: self.run_hair(paths))
         if not self.packing and self.skin_tones.detector.count():
             menu.addAction("Detect Skin Tones", lambda: self.run_skin_tones(paths))
         if not self.packing and self.censorships.detector.count():
@@ -1802,7 +1824,7 @@ class Window(QMainWindow):
 
         panel = {
             "Color": self.color_filters, "Label": self.labels,
-            "Pose": self.poses, "Overlay": self.overlays, "Skin tone": self.skin_tones,
+            "Pose": self.poses, "Overlay": self.overlays, "Skin tone": self.skin_tones, "Hair color": self.hair,
         }[kind]
         if panel is self.skin_tones:
             key = MATCH_OPTIONS[key][1]

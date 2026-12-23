@@ -19,12 +19,14 @@ from .skin_tones import match_color
 class SkinInspector(QDialog):
     request_frame = Signal(object, object, object)
 
-    def __init__(self, item, indexer, parent):
+    def __init__(self, item, indexer, parent, *, hair=False):
         super().__init__(parent)
-        self.setWindowTitle(f"Face samples for {item['title']}")
+        self.hair = hair
+        self.part = "Hair" if hair else "Face"
+        self.setWindowTitle(f"{self.part} samples for {item['title']}")
         self.resize(860, 720)
         self.item = item
-        self.samples = sorted(item["observations"], key=lambda s: (s["seconds"], s["ordinal"]))
+        self.samples = sorted(item["hair" if hair else "observations"], key=lambda s: (s["seconds"], s["ordinal"]))
         self.request_frame.connect(indexer.load_sample)
         indexer.sample_ready.connect(self.receive)
         layout = QVBoxLayout(self)
@@ -33,17 +35,17 @@ class SkinInspector(QDialog):
         names = {face["id"]: face["title"] for face in item["faces"]}
         for i, sample in enumerate(self.samples):
             identity = names[sample["face_id"]] if sample["face_id"] is not None else "Unassigned"
-            label = f"Face {sample['ordinal'] + 1} ({identity})"
+            label = f"{self.part} {sample['ordinal'] + 1} ({identity})"
             if item["kind"] == "Video":
                 label += f" at {sample['seconds']:.3f} s"
-            current = sample == item["skin_sample"]
+            current = not hair and sample == item["skin_sample"]
             self.faces.addItem(label)
             if current:
                 self.faces.setCurrentIndex(i)
         controls = QHBoxLayout()
         layout.addLayout(controls)
         self.layers = []
-        for label in ("Face mask", "Excluded pixels", "Sampled pixels"):
+        for label in (f"{self.part} mask", "Excluded pixels", "Sampled pixels"):
             control = QCheckBox(label)
             controls.addWidget(control)
             self.layers.append(control)
@@ -67,15 +69,16 @@ class SkinInspector(QDialog):
         self.canvas.clear()
         self.codes = cv2.imdecode(np.frombuffer(sample["mask"], np.uint8), cv2.IMREAD_GRAYSCALE)
         lines = [
-            f"Face confidence {sample['score']:.1%}",
+            f"{self.part} confidence {sample['confidence' if self.hair else 'score']:.1%}",
             f"{sample['pixels']} usable pixels",
         ]
-        if sample["reason"]:
+        if not self.hair and sample["reason"]:
             lines.append(sample["reason"])
         else:
             rgb = sample["rgb"]
             color = "#" + "".join(f"{c:02X}" for c in rgb)
-            lines.append(f"{match_color(rgb)} ({color})")
+            shade = f"Nearest hair shade {sample['shade']}" if self.hair else match_color(rgb)
+            lines.append(f"{shade} ({color})")
         self.info.setText("\n".join(lines))
         if self.item["kind"] == "Video":
             self.request_frame.emit(self.token, self.item["media"], sample["seconds"])
