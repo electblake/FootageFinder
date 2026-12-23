@@ -1,5 +1,6 @@
 """Facial color sampling and matching against the FootageFinder chart."""
 
+from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 from io import BytesIO
@@ -15,8 +16,7 @@ SKIN_WEIGHTS = "MnLgt/yolo-human-parse/resolve/159182310523829f6b39a0c6478a4ef78
 CHART_ALIASES = {
     "Fair": "Porcelain / Pale Ivory",
     "Light": "Fair / Light Beige",
-    "Medium-Light": "Sand",
-    "Light-Medium": "Warm Ivory / Light Tan",
+    "Light Medium": "Warm Ivory / Light Tan",
     "Medium": "Beige / Golden Medium",
     "Tan": "Tan / Caramel / Honey",
     "Dark": "Rich Brown / Deep Bronze",
@@ -50,6 +50,48 @@ SWATCHES = {
     "Deep Warm": "#7B5A53",
     "Deep Neutral": "#765A53",
 }
+
+
+SECTIONS = {
+    "Category": tuple(CHART_ALIASES),
+    "Skin tone": tuple(CHART_ALIASES.values()),
+    "Undertone": ("Cool", "Neutral", "Warm", "Olive", "Golden"),
+}
+
+
+def chart_options(match):
+    category, undertone = match.rsplit(" ", 1)
+    if category in ("Medium-Light", "Light-Medium"):
+        category = "Light Medium"
+    return category, CHART_ALIASES[category], undertone
+
+
+MATCH_OPTIONS = {match: chart_options(match) for match in SWATCHES}
+OPTION_COLORS = {
+    option: SWATCHES[next(match for match, values in MATCH_OPTIONS.items() if option in values)]
+    for options in SECTIONS.values() for option in options
+}
+
+
+def filter_skin_options(items, included, excluded):
+    selected = [included.intersection(options) for options in SECTIONS.values()]
+    counts = Counter()
+    visible = []
+    for item in items:
+        if not item["skin_tones"]:
+            if not included:
+                visible.append(item)
+            continue
+        match, = item["skin_tones"]
+        options = MATCH_OPTIONS[match]
+        blocked = [i for i, (key, choices) in enumerate(zip(options, selected))
+                   if key in excluded or (choices and key not in choices)]
+        if not blocked:
+            visible.append(item)
+            counts.update(options)
+        elif len(blocked) == 1:
+            counts[options[blocked[0]]] += 1
+    return visible, counts
 
 
 def to_lab(colors):

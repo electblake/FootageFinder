@@ -64,7 +64,7 @@ from .preview import PreviewDetails
 from .quality_panel import Quality
 from .search import DEFAULT_DISTANCE, NO_IDENTITY, SORTS, WEIGHTS, Query
 from .skin_tone_panel import SkinTones
-from .skin_tones import SKIN_MODEL
+from .skin_tones import MATCH_OPTIONS, SKIN_MODEL
 from .sources import SourceFolders
 from .subdirs import Subdirs
 from .themes import ThemeDialog
@@ -676,8 +676,8 @@ class Window(QMainWindow):
         self.censorships.search.setText(s.value("session/censorshipSearch", type=str))
         self.segments.search.setText(s.value("session/segmentSearch", type=str))
         self.skin_tones.search.setText(s.value("session/skinToneSearch", type=str))
-        self.skin_tones.included = set(self.preference("session/includedSkinTones", []))
-        self.skin_tones.excluded = set(self.preference("session/excludedSkinTones", []))
+        self.skin_tones.included = set(self.preference("session/includedSkinOptions", []))
+        self.skin_tones.excluded = set(self.preference("session/excludedSkinOptions", []))
         self.labels.search.setText(s.value("session/labelSearch", type=str))
         self.audio.search.setText(s.value("session/audioSearch", type=str))
         self.audio.included = set(self.preference("session/includedAudio", []))
@@ -755,8 +755,8 @@ class Window(QMainWindow):
         s.setValue("session/censorshipSearch", self.censorships.search.text())
         s.setValue("session/segmentSearch", self.segments.search.text())
         s.setValue("session/skinToneSearch", self.skin_tones.search.text())
-        s.setValue("session/includedSkinTones", sorted(self.skin_tones.included))
-        s.setValue("session/excludedSkinTones", sorted(self.skin_tones.excluded))
+        s.setValue("session/includedSkinOptions", sorted(self.skin_tones.included))
+        s.setValue("session/excludedSkinOptions", sorted(self.skin_tones.excluded))
         s.setValue("session/labelSearch", self.labels.search.text())
         s.setValue("session/audioSearch", self.audio.search.text())
         s.setValue("session/includedAudio", sorted(self.audio.included))
@@ -1386,7 +1386,7 @@ class Window(QMainWindow):
             }
             matches.update(("Label", key) for key in item["detections"] if key in labels)
             matches.update(("Overlay", key) for key in overlays)
-            matches.update(("Skin tone", key) for key in tones)
+            matches.update(("Skin tone", key) for key in item["skin_tones"] if not tones.isdisjoint(MATCH_OPTIONS[key]))
             matches.update(
                 ("Color", key) for key in item["color_keys"]
                 if key in self.color_filters.representative
@@ -1765,6 +1765,8 @@ class Window(QMainWindow):
             "Color": self.color_filters, "Label": self.labels,
             "Pose": self.poses, "Overlay": self.overlays, "Skin tone": self.skin_tones,
         }[kind]
+        if panel is self.skin_tones:
+            key = MATCH_OPTIONS[key][1]
         if panel is self.color_filters:
             key = panel.representative[key]
         if action == "Isolate":

@@ -14,7 +14,7 @@ from footagefinder.catalog import DATA, Catalog, Target, still_image
 from footagefinder.models import Models
 from footagefinder.search import Library, Query
 from footagefinder.skin_tones import (
-    SAMPLE_VERSION, SKIN_MODEL, SWATCHES, Sampling, SkinSample, match_color, sample_faces,
+    MATCH_OPTIONS, SECTIONS, filter_skin_options, SAMPLE_VERSION, SKIN_MODEL, SWATCHES, Sampling, SkinSample, match_color, sample_faces,
 )
 from test_library import write_clip
 
@@ -47,6 +47,29 @@ class SkinTests(unittest.TestCase):
             ([], [sparse]), ([], [neighbor])
         ]):
             self.assertEqual(model.face_segments(image, SKIN_MODEL)[1], [sparse])
+
+    def test_chart_sections_and_counts(self):
+        files = [dict(skin_tones=(key,)) for key in SWATCHES]
+        self.assertEqual(len(files), 24)
+        self.assertEqual(MATCH_OPTIONS["Medium-Light Olive"], MATCH_OPTIONS["Light-Medium Olive"])
+        self.assertEqual([len(options) for options in SECTIONS.values()], [7, 7, 5])
+        for match, options in MATCH_OPTIONS.items():
+            self.assertEqual(len(options), 3)
+            for key, choices in zip(options, SECTIONS.values(), strict=True):
+                self.assertIn(key, choices)
+            self.assertTrue(match.endswith(options[2]))
+        for key in SECTIONS["Undertone"]:
+            hits, counts = filter_skin_options(files, {key}, set())
+            self.assertEqual({i["skin_tones"][0] for i in hits}, {k for k in SWATCHES if k.endswith(key)})
+            self.assertEqual(counts[key], len(hits))
+        hits, counts = filter_skin_options(files, {"Fair", "Light", "Cool"}, set())
+        self.assertEqual([i["skin_tones"][0] for i in hits], ["Fair Cool", "Light Cool"])
+        self.assertEqual(counts["Warm"], 2)
+        self.assertEqual(counts["Dark"], 1)
+        hits, _ = filter_skin_options(files, {"Tan / Caramel / Honey", "Golden"}, set())
+        self.assertEqual(hits, [dict(skin_tones=("Tan Golden",))])
+        hits, _ = filter_skin_options(files, {"Light Medium"}, {"Olive"})
+        self.assertEqual(len(hits), 4)
 
     def test_one_closest_tone_for_every_color(self):
         self.assertEqual(match_color((205, 161, 143)), "Medium Neutral")
@@ -144,17 +167,17 @@ class SkinTests(unittest.TestCase):
         anchor = next(i for i, face in lib.faces.items() if json.loads(face["box"])[0] == 10)
         media = lib.search(Query(included_faces=(anchor,)))
         self.assertEqual(len(media), 2)
-        self.assertEqual(lib.skin_summary["Medium Neutral"]["count"], 2)
+        self.assertEqual(lib.skin_summary["Medium"], 2)
         for item in media:
             self.assertEqual(item["skin_sample"]["rgb"], first.rgb)
             self.assertEqual(len(item["observations"]), 1)
         for kind in ("Image", "Video"):
             hits = lib.search(Query(kind=kind))
             self.assertEqual(len(hits), 1)
-            self.assertEqual(lib.skin_summary["Deep Cool"]["count"], 1)
+            self.assertEqual(lib.skin_summary["Deep"], 1)
         lib.search(Query(skin_threshold=.91))
         self.assertFalse(lib.skin_summary)
-        deep = frozenset({"Deep Cool"})
+        deep = frozenset({"Deep"})
         self.assertFalse(lib.search(Query(included_faces=(anchor,), included_skin_tones=deep)))
         self.assertEqual(len(lib.search(Query(included_faces=(anchor,), excluded_skin_tones=deep))), 2)
         self.assertEqual(len(lib.search(Query(included_skin_tones=deep))), 2)
@@ -163,7 +186,7 @@ class SkinTests(unittest.TestCase):
                         SELECT media,seconds,score,box,crop,embedding FROM faces WHERE id=?""", (anchor,))
         ambiguous = Library(db)
         self.assertEqual(len(ambiguous.search(Query(included_faces=(anchor,),
-                             included_skin_tones=frozenset({"Medium Neutral"})))), 1)
+                             included_skin_tones=frozenset({"Medium"})))), 1)
         lib.regroup(100)
         self.assertEqual(len(lib.search(Query(included_faces=(anchor,), included_skin_tones=deep))), 2)
         self.assertEqual(db.execute("SELECT count(*) FROM skin_runs WHERE version=?", (SAMPLE_VERSION,)).fetchone()[0], 3)

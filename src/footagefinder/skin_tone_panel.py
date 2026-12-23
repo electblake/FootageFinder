@@ -1,7 +1,9 @@
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSpinBox
+from PySide6.QtCore import QSize
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSpinBox
 
-from .labels import YoloFilters
-from .skin_tones import CHART_ALIASES, SKIN_MODEL, SWATCHES
+from .labels import FilterList, FilterModel, YoloFilters
+from .skin_tones import OPTION_COLORS, SECTIONS, SKIN_MODEL
 
 
 class SkinTones(YoloFilters):
@@ -11,6 +13,29 @@ class SkinTones(YoloFilters):
         self.detector.setToolTip("")
         self.run_all.setToolTip("")
         labels.models_changed.connect(self.refresh_models)
+        self.sections = {}
+        layout = self.layout()
+        for title in SECTIONS:
+            if title == "Category":
+                view, model = self.list, self.model
+            else:
+                view = FilterList()
+                model = FilterModel(self)
+                view.setModel(model)
+                view.setSelectionMode(FilterList.NoSelection)
+                view.toggled.connect(self.toggle)
+                layout.insertWidget(layout.indexOf(self.run_all) - 1, view, 1)
+            view.setAccessibleName(title)
+            view.setIconSize(QSize(14, 14))
+            heading = QHBoxLayout()
+            heading.addWidget(QLabel(title))
+            heading.addStretch()
+            button = QPushButton("Clear")
+            button.setAccessibleName(f"Clear {title}")
+            button.clicked.connect(lambda checked=False, section=title: self.clear_section(section))
+            heading.addWidget(button)
+            layout.insertLayout(layout.indexOf(view), heading)
+            self.sections[title] = model, button
         self.refresh_models()
         row = QHBoxLayout()
         row.addWidget(QLabel("Minimum confidence"))
@@ -29,12 +54,32 @@ class SkinTones(YoloFilters):
         models = {SKIN_MODEL} if (self.data / SKIN_MODEL).is_file() else set()
         self.populate_models(models, SKIN_MODEL)
 
-    def visible_keys(self):
-        return self.index.keys()
+    def set_index(self, index):
+        self.index = index
+        self.populate()
+
+    def populate(self):
+        active = self.included | self.excluded
+        term = self.search.text().casefold()
+        total = 0
+        for section, (model, button) in self.sections.items():
+            model.beginResetModel()
+            model.keys = [key for key in SECTIONS[section]
+                          if key in active or (self.index.get(key, 0) and term in key.casefold())]
+            model.endResetModel()
+            button.setEnabled(not active.isdisjoint(SECTIONS[section]))
+            total += len(model.keys)
+        self.summary.setText(str(total))
+        self.clear.setEnabled(bool(active))
+        self.invert.setEnabled(bool(active))
+
+    def clear_section(self, section):
+        self.included.difference_update(SECTIONS[section])
+        self.excluded.difference_update(SECTIONS[section])
+        self.apply_filters()
 
     def caption(self, key):
-        return f"{key} ({self.index[key]['count']})"
+        return f"{key} ({self.index.get(key, 0)})"
 
-    def search_text(self, key):
-        category, _ = key.rsplit(" ", 1)
-        return f"{key} {CHART_ALIASES[category]} {SWATCHES[key]}"
+    def decoration(self, key):
+        return QColor(OPTION_COLORS[key])

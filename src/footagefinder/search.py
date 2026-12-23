@@ -9,7 +9,7 @@ from scipy.cluster.hierarchy import fcluster, linkage
 from sklearn.cluster import DBSCAN
 
 from .quality import QualityFilter, video_keys
-from .skin_tones import match_color, overlap
+from .skin_tones import filter_skin_options, match_color, overlap
 
 NO_IDENTITY = -1
 
@@ -666,24 +666,7 @@ class Library(Batch):
                 excluded_poses = self.pose_groups.media(excluded)
                 items = [i for i in items if (not included or i["media"] in included_poses)
                          and i["media"] not in excluded_poses]
-        counts = Counter()
-        portraits = {}
-        for item in items:
-            counts.update(item["skin_tones"])
-            sample = item["skin_sample"]
-            if sample is not None and sample["portrait"] is not None:
-                tone, = item["skin_tones"]
-                if tone not in portraits or sample["score"] > portraits[tone]["score"]:
-                    portraits[tone] = sample
-        self.skin_summary = {
-            tone: {"count": count, "thumb": portraits[tone]["portrait"] if tone in portraits else None}
-            for tone, count in counts.items()
-        }
-        items = [
-            item for item in items
-            if (not q.included_skin_tones or not q.included_skin_tones.isdisjoint(item["skin_tones"]))
-            and q.excluded_skin_tones.isdisjoint(item["skin_tones"])
-        ]
+        items, self.skin_summary = filter_skin_options(items, q.included_skin_tones, q.excluded_skin_tones)
         if not items:
             return []
         if q.reference is not None:
