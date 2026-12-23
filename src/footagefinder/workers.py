@@ -106,6 +106,12 @@ class Indexer(QObject):
         self.failed_count = 0
         self.paths = []
 
+    @Slot(object, object, object, int)
+    def purge_folders(self, folders, roots, stop, distance):
+        self.open_catalog()
+        self.catalog.purge_folders(folders)
+        self.restore(roots, stop, distance)
+
     @Slot(object, object, int)
     def restore(self, roots, stop, distance):
         self.begin(roots, stop, distance)

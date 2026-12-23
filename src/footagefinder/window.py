@@ -97,6 +97,7 @@ def row(layout, *widgets):
 
 class Window(QMainWindow):
     restoreRequested = Signal(object, object, int)
+    purgeRequested = Signal(object, object, object, int)
     packRequested = Signal(object, object, object)
     publishPack = Signal()
     deleteRequested = Signal(object, object, object)
@@ -234,6 +235,8 @@ class Window(QMainWindow):
         view.addAction(self.sources.toggleViewAction())
         self.add_source = file_menu.addAction("Add folder...", self.sources.add_folder)
         self.sources.changed.connect(self.sources_changed)
+        self.purgeRequested.connect(self.indexer.purge_folders)
+        self.sources.purge_requested.connect(self.restore_sources)
         self.sources.auto_faces.setChecked(self.preference("autoDetectFaces", False))
         self.sources.auto_labels.setChecked(self.preference("autoDetectLabels", False))
         self.sources.auto_poses.setChecked(self.preference("autoDetectPoses", False))
@@ -564,13 +567,21 @@ class Window(QMainWindow):
         if roots:
             self.load_media()
         elif saved_folders:
-            self.scan_roots = self.sources.enabled_roots()
-            self.restore_job = self.activity.observe("Catalog restore", "Opening saved catalog")
+            self.restore_sources()
+
+    def restore_sources(self, removed=()):
+        self.stop = Event()
+        self.scan_roots = self.sources.enabled_roots()
+        self.restore_job = self.activity.observe("Catalog restore", "Opening saved catalog")
+        if removed:
+            self.purgeRequested.emit(removed, self.scan_roots, self.stop, self.distance.value())
+        else:
             self.restoreRequested.emit(self.scan_roots, self.stop, self.distance.value())
 
     def catalog_restored(self, stop, paths):
         if stop is not self.stop:
             return
+        self.sources.refresh_history()
         groups = {}
         for root in self.sources.subdir_roots():
             children = {root / p.relative_to(root).parts[0] for p in paths
@@ -2109,6 +2120,7 @@ class Window(QMainWindow):
         self.settings.setValue("preview/split", self.preview.split.saveState())
         self.settings.setValue("media/split", self.split.saveState())
         self.settings.setValue("folders", self.sources.folders())
+        self.settings.setValue("sources/split", self.sources.split.saveState())
         self.settings.setValue("sources/header", self.sources.roots.header().saveState())
         self.settings.setValue(
             "sources/subdirs", self.sources.folders_with_state(SourceFolders.SUBDIRS, Qt.Checked),

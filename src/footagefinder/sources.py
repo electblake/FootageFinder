@@ -13,8 +13,11 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHeaderView,
     QMenu,
+    QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
+    QSplitter,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -89,13 +92,14 @@ class SourceFolders(QDockWidget):
     ENABLED, FOLDER, RECURSIVE, SUBDIRS, RESULTS = range(5)
     changed = Signal()
     subdirs_changed = Signal()
+    purge_requested = Signal(object)
 
     def __init__(self, parent, folders, direct_only, disabled, frames, scan_threads, frame_quality, catalog_path):
         super().__init__("Source folders", parent)
         self.setObjectName("SourceFolders")
-        body = QWidget()
-        self.setWidget(body)
-        layout = QVBoxLayout(body)
+        self.split = QSplitter(Qt.Vertical)
+        self.split.setChildrenCollapsible(False)
+        self.setWidget(self.split)
         self.roots = FolderList()
         self.roots.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.roots.foldersDropped.connect(self.add_folders)
@@ -114,7 +118,6 @@ class SourceFolders(QDockWidget):
         if parent.settings is not None and parent.settings.contains("sources/header"):
             header.restoreState(parent.settings.value("sources/header"))
             self.roots.fit_columns = False
-        self.roots.setMinimumHeight(110)
         self.roots.setTextElideMode(Qt.ElideLeft)
         self.roots.setContextMenuPolicy(Qt.CustomContextMenu)
         self.roots.customContextMenuRequested.connect(self.folder_menu)
@@ -131,7 +134,16 @@ class SourceFolders(QDockWidget):
             self.insert_folder(folder, path not in direct_only, path not in disabled, path in subdirs)
         self.roots.itemChanged.connect(self.source_changed)
         self.roots.itemDoubleClicked.connect(self.open_source)
-        layout.addWidget(self.roots, 1)
+        self.split.addWidget(self.roots)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QScrollArea.NoFrame)
+        controls = QWidget()
+        layout = QVBoxLayout(controls)
+        layout.setAlignment(Qt.AlignTop)
+        self.split.addWidget(self.scroll)
+        self.split.setStretchFactor(0, 1)
+        self.split.setStretchFactor(1, 0)
         self.frame_count = QSpinBox()
         self.frame_count.setRange(1, 2_147_483_647)
         self.frame_count.setValue(frames)
@@ -177,6 +189,10 @@ class SourceFolders(QDockWidget):
         self.stop.setEnabled(False)
         layout.addWidget(self.stop)
         layout.addWidget(self.show_all)
+        self.scroll.setWidget(controls)
+        self.split.setSizes([self.roots.sizeHint().height(), controls.sizeHint().height()])
+        if self.settings is not None and self.settings.contains("sources/split"):
+            self.split.restoreState(self.settings.value("sources/split"))
         self.remember_folders()
 
     def remember_folders(self):
@@ -301,6 +317,24 @@ class SourceFolders(QDockWidget):
             self.refresh_history()
             self.changed.emit()
 
+    def confirm_purge(self, folders):
+        message = ("Permanently remove these folders, their subfolders and their results from the database?"
+                   "\nMedia files stay on disk.\n\n" + "\n".join(map(str, folders)))
+        if QMessageBox.question(self, "Remove from database", message,
+                                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+            return
+        roots = set(folders)
+        with QSignalBlocker(self.roots):
+            for item in list(self.all_rows()):
+                path = Path(item.text(self.FOLDER))
+                if path in roots or roots.intersection(path.parents):
+                    self.roots.takeTopLevelItem(self.roots.indexOfTopLevelItem(item))
+        self.history = {p for p in self.history if p not in roots and not roots.intersection(p.parents)}
+        self.remember_folders()
+        if self.settings is not None:
+            self.settings.setValue("folders", self.folders())
+        self.purge_requested.emit(roots)
+
     def set_all_sources(self, state):
         with QSignalBlocker(self.roots):
             for item in list(self.source_items()):
@@ -319,8 +353,11 @@ class SourceFolders(QDockWidget):
         if item is not None:
             if not item.isSelected():
                 self.roots.setCurrentItem(item, self.FOLDER, QItemSelectionModel.ClearAndSelect)
-            add_folder_actions(menu, [Path(row.text(self.FOLDER)) for row in self.roots.selectedItems()])
+            paths = [Path(row.text(self.FOLDER)) for row in self.roots.selectedItems()]
+            add_folder_actions(menu, paths)
             if not item.data(self.FOLDER, Qt.UserRole):
-                menu.addAction("Remove", self.remove_folder)
+                menu.addAction("Remove from list", self.remove_folder)
+            purge = menu.addAction("Remove from database…", lambda: self.confirm_purge(paths))
+            purge.setEnabled(not self.parentWidget().scanning and self.parentWidget().restore_job is None)
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.roots.viewport().mapToGlobal(position))

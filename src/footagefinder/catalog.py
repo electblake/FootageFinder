@@ -980,6 +980,29 @@ class Catalog:
             is not None
         )
 
+    def purge_folders(self, roots):
+        from .cache import TABLES
+
+        db = self.db
+        paths = [(name,) for (name,) in db.execute("SELECT path FROM files")
+                 if roots.intersection(Path(name).parents)]
+        with db:
+            db.execute("CREATE TEMP TABLE purge_paths(path TEXT PRIMARY KEY)")
+            db.executemany("INSERT INTO purge_paths VALUES(?)", paths)
+            db.execute("CREATE TEMP TABLE purge_media(id INTEGER PRIMARY KEY)")
+            db.execute("INSERT INTO purge_media SELECT DISTINCT media FROM files WHERE path IN purge_paths")
+            db.execute("DELETE FROM files WHERE path IN purge_paths")
+            db.execute("DELETE FROM purge_media WHERE id IN (SELECT media FROM files)")
+            db.execute("CREATE TEMP TABLE purge_people AS SELECT DISTINCT person FROM faces WHERE media IN purge_media")
+            for tables in TABLES.values():
+                for table in tables:
+                    db.execute(f"DELETE FROM {table} WHERE media IN purge_media")
+            db.execute("DELETE FROM media WHERE id IN purge_media")
+            db.execute("DELETE FROM people WHERE id IN purge_people AND NOT EXISTS "
+                       "(SELECT 1 FROM faces WHERE person=people.id)")
+            for table in ("purge_people", "purge_media", "purge_paths"):
+                db.execute(f"DROP TABLE {table}")
+
     def set_scope(self, paths):
         with self.db:
             self.db.execute("DELETE FROM scope")

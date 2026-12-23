@@ -951,7 +951,7 @@ class SessionTest(unittest.TestCase):
             point = w.sources.roots.visualItemRect(w.sources.roots.topLevelItem(1)).center()
             w.sources.roots.customContextMenuRequested.emit(point)
             menu = self.app.activePopupWidget()
-            add, enable, disable, action, copy, remove = menu.actions()
+            add, enable, disable, action, copy, remove, purge = menu.actions()
             self.assertFalse(enable.isEnabled())
             self.assertTrue(disable.isEnabled())
             self.assertEqual(copy.text(), "Copy path")
@@ -959,7 +959,8 @@ class SessionTest(unittest.TestCase):
                 copy.trigger()
                 app.clipboard().setText.assert_called_once_with(str(root / "other folder"))
             self.assertEqual(add.text(), "Add folder...")
-            self.assertEqual(remove.text(), "Remove")
+            self.assertEqual(remove.text(), "Remove from list")
+            self.assertEqual(purge.text(), "Remove from database…")
             self.assertEqual(action.text(), "Reveal in File Explorer")
             action.trigger()
             menu.close()
@@ -970,9 +971,9 @@ class SessionTest(unittest.TestCase):
         w.sources.roots.customContextMenuRequested.emit(point)
         menu = self.app.activePopupWidget()
         self.assertEqual(
-            [a.text() for a in menu.actions()], ["Add folder...", "Enable All", "Disable All", "Remove"]
+            [a.text() for a in menu.actions()], ["Add folder...", "Enable All", "Disable All", "Remove from list", "Remove from database…"]
         )
-        menu.actions()[-1].trigger()
+        menu.actions()[-2].trigger()
         menu.close()
         self.assertEqual(w.sources.folders(), [])
 
@@ -2164,7 +2165,7 @@ os._exit(9)
             w = self.open_window([str(source)])
             self.addCleanup(w.close)
             self.wait_for(lambda: not w.scanning)
-            layout = w.sources.widget().layout()
+            layout = w.sources.scroll.widget().layout()
             faces, labels = w.sources.auto_faces, w.sources.auto_labels
             self.assertEqual((faces.text(), labels.text()), ("Auto Detect Faces", "Auto Detect Labels"))
             poses = w.sources.auto_poses
@@ -2319,6 +2320,85 @@ os._exit(9)
         self.assertEqual(w.labels.caption("Phone"), "Phone (3)")
         self.assertEqual(detector.objects.call_count, 3)
 
+    def test_source_splitter_resizes_list_and_scrolls_controls(self):
+        w = self.open_window([str(self.sample_library())])
+        panel = w.sources
+        panel.setFloating(True)
+        panel.resize(480, 620)
+        self.app.processEvents()
+        split = panel.split
+        handle = split.handle(1)
+        def drag(delta):
+            point = handle.rect().center()
+            target = handle.mapToGlobal(point + QPoint(0, delta))
+            QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, point)
+            QTest.mouseMove(handle, handle.mapFromGlobal(target))
+            QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, handle.mapFromGlobal(target))
+            self.app.processEvents()
+
+        original = panel.roots.height()
+        drag(180)
+        self.assertGreater(panel.roots.height(), original)
+        bar = panel.scroll.verticalScrollBar()
+        self.assertTrue(bar.isVisible())
+        bar.setValue(bar.maximum())
+        viewport = panel.scroll.viewport()
+        self.assertTrue(viewport.rect().contains(panel.show_all.mapTo(viewport, panel.show_all.rect().center())))
+        drag(-500)
+        self.assertLess(panel.roots.height(), original)
+        self.assertFalse(bar.isVisible())
+        self.assertFalse(panel.roots.verticalScrollBar().isVisible())
+
+    def test_purge_source_removes_only_its_catalog_results(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        other = self.config / "images-other"
+        other.mkdir()
+        shared = other / "shared.jpg"
+        shared.write_bytes((source / "1.jpg").read_bytes())
+        catalog = Catalog(self.config)
+        self.addCleanup(catalog.db.close)
+        db = catalog.db
+        with db:
+            db.execute("INSERT INTO files SELECT ?,size,?,media FROM files WHERE path=?",
+                       (str(shared), shared.stat().st_mtime_ns, str(source / "1.jpg")))
+            db.executemany("INSERT INTO objects VALUES(?,0,'Phone',0.8,NULL,?)",
+                           [(1, OBJECT_MODEL), (2, OBJECT_MODEL)])
+        w = self.open_window([str(source), str(other)])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
+        panel = w.sources
+        panel.show_all.click()
+        item = next(i for i in panel.source_items() if Path(i.text(panel.FOLDER)) == source)
+        panel.roots.setCurrentItem(item)
+        panel.remove_folder()
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+        item = next(i for i in panel.all_rows() if Path(i.text(panel.FOLDER)) == source)
+        point = panel.roots.visualItemRect(item).center()
+        for answer in (QMessageBox.Cancel, QMessageBox.Yes):
+            panel.folder_menu(point)
+            menu = self.app.activePopupWidget()
+            action = menu.actions()[-1]
+            self.assertEqual(action.text(), "Remove from database…")
+            self.assertTrue(action.isEnabled())
+            with patch("footagefinder.sources.QMessageBox.question", return_value=answer):
+                action.trigger()
+            menu.close()
+            if answer == QMessageBox.Cancel:
+                self.assertEqual(db.execute("SELECT count(*) FROM files").fetchone()[0], 4)
+        self.wait_for(lambda: w.restore_job is None)
+        self.assertEqual([r[0] for r in db.execute("SELECT path FROM files")], [str(shared)])
+        self.assertEqual([r[0] for r in db.execute("SELECT id FROM media")], [1])
+        self.assertEqual([r[0] for r in db.execute("SELECT media FROM objects")], [1])
+        self.assertEqual([r[0] for r in db.execute("SELECT media FROM object_runs")], [1])
+        self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+        self.assertNotIn(source, panel.history)
+        self.assertEqual([i.text(panel.FOLDER) for i in panel.all_rows()], [str(other)])
+        self.assertTrue((source / "2.jpg").is_file())
+        w.close()
+        restored = self.open_window([])
+        restored.sources.show_all.click()
+        self.assertEqual([i.text(panel.FOLDER) for i in restored.sources.all_rows()], [str(other)])
+
     def test_source_folder_processors(self):
         self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
@@ -2338,10 +2418,10 @@ os._exit(9)
             self.assertEqual(w.dockWidgetArea(w.sources), Qt.LeftDockWidgetArea)
             self.assertEqual(w.sources.findChildren(QPushButton), [w.sources.refresh_media, w.sources.stop])
             self.assertFalse(w.sources.stop.isEnabled())
-            source_layout = w.sources.widget().layout()
+            source_layout = w.sources.scroll.widget().layout()
             self.assertIs(source_layout.itemAt(source_layout.count() - 3).widget(), w.sources.refresh_media)
             for panel, action in (
-                (w.sources.widget(), w.sources.show_all),
+                (w.sources.scroll.widget(), w.sources.show_all),
                 (w.tabs.widget(0), w.run_casting),
                 (w.labels, w.labels.run_all),
                 (w.poses, w.poses.run_all),
