@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-22
+
+### Changed
+
+- Replaced the flat Skin Tones list with Category, Skin tone and Undertone sections. Each option shows a swatch and a file count. Selecting a chart alias filters its entire tone group.
+- Added independent Clear buttons and saved selections for all three sections. The sections use existing detections immediately.
+
 ## [0.42.2] - 2026-12-22
 
 ### Fixed
