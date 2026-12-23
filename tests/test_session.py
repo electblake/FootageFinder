@@ -2550,7 +2550,8 @@ os._exit(9)
                 [("Background", 0.8, None)], [("", 0.7, None), ("Empty", 0.9, None)],
             ]
             panel.run_all.click()
-            self.wait_for(lambda: not w.scanning and "Hair" in panel.index)
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(set(panel.index), {"Hair", "Background", "", "Empty"})
             self.assertEqual(detect.call_args.args[1], "parse.onnx")
             self.assertTrue(panel.ignore.isChecked())
             self.assertEqual(panel.model.keys, ["Hair"])

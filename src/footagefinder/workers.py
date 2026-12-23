@@ -441,6 +441,7 @@ class Grouper(QObject):
 
 
 class Worker(QObject):
+    scan_published = Signal(object)
     loaded = Signal(object, object, object, object, object, object, object, object, int, object, object, int, object)
     results = Signal(object, object, object, object, object, object, object)
     cluster = Signal(object, object)
@@ -499,6 +500,9 @@ class Worker(QObject):
         if self.library is not None and self.stop is stop:
             self.timer.stop()
             self.group()
+        # The UI must receive the final batch before it can start another
+        # scan and discard queued updates from the previous one.
+        self.scan_published.emit(stop)
 
     @Slot()
     def group(self):
