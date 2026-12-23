@@ -39,6 +39,7 @@ class Query:
     included_labels: frozenset[str] = frozenset()
     excluded_labels: frozenset[str] = frozenset()
     censorship_model: str | None = None
+    censorship_confidence: float = 0.35
     included_censorships: frozenset[str] = frozenset()
     excluded_censorships: frozenset[str] = frozenset()
     segment_model: str | None = None
@@ -248,12 +249,14 @@ class Batch:
 
     def load_censorships(self, db):
         detections = defaultdict(lambda: defaultdict(dict))
-        for media, model, label, score in db.execute("""
-                SELECT media,model,entry.key,max(entry.value)
-                FROM censorship_runs JOIN active_frames USING(media,seconds),
-                     json_each(censorship_runs.scores) AS entry
-                GROUP BY media,model,entry.key"""):
-            detections[media][model][label] = score
+        for media, model, label, score, thumb in db.execute("""
+                SELECT r.media,r.model,entry.key,max(entry.value),p.thumb
+                FROM censorship_runs r JOIN active_frames USING(media,seconds)
+                JOIN json_each(r.scores) AS entry
+                LEFT JOIN censorship_previews p ON (p.media,p.model,p.seconds,p.label)
+                    =(r.media,r.model,r.seconds,entry.key)
+                GROUP BY r.media,r.model,entry.key"""):
+            detections[media][model][label] = score, thumb
         for item in self.items:
             item["censorships"] = dict(detections[item["media"]])
 
@@ -335,20 +338,25 @@ class Batch:
             self.palettes[item["color_keys"]] += 1
             self.quality_counts.update(item["quality"])
             self.count_labels(self.label_index, item["detections"], item["thumb"])
-            for model, scores in item["censorships"].items():
-                self.count_labels(self.censorship_indexes.setdefault(model, {}), scores, item["thumb"])
+            for model, hits in item["censorships"].items():
+                index = self.censorship_indexes.setdefault(model, {})
+                for label, (score, thumb) in hits.items():
+                    self.count_label(index, label, score, thumb)
+                    index[label].setdefault("scores", []).append(score)
             for model, scores in item["segments"].items():
                 self.count_labels(self.segment_indexes.setdefault(model, {}), scores, item["thumb"])
 
     @staticmethod
     def count_labels(index, scores, thumb):
         for label, score in scores.items():
-            entry = index.setdefault(
-                label, {"count": 0, "score": score, "thumb": thumb}
-            )
-            entry["count"] += 1
-            if score > entry["score"]:
-                entry.update(score=score, thumb=thumb)
+            Batch.count_label(index, label, score, thumb)
+
+    @staticmethod
+    def count_label(index, label, score, thumb):
+        entry = index.setdefault(label, {"count": 0, "score": score, "thumb": thumb})
+        entry["count"] += 1
+        if score > entry["score"]:
+            entry.update(score=score, thumb=thumb)
 
 
 def face_tree(faces):
@@ -485,10 +493,11 @@ class Library(Batch):
         for label, entry in index.items():
             if label in target:
                 previous = target[label]
-                entry = dict(
-                    max((entry, previous), key=lambda e: e["score"]),
-                    count=previous["count"] + entry["count"],
-                )
+                merged = dict(max((entry, previous), key=lambda e: e["score"]),
+                              count=previous["count"] + entry["count"])
+                if "scores" in entry:
+                    merged["scores"] = previous["scores"] + entry["scores"]
+                entry = merged
             target[label] = entry
 
     def regroup(self, distance):
@@ -636,10 +645,11 @@ class Library(Batch):
                 not q.included_labels or not q.included_labels.isdisjoint(i["objects"])
             )
             and q.excluded_labels.isdisjoint(i["objects"])
-            and (not q.included_censorships or not q.included_censorships.isdisjoint(
-                i["censorships"].get(q.censorship_model, ())
-            ))
-            and q.excluded_censorships.isdisjoint(i["censorships"].get(q.censorship_model, ()))
+            and (not q.included_censorships or any(
+                score > q.censorship_confidence and label in q.included_censorships
+                for label, (score, _) in i["censorships"].get(q.censorship_model, {}).items()))
+            and not any(score > q.censorship_confidence and label in q.excluded_censorships
+                        for label, (score, _) in i["censorships"].get(q.censorship_model, {}).items())
             and (not q.included_segments or not q.included_segments.isdisjoint(
                 i["segments"].get(q.segment_model, ())
             ))

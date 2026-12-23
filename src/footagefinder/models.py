@@ -225,7 +225,7 @@ class Models:
         self.yolo, self.labels = self.open_detector(model)
         self.active_model = model
 
-    def objects(self, rgb, model):
+    def objects(self, rgb, model, threshold=0.35):
         if model != self.active_model:
             self.load_detector(model)
         if self.yolo.get_modelmeta().custom_metadata_map["task"] == "classify":
@@ -235,7 +235,7 @@ class Models:
             index = int(scores.argmax())
             yield self.labels[index], float(scores[index]), None
             return
-        for label, score, box, _ in self.detections(rgb, self.yolo, self.labels):
+        for label, score, box, _ in self.detections(rgb, self.yolo, self.labels, threshold):
             yield label, score, box
 
     def face_segments(self, rgb, model, sampling=Sampling()):
@@ -314,10 +314,10 @@ class Models:
         return batches
 
     @staticmethod
-    def detections(rgb, detector, names):
+    def detections(rgb, detector, names, threshold=0.35):
         image, scale, offset = letterbox(rgb, True)
         rows = infer(detector, image / 255)[0][0].T
-        yield from Models.decode(rows, names, scale, offset)
+        yield from Models.decode(rows, names, scale, offset, threshold)
 
     @staticmethod
     def decode(rows, names, scale, offset, threshold=0.35):

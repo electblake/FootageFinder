@@ -2600,13 +2600,15 @@ os._exit(9)
         models = self.enterContext(patch("footagefinder.catalog.Models"))
         detect = models.return_value.objects
         detect.side_effect = [
-            [("Censor Bar", 0.9, None), ("Censor Bar", 0.8, None)],
+            [("Censor Bar", 0.9, (10, 10, 20, 10)), ("Censor Bar", 0.8, (0, 0, 5, 5))],
             [("Pixelation", 0.8, None)], [],
         ]
         panel.run_all.click()
         self.wait_for(lambda: not w.scanning and "Pixelation" in panel.index)
         self.assertEqual(detect.call_args.args[1], "censorships/kitsumed-yolo11m.onnx")
         self.assertEqual(set(panel.model.keys), {"Censor Bar", "Pixelation"})
+        self.assertEqual(Image.open(BytesIO(panel.index["Censor Bar"]["thumb"])).size, (28, 14))
+        self.assertIsNone(panel.index["Pixelation"]["thumb"])
         self.assertFalse(w.labels.index or w.segments.index)
         matches = set()
         for label in ("Censor Bar", "Pixelation"):
@@ -2619,6 +2621,15 @@ os._exit(9)
             panel.clear.click()
             self.wait_for(lambda: len(w.grid.cards.items) == 3)
         self.assertEqual(len(matches), 2)
+        self.assertEqual(panel.confidence.value(), 35)
+        panel.toggle("Pixelation", False)
+        panel.confidence.setValue(85)
+        self.wait_for(lambda: not w.grid.cards.items)
+        self.assertEqual(panel.caption("Pixelation"), "Pixelation (0)")
+        self.assertEqual(panel.caption("Censor Bar"), "Censor Bar (1)")
+        panel.confidence.setValue(25)
+        self.wait_for(lambda: len(w.grid.cards.items) == 1)
+        panel.clear.click()
         panel.run_all.click()
         self.wait_for(lambda: not w.scanning)
         self.assertEqual(detect.call_count, 3)
@@ -2632,6 +2643,7 @@ os._exit(9)
         self.assertEqual(detect.call_count, 6)
         w.close()
         panel = self.open_window([]).censorships
+        self.assertEqual(panel.confidence.value(), 25)
         self.assertEqual(panel.model.keys, ["mosaic_sfw_head"])
         panel.detector.setCurrentIndex(panel.detector.findData("kitsumed-yolo11m.onnx"))
         self.assertEqual(set(panel.model.keys), {"Censor Bar", "Pixelation"})

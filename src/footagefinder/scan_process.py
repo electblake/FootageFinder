@@ -207,10 +207,12 @@ class ScanTasks:
                 return
             self.censorship_model = model
         image = self.pixels(path, sample)
-        scores = {}
-        for label, score, _ in self.objects(image, "censorships/" + model):
-            scores[label] = max(score, scores.get(label, 0))
-        return scores
+        hits = {}
+        for label, score, box in self._models.objects(image, "censorships/" + model, threshold=0.01):
+            if label not in hits or score > hits[label][0]:
+                hits[label] = score, box
+        return {label: (score, self._catalog.censorship_preview(image, box))
+                for label, (score, box) in hits.items()}
 
     def configure_overlays(self, templates):
         from .overlays import Matcher

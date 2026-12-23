@@ -1236,6 +1236,7 @@ class Window(QMainWindow):
                 self.face,
                 self.threshold.value(),
                 censorship_model=self.censorships.detector.currentData(),
+                censorship_confidence=self.censorships.confidence.value() / 100,
                 included_censorships=frozenset(self.censorships.included),
                 excluded_censorships=frozenset(self.censorships.excluded),
                 segment_model=self.segments.detector.currentData(),
@@ -1893,6 +1894,7 @@ class Window(QMainWindow):
         self.distance.setValue(DEFAULT_DISTANCE)
         self.audio.threshold.setValue(0.5)
         self.overlays.sensitivity.setValue(35)
+        self.censorships.confidence.setValue(35)
         self.poses.distance.setValue(12)
         self.poses.timer.stop()
         self.color_filters.distance.setValue(12)
@@ -2066,6 +2068,7 @@ class Window(QMainWindow):
         self.settings.setValue("segments/models", sorted(self.labels.segment_models))
         self.settings.setValue("skin/threshold", self.skin_tones.threshold.value())
         self.settings.setValue("segments/ignore", self.segments.ignore.isChecked())
+        self.settings.setValue("censorships/confidence", self.censorships.confidence.value())
         self.settings.setValue("censorships/enabled", self.censorships.enabled)
         self.settings.setValue("censorships/device", self.censorships.yolo.device.currentData())
         self.settings.setValue("censorships/threads", self.censorships.yolo.threads.value())

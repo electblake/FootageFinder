@@ -7,6 +7,7 @@ from functools import cached_property
 from hashlib import sha256
 from io import BytesIO
 from itertools import batched
+from math import ceil, floor
 from time import perf_counter
 from pathlib import Path
 
@@ -117,6 +118,11 @@ CREATE TABLE IF NOT EXISTS skin_portraits(
 CREATE TABLE IF NOT EXISTS censorship_runs(
  media INTEGER REFERENCES media, model TEXT NOT NULL, seconds REAL NOT NULL, scores TEXT NOT NULL,
  PRIMARY KEY(media,model,seconds)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS censorship_previews(
+ media INTEGER, model TEXT, seconds REAL, label TEXT, thumb BLOB,
+ PRIMARY KEY(media,model,seconds,label),
+ FOREIGN KEY(media,model,seconds) REFERENCES censorship_runs(media,model,seconds) ON DELETE CASCADE
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pose_frames(
  media INTEGER REFERENCES media, model TEXT NOT NULL, seconds REAL NOT NULL, people TEXT NOT NULL,
  PRIMARY KEY(media,model,seconds)) WITHOUT ROWID;
@@ -135,6 +141,20 @@ def jpeg(image, quality=86):
     stream = BytesIO()
     image.save(stream, "JPEG", quality=quality)
     return stream.getvalue()
+
+
+def censorship_preview(rgb, box):
+    if box is None:
+        return None
+    x, y, w, h = box
+    height, width = rgb.shape[:2]
+    left, top = max(0, floor(x - .2 * w)), max(0, floor(y - .2 * h))
+    right, bottom = min(width, ceil(x + 1.2 * w)), min(height, ceil(y + 1.2 * h))
+    if right <= left or bottom <= top:
+        return None
+    crop = Image.fromarray(rgb[top:bottom, left:right])
+    crop.thumbnail((160, 160), Image.Resampling.LANCZOS)
+    return jpeg(crop)
 
 
 def features(image):
@@ -417,10 +437,11 @@ class Detections:
                 (items[0].media, json.dumps(catalog.audio_prompts), json.dumps(results)),
             )
         elif name == "censorships":
-            db.execute(
-                "INSERT INTO censorship_runs VALUES(?,?,?,?)",
-                (items[0].media, catalog.censorship_model, items[0].seconds, json.dumps(results)),
-            )
+            key = items[0].media, catalog.censorship_model, items[0].seconds
+            scores = {label: score for label, (score, _) in results.items()}
+            db.execute("INSERT OR REPLACE INTO censorship_runs VALUES(?,?,?,?,1)", (*key, json.dumps(scores)))
+            db.executemany("INSERT INTO censorship_previews VALUES(?,?,?,?,?)",
+                           ((*key, label, thumb) for label, (_, thumb) in results.items()))
         elif name == "overlays":
             db.executemany(
                 "INSERT INTO overlay_runs VALUES(?,?,?,?,?,?,?,?)",
@@ -486,6 +507,8 @@ class Catalog:
         self.db = sqlite3.connect(":memory:" if in_memory else data / "library.sqlite3")
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA + OBJECT_SCHEMA)
+        if "has_previews" not in {row["name"] for row in self.db.execute("PRAGMA table_info(censorship_runs)")}:
+            self.db.execute("ALTER TABLE censorship_runs ADD COLUMN has_previews INTEGER NOT NULL DEFAULT 0")
         if self.db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='video_midpoints'"
         ).fetchone():
@@ -878,7 +901,8 @@ class Catalog:
                 SELECT seconds FROM video_samples WHERE media=? AND ?
                 UNION SELECT 0 WHERE NOT ?)
             SELECT seconds,NULL FROM frames EXCEPT
-            SELECT seconds,NULL FROM censorship_runs WHERE media=? AND model=?""",
+            SELECT seconds,NULL FROM censorship_runs r WHERE media=? AND model=?
+                AND has_previews=1""",
             (media, video, video, media, self.censorship_model),
         )
 

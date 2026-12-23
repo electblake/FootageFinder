@@ -5,7 +5,7 @@ from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QTableWidgetItem
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QTableWidgetItem
 
 from .labels import YoloFilters
 from .models import export_detector, export_lock
@@ -118,6 +118,17 @@ class Censorships(YoloFilters):
             device.setToolTip("Applies to the next Censorships run.")
         device.setCurrentIndex(device.findData(window.preference("censorships/device", "Auto")))
         self.yolo.threads.setValue(window.preference("censorships/threads", 4))
+        self.confidence = QSlider(Qt.Horizontal)
+        self.confidence.setRange(1, 100)
+        self.confidence.setValue(window.preference("censorships/confidence", 35))
+        self.confidence.setAccessibleName("Minimum confidence")
+        self.confidence_value = QLabel()
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Minimum confidence"))
+        row.addWidget(self.confidence, 1)
+        row.addWidget(self.confidence_value)
+        self.layout().insertLayout(3, row)
+        self.confidence.valueChanged.connect(self.refilter)
         self.enabled = window.preference("censorships/enabled", list(PRESETS))
         self.populate_models(self.enabled, window.preference("censorships/detector", KITSUMED))
 
@@ -144,7 +155,17 @@ class Censorships(YoloFilters):
 
     def set_indexes(self, indexes):
         self.indexes = indexes
-        self.set_index(indexes.get(self.detector.currentData(), {}))
+        cutoff = self.confidence.value() / 100
+        self.confidence_value.setText(f"{self.confidence.value()}%")
+        self.set_index({
+            label: dict(entry, count=sum(score > cutoff for score in entry["scores"]))
+            for label, entry in indexes.get(self.detector.currentData(), {}).items()
+            if entry["score"] > cutoff
+        })
+
+    def refilter(self):
+        self.set_indexes(self.indexes)
+        self.changed.emit()
 
     def select_model(self):
         self.set_indexes(self.indexes)
