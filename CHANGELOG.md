@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.1] - 2026-12-22
+
+### Fixed
+
+- Skin tone detection now measures an undersampled face in a closer crop and aligns the sampled pixels with the original photo or video frame.
+
 ## [0.42.0] - 2026-12-22
 
 ### Added

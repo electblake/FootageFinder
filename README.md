@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.42.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.42.0/FootageFinder-Windows-x64-Setup-0.42.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.42.1.exe](https://github.com/electblake/FootageFinder/releases/download/v0.42.1/FootageFinder-Windows-x64-Setup-0.42.1.exe) (online installer)
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -155,7 +155,7 @@ In **Filters → Segments**, select an enabled segmentation model and click **De
 
 Download **YOLO Human Parsing** in **Manage YOLO**. Use **Detect Skin Tones** on the tab for enabled folders or from the grid context menu for selected files. Detection clears previous samples for those files before scanning. Run it once after upgrading to replace older samples.
 
-Each file contributes at most one tone. FootageFinder samples the forehead and cheeks inside each face segment and uses the closest chart color for the highest-confidence usable face. Selecting a Casting identity restricts samples to that person. The list stays empty when there are no matches.
+When a detected face has too few usable pixels at full-frame scale, the sampler measures a closer crop of that face. Each file contributes at most one tone. FootageFinder samples the forehead and cheeks inside each face segment and uses the closest chart color for the highest-confidence usable face. Selecting a Casting identity restricts samples to that person. The list stays empty when there are no matches.
 
 **Minimum confidence** filters the stored face detections immediately. The percentage measures face detection confidence. Open **Inspect face samples** to check the measured pixels. Right-click **Skin tone** in Preview Details to include, exclude or isolate that tone.
 
