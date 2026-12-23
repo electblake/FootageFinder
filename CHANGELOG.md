@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-22
+
+### Added
+
+- Added **View → Filters** to hide and restore individual tabs while keeping their filters active and their positions saved.
+- Added **Clear All Filters** to clear restrictions across visible and hidden tabs while keeping the current sort, sensitivity and media selection.
+- Added **Reset** to clear filters, return to Name order and restore default filter thresholds and grouping settings.
+
+### Changed
+
+- Made filter tabs scroll when space is limited and kept the search field separate from the selection buttons.
+
 ## [0.38.0] - 2026-12-22
 
 ### Changed

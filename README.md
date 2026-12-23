@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.38.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.38.0/FootageFinder-Windows-x64-Setup-0.38.0.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.39.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.39.0/FootageFinder-Windows-x64-Setup-0.39.0.exe) (online installer)
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -17,6 +17,14 @@ Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks 
   <a href="assets/screenshots/labels.png"><img src="assets/screenshots/labels.png" alt="Labels filters" width="12.6%"></a>
   <a href="assets/screenshots/colors.png"><img src="assets/screenshots/colors.png" alt="Colors filters" width="12.6%"></a>
 </p>
+
+## Filter controls
+
+Use **View → Filters** to hide or show any filter tab. Hidden filters still affect results. Drag tabs to reorder them. FootageFinder remembers the order and visibility.
+
+- **Clear filters** on a tab clears its choices, including entries hidden by a list search. Other tabs keep their filters.
+- **Clear All Filters** clears the grid search, media type, orientation, subdirectories, inversion and active filters across all tabs. It keeps sorting, sensitivity and selected files.
+- **Reset** also returns to Name order and restores filter thresholds and grouping defaults. Sources, analyses, models and layout stay in place.
 
 ## Minimize to the system tray
 
