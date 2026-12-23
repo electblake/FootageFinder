@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.40.1.exe](https://github.com/electblake/FootageFinder/releases/download/v0.40.1/FootageFinder-Windows-x64-Setup-0.40.1.exe) (online installer)
+[Download FootageFinder-Windows-x64-Setup-0.41.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.41.0/FootageFinder-Windows-x64-Setup-0.41.0.exe) (online installer)
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -153,15 +153,11 @@ In **Filters → Segments**, select an enabled segmentation model and click **De
 
 ### Skin Tones
 
-The list shows only tones found in matching files. It stays empty when there are no results. Open **Options** to adjust matching and sampling.
+Download **YOLO Human Parsing** in **Manage YOLO**. Use **Detect Skin Tones** on the tab for enabled folders or from the grid context menu for selected files. Detection clears previous samples for those files before scanning. Run it once after upgrading to replace older samples.
 
-Download **YOLO Human Parsing** in **Manage YOLO** and save. Run **Detect Skin Tones** on the Skin Tones tab or right-click selected files. Each run replaces the previous measurements for those files, even when it finds no usable face. Run detection once after upgrading to refresh old measurements and enable the inspector. Segments runs and caches are independent.
+Each file contributes at most one tone. FootageFinder samples the forehead and cheeks inside each face segment and uses the closest chart color for the highest-confidence usable face. Selecting a Casting identity restricts samples to that person. The list stays empty when there are no matches.
 
-The grid uses the highest-confidence face with an accepted color across the current samples. Select a Casting identity to restrict measurements to that person's unambiguous face matches on the same frame. **Preview Details** shows at most one Skin tone row. Click **Inspect face samples** to switch faces and frames, see the exact pixels and read why a sample was rejected. Uncheck all layers for the original view.
-
-- **Max ΔE76** defaults to 10 to reject distant colors. Smaller values require a closer match. Black is about 40 units from the nearest chart color and is rejected.
-- **Near-tie margin** defaults to zero for one closest swatch. At 3, RGB (183, 150, 136) can match seven filter swatches instead of only Medium Olive. Both limits apply immediately to cached RGB samples. Properties always shows only the closest accepted swatch.
-- **Face mask confidence** defaults to 0.35 and **Min. usable pixels** to 32. Run detection again after changing these sampling controls.
+**Minimum confidence** filters the stored face detections immediately. The percentage measures face detection confidence. Open **Inspect face samples** to check the measured pixels. Right-click **Skin tone** in Preview Details to include, exclude or isolate that tone.
 
 Lighting, makeup, occlusion and camera processing affect the measured color. See the [24-portrait check](SKIN_TONES.md) for measured differences and remaining mismatches.
 

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-22
+
+### Changed
+
+- Skin Tones uses the Segments layout and a minimum face confidence percentage. Select a tone to filter files or right-click the Skin tone property to include, exclude or isolate it.
+- Detection samples the forehead and cheeks directly from face segments. Each file with a usable sample gets one closest chart color. Removed the color distance, near-tie and sampling controls.
+
+### Fixed
+
+- Starting detection clears previous measurements for the files being scanned. Counts reflect the other active filters and count each file once across video frames.
+- Faces no longer disappear when a second detector misses their landmarks or the sampled color falls outside a distance limit.
+
 ## [0.40.1] - 2026-12-22
 
 ### Changed
