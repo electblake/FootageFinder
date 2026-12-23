@@ -2743,6 +2743,7 @@ os._exit(9)
         (self.config / SKIN_MODEL).touch()
         write_clip(source / "faces.mp4")
         w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
         w.sources.frame_count.setValue(2)
 
         def detect(rgb, model, settings):
@@ -2758,7 +2759,8 @@ os._exit(9)
         with patch("footagefinder.catalog.Models") as models:
             models.return_value.face_segments.side_effect = detect
             w.skin_tones.run_all.click()
-            self.wait_for(lambda: not w.scanning and len(w.grid.cards.items[0]["observations"]) == 4)
+            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1
+                          and len(w.grid.cards.items[0]["observations"]) == 4)
         w.grid.setCurrentIndex(w.grid.cards.index(0))
         w.preview.inspect.click()
         dialog = self.app.activeModalWidget()
