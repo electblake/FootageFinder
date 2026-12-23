@@ -2151,9 +2151,12 @@ os._exit(9)
             self.assertEqual((faces.text(), labels.text()), ("Auto Detect Faces", "Auto Detect Labels"))
             poses = w.sources.auto_poses
             self.assertEqual(poses.text(), "Auto Detect Poses")
-            self.assertEqual(layout.indexOf(faces), layout.indexOf(w.sources.refresh_media) - 3)
+            self.assertEqual(layout.indexOf(faces), layout.indexOf(w.sources.refresh_media) - 8)
             self.assertEqual(layout.indexOf(labels), layout.indexOf(faces) + 1)
             self.assertEqual(layout.indexOf(poses), layout.indexOf(labels) + 1)
+            for offset, (key, checkbox) in enumerate(w.sources.auto_detectors.items(), 1):
+                self.assertEqual(layout.indexOf(checkbox), layout.indexOf(poses) + offset)
+                self.assertFalse(checkbox.isChecked(), key)
             self.assertFalse(poses.isChecked())
             self.assertFalse(faces.isChecked())
             self.assertFalse(labels.isChecked())
@@ -2185,6 +2188,119 @@ os._exit(9)
             self.assertTrue(w.sources.auto_poses.isChecked())
             self.assertEqual(refresh(), (2, 2, 2))
 
+    def test_refresh_configured_detectors_together(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "media"
+        source.mkdir()
+        write_clip(source / "clip.mp4")
+        Image.new("RGB", (96, 96), "red").save(source / "still.png")
+        (self.config / SKIN_MODEL).touch()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        (self.config / "parse.onnx").touch()
+        w.labels.segment_models.add("parse.onnx")
+        w.labels.set_models([OBJECT_MODEL, "parse.onnx"], OBJECT_MODEL)
+        w.labels.models_changed.emit()
+        w.overlays.import_packs([Path(__file__).parents[1] / "assets/overlays/Twemoji.zip"])
+        w.overlays.toggle("1f602", False)
+        w.sources.auto_labels.click()
+        for checkbox in w.sources.auto_detectors.values():
+            self.assertTrue(checkbox.isEnabled(), checkbox.text())
+            checkbox.click()
+        self.enterContext(patch("footagefinder.censorships.ensure_checkpoint"))
+        models = self.enterContext(patch("footagefinder.catalog.Models")).return_value
+        models.face_segments.return_value = None, []
+        models.objects.return_value = []
+        audio = self.enterContext(patch.object(ScanTasks, "audio", return_value={}))
+        w.sources.refresh_media.click()
+        self.wait_for(lambda: not w.scanning)
+        self.assertEqual({call.args[1] for call in models.objects.call_args_list},
+                         {OBJECT_MODEL, "parse.onnx", "censorships/kitsumed-yolo11m.onnx"})
+        self.assertEqual(models.objects.call_count, 6)
+        self.assertEqual(models.face_segments.call_count, 2)
+        self.assertEqual(audio.call_args.args[0], source / "clip.mp4")
+        audio.assert_called_once()
+        catalog = Catalog(self.config)
+        self.addCleanup(catalog.db.close)
+        self.assertEqual(catalog.db.execute("SELECT count(*) FROM overlay_runs").fetchone()[0], 2)
+        w.sources.refresh_media.click()
+        self.wait_for(lambda: not w.scanning)
+        self.assertEqual(models.objects.call_count, 6)
+        self.assertEqual(models.face_segments.call_count, 2)
+        audio.assert_called_once()
+        w.audio.labels["Traffic"] = "passing vehicles"
+        w.audio.reapply()
+        other = next(key for key in w.overlays.variants if key != "1f602")
+        w.overlays.toggle(other, True)
+        w.sources.refresh_media.click()
+        self.wait_for(lambda: not w.scanning)
+        self.assertEqual(audio.call_count, 2)
+        self.assertIn("passing vehicles", audio.call_args.args[1])
+        self.assertEqual(catalog.db.execute("SELECT count(*) FROM overlay_runs").fetchone()[0], 4)
+        self.assertEqual(models.objects.call_count, 6)
+        self.assertEqual(models.face_segments.call_count, 2)
+        w.close()
+        with patch("footagefinder.labels.model_details", return_value=(1, 1, "segment")):
+            restored = self.open_window([])
+        self.assertTrue(all(check.isChecked() for check in restored.sources.auto_detectors.values()))
+
+    def test_source_history_is_passive_until_enabled(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        empty = self.config / "empty"
+        removed = self.config / "removed"
+        disabled = self.config / "disabled"
+        for path in (empty, removed, disabled):
+            path.mkdir()
+        w.sources.add_folders(list(map(str, (empty, removed, disabled))))
+        self.wait_for(lambda: not w.scanning)
+        rows = {Path(i.text(w.sources.FOLDER)): i for i in w.sources.source_items()}
+        rows[disabled].setCheckState(w.sources.ENABLED, Qt.Unchecked)
+        self.wait_for(lambda: not w.scanning)
+        w.sources.roots.clearSelection()
+        rows[empty].setSelected(True)
+        rows[removed].setSelected(True)
+        w.sources.remove_folder()
+        self.wait_for(lambda: not w.scanning)
+        w.close()
+        w = self.open_window([])
+        self.wait_for(lambda: not w.scanning)
+        scans = QSignalSpy(w.scanRequested)
+        w.sources.show_all.click()
+        self.assertCountEqual(w.sources.folders(), [str(source), str(disabled)])
+        self.assertEqual(scans.count(), 0)
+        self.assertEqual(w.grid.cards.rowCount(), 3)
+        previous = next(i for i in w.sources.all_rows() if i.text(w.sources.FOLDER) == str(empty))
+        self.assertIn("Previous source", previous.toolTip(w.sources.FOLDER))
+        previous.setCheckState(w.sources.ENABLED, Qt.Checked)
+        self.wait_for(lambda: not w.scanning)
+        w.sources.show_all.click()
+        self.assertCountEqual(w.sources.folders(), [str(source), str(empty), str(disabled)])
+        self.assertEqual(w.sources.roots.topLevelItemCount(), 3)
+
+    def test_labels_lower_threshold_rescans_legacy_runs(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        detector = self.enterContext(patch("footagefinder.catalog.Models")).return_value
+        detector.objects.return_value = [("Phone", .30, None), ("Tie", .25, None)]
+        w.labels.confidence.setValue(25)
+        w.labels.run_all.click()
+        self.wait_for(lambda: not w.scanning and "Phone" in w.labels.index)
+        self.assertNotIn("Tie", w.labels.index)
+        w.labels.toggle("Phone", False)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 3)
+        w.labels.confidence.setValue(35)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 0)
+        w.labels.confidence.setValue(25)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 3)
+        self.assertEqual(w.labels.caption("Phone"), "Phone (3)")
+        self.assertEqual(detector.objects.call_count, 3)
+
     def test_source_folder_processors(self):
         self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
@@ -2205,9 +2321,9 @@ os._exit(9)
             self.assertEqual(w.sources.findChildren(QPushButton), [w.sources.refresh_media, w.sources.stop])
             self.assertFalse(w.sources.stop.isEnabled())
             source_layout = w.sources.widget().layout()
-            self.assertIs(source_layout.itemAt(source_layout.count() - 2).widget(), w.sources.refresh_media)
+            self.assertIs(source_layout.itemAt(source_layout.count() - 3).widget(), w.sources.refresh_media)
             for panel, action in (
-                (w.sources.widget(), w.sources.stop),
+                (w.sources.widget(), w.sources.show_all),
                 (w.tabs.widget(0), w.run_casting),
                 (w.labels, w.labels.run_all),
                 (w.poses, w.poses.run_all),
@@ -2563,7 +2679,7 @@ os._exit(9)
         self.assertFalse(panel.included or panel.excluded)
         panel.toggle("Person", False)
         panel.swap()
-        self.wait_for(lambda: len(w.grid.cards.items) == 2)
+        self.wait_for(lambda: len(w.grid.cards.items) == 3)
         w.close()
 
         other = self.config / "other"

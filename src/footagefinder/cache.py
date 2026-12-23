@@ -18,7 +18,7 @@ TABLES = {
     "Video keyframe positions": ("video_keyframes",),
     "Video quality measurements": ("video_encoding",),
     FACES: ("face_runs", "faces"),
-    "Label and segment detections": ("object_runs", "objects"),
+    "Label and segment detections": ("label_scan_thresholds", "object_runs", "objects"),
     "Skin tone samples": ("skin_faces", "skin_runs", "skin_portraits", "skin_frames"),
     "Censorship detections": ("censorship_previews", "censorship_runs"),
     "Pose detections": ("pose_frames",),

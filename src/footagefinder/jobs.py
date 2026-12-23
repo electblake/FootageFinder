@@ -96,6 +96,9 @@ class ScanRequest:
     selected: tuple = ()
     segments: bool = False
     sampling: Sampling = Sampling()
+    segment_model: str | None = None
+    censorship_run: object = None
+    label_confidence: float = 0.35
 
     @property
     def queue_key(self):
@@ -130,7 +133,7 @@ class ScanJob(Job):
         self.batches.clear()
 
 
-NAMES = {"censorships": "Censorships", "objects": "Labels", "poses": "Poses", "faces": "Faces",
+NAMES = {"segments": "Segments", "censorships": "Censorships", "objects": "Labels", "poses": "Poses", "faces": "Faces",
          "skin_tones": "Skin Tones", "overlays": "Overlays", "audio": "Audio"}
 
 
@@ -177,7 +180,7 @@ class QueueJob(Job):
                 apply(self.processor, items, future.result())
                 self.offset += len(items)
             while self.waiting and not self.paused and len(self.active) < self.limit:
-                size = 4 if self.processor in {"objects", "poses"} else 1
+                size = 4 if self.processor in {"objects", "segments", "poses"} else 1
                 items = [self.waiting.popleft() for _ in range(min(size, len(self.waiting)))]
                 self.active.append((items, submit(self, items)))
 

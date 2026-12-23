@@ -36,6 +36,7 @@ class ScanTasks:
         self.times = Counter()
         self.calls = Counter()
         self.cuda = False
+        self.detector_sessions = {}
         self.yolo_locks = {name: Lock() for name in ("objects", "poses")}
         self.frames = OrderedDict()
         self.frame_bytes = 0
@@ -164,8 +165,16 @@ class ScanTasks:
             with self.frame_lock:
                 self.frames.clear()
                 self.frame_bytes = 0
-        elif self.cuda:
-            for processor, lock in self.yolo_locks.items():
+        else:
+            for name, detector in self.detector_sessions.items():
+                lock = self.yolo_locks[name]
+                if detector.device == "CUDA" and lock.acquire(blocking=False):
+                    detector.release_detector("objects")
+                    lock.release()
+            if not self.cuda:
+                return
+            for processor in ("objects", "poses"):
+                lock = self.yolo_locks[processor]
                 if lock.acquire(blocking=False):
                     self._models.release_detector(processor)
                     lock.release()
@@ -182,6 +191,13 @@ class ScanTasks:
             return
         if processor == "faces":
             values = [self.faces(images[0], threshold, inputs[0][2])]
+        elif processor == "segments":
+            detector = self.detector_sessions[processor]
+            with self.yolo_locks[processor]:
+                if self.cuda and len(images) > 1:
+                    values = detector.batch(images, model, False)
+                else:
+                    values = [list(detector.objects(image, model)) for image in images]
         elif self.cuda and len(images) > 1:
             started = perf_counter()
             with self.yolo_locks[processor]:
@@ -208,7 +224,10 @@ class ScanTasks:
             self.censorship_model = model
         image = self.pixels(path, sample)
         hits = {}
-        for label, score, box in self._models.objects(image, "censorships/" + model, threshold=0.01):
+        detector = self.detector_sessions.get("censorships", self._models)
+        with self.yolo_locks.get("censorships", self.yolo_locks["objects"]):
+            results = list(detector.objects(image, "censorships/" + model, threshold=0.01))
+        for label, score, box in results:
             if label not in hits or score > hits[label][0]:
                 hits[label] = score, box
         return {label: (score, self._catalog.censorship_preview(image, box))
@@ -246,6 +265,15 @@ class ScanTasks:
             return
         return {}
 
+    def configure_detector(self, processor, run):
+        detector = self._catalog.Models(self.data)
+        detector.configure_yolo(run)
+        self.detector_sessions[processor] = detector
+        self.yolo_locks[processor] = Lock()
+
+    def set_label_threshold(self, threshold):
+        self._models.label_threshold = threshold
+
     def configure_yolo(self, run):
         self.cuda = run.device == "CUDA"
         self._models.configure_yolo(run)
@@ -255,8 +283,9 @@ class ScanTasks:
         from .skin_tones import SKIN_MODEL
 
         rgb = self.pixels(path, blob)
-        with self.yolo_locks["objects"]:
-            _, samples = self._models.face_segments(rgb, SKIN_MODEL, sampling)
+        detector = self.detector_sessions.get("skin_tones", self._models)
+        with self.yolo_locks.get("skin_tones", self.yolo_locks["objects"]):
+            _, samples = detector.face_segments(rgb, SKIN_MODEL, sampling)
         return rgb.shape[:2], samples
 
     @timed
@@ -302,5 +331,5 @@ ScanManager.register(
     exposed=("cancel", "clear_memory", "timings", "next_samples", "detect",
              "discover", "stat", "digest", "encoding", "preview", "image", "sample",
              "audio", "censorships", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces",
-             "skin_tones"),
+             "skin_tones", "configure_detector", "set_label_threshold"),
 )

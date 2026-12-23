@@ -190,6 +190,7 @@ def detector_names(model):
 class Models:
     def __init__(self, data):
         self.data = data
+        self.label_threshold = 0.35
         self.active_model = None
         self.active_pose_model = None
         self.device = "CPU"
@@ -225,7 +226,7 @@ class Models:
         self.yolo, self.labels = self.open_detector(model)
         self.active_model = model
 
-    def objects(self, rgb, model, threshold=0.35):
+    def objects(self, rgb, model, threshold=None):
         if model != self.active_model:
             self.load_detector(model)
         if self.yolo.get_modelmeta().custom_metadata_map["task"] == "classify":
@@ -235,7 +236,8 @@ class Models:
             index = int(scores.argmax())
             yield self.labels[index], float(scores[index]), None
             return
-        for label, score, box, _ in self.detections(rgb, self.yolo, self.labels, threshold):
+        cutoff = self.label_threshold if threshold is None else threshold
+        for label, score, box, _ in self.detections(rgb, self.yolo, self.labels, cutoff):
             yield label, score, box
 
     def face_segments(self, rgb, model, sampling=Sampling()):
@@ -306,7 +308,7 @@ class Models:
         outputs = detector.run(None, {spec.name: np.ascontiguousarray(tensor / 255)})[0]
         batches = []
         for rows, (_, scale, offset) in zip(outputs, prepared, strict=True):
-            hits = self.decode(rows.T, names, scale, offset)
+            hits = self.decode(rows.T, names, scale, offset, 0.35 if poses else self.label_threshold)
             if poses:
                 batches.append(list(self.pose_points(hits)))
             else:

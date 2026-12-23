@@ -1,3 +1,5 @@
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, QUrl, Signal
@@ -88,7 +90,7 @@ class SourceFolders(QDockWidget):
     changed = Signal()
     subdirs_changed = Signal()
 
-    def __init__(self, parent, folders, direct_only, disabled, frames, scan_threads, frame_quality):
+    def __init__(self, parent, folders, direct_only, disabled, frames, scan_threads, frame_quality, catalog_path):
         super().__init__("Source folders", parent)
         self.setObjectName("SourceFolders")
         body = QWidget()
@@ -117,6 +119,13 @@ class SourceFolders(QDockWidget):
         self.roots.setContextMenuPolicy(Qt.CustomContextMenu)
         self.roots.customContextMenuRequested.connect(self.folder_menu)
         subdirs = set(map(Path, parent.preference("sources/subdirs", [])))
+        self.catalog_path = catalog_path
+        self.settings = parent.settings
+        self.history = set(map(Path, parent.preference("sources/history", [])))
+        self.history.update(map(Path, parent.preference("folders", [])))
+        self.history.update(map(Path, folders))
+        self.show_all = QCheckBox("Show all sources")
+        self.show_all.toggled.connect(self.refresh_history)
         for folder in folders:
             path = Path(folder)
             self.insert_folder(folder, path not in direct_only, path not in disabled, path in subdirs)
@@ -151,6 +160,13 @@ class SourceFolders(QDockWidget):
         layout.addWidget(self.auto_faces)
         layout.addWidget(self.auto_labels)
         layout.addWidget(self.auto_poses)
+        self.auto_detectors = {}
+        for key, title in (("skin_tones", "Skin Tones"), ("segments", "Segments"),
+                           ("audio", "Audio"), ("overlays", "Overlays"), ("censorships", "Censorships")):
+            checkbox = QCheckBox(f"Auto Detect {title}")
+            checkbox.setChecked(parent.preference(f"sources/auto/{key}", False))
+            self.auto_detectors[key] = checkbox
+            layout.addWidget(checkbox)
         self.refresh_media = QPushButton("Refresh Media")
         self.refresh_media.setToolTip(
             "Load photos and videos, previews, colors and visual similarity data. "
@@ -160,12 +176,54 @@ class SourceFolders(QDockWidget):
         self.stop = QPushButton("Stop")
         self.stop.setEnabled(False)
         layout.addWidget(self.stop)
+        layout.addWidget(self.show_all)
+        self.remember_folders()
+
+    def remember_folders(self):
+        self.history.update(map(Path, self.folders()))
+        if self.settings is not None:
+            self.settings.setValue("sources/history", sorted(map(str, self.history)))
+
+    def refresh_history(self):
+        with QSignalBlocker(self.roots):
+            for item in list(self.all_rows()):
+                if item.data(self.FOLDER, Qt.UserRole):
+                    self.roots.takeTopLevelItem(self.roots.indexOfTopLevelItem(item))
+            if not self.show_all.isChecked():
+                return
+            historical = self.history.copy()
+            if self.catalog_path is not None and self.catalog_path.exists():
+                with closing(sqlite3.connect(self.catalog_path.as_uri() + "?mode=ro", uri=True)) as db:
+                    historical.update(Path(path).parent for (path,) in db.execute("SELECT path FROM files"))
+            for path in sorted(historical - set(map(Path, self.folders()))):
+                item = self.insert_folder(str(path), False, False)
+                item.setData(self.FOLDER, Qt.UserRole, True)
+                for column in (self.RECURSIVE, self.SUBDIRS):
+                    item.setData(column, Qt.CheckStateRole, None)
+                font = item.font(self.FOLDER)
+                font.setItalic(True)
+                item.setFont(self.FOLDER, font)
+                origin = "Previous source" if path in self.history else "Indexed containing folder"
+                item.setToolTip(self.FOLDER, f"{origin}\n{path}")
 
     def open_source(self, item, column):
         if column == self.FOLDER:
             open_folder(Path(item.text(self.FOLDER)))
 
     def source_changed(self, item, column):
+        if item.data(self.FOLDER, Qt.UserRole):
+            if column == self.ENABLED and item.checkState(column) == Qt.Checked:
+                with QSignalBlocker(self.roots):
+                    item.setData(self.FOLDER, Qt.UserRole, None)
+                    item.setToolTip(self.FOLDER, item.text(self.FOLDER))
+                    font = item.font(self.FOLDER)
+                    font.setItalic(False)
+                    item.setFont(self.FOLDER, font)
+                    for field in (self.RECURSIVE, self.SUBDIRS):
+                        item.setCheckState(field, Qt.Unchecked)
+                self.remember_folders()
+                self.changed.emit()
+            return
         if column == self.SUBDIRS:
             self.subdirs_changed.emit()
         else:
@@ -183,6 +241,7 @@ class SourceFolders(QDockWidget):
         item.setToolTip(self.SUBDIRS, "Show immediate subfolders as filters below search")
         item.setCheckState(self.SUBDIRS, Qt.Checked if subdirs else Qt.Unchecked)
         self.roots.addTopLevelItem(item)
+        return item
 
     def set_results(self, counts):
         with QSignalBlocker(self.roots):
@@ -192,6 +251,9 @@ class SourceFolders(QDockWidget):
                 item.setData(self.RESULTS, Qt.DisplayRole, counts[folder])
 
     def source_items(self):
+        return (item for item in self.all_rows() if not item.data(self.FOLDER, Qt.UserRole))
+
+    def all_rows(self):
         for i in range(self.roots.topLevelItemCount()):
             yield self.roots.topLevelItem(i)
 
@@ -227,13 +289,16 @@ class SourceFolders(QDockWidget):
         for path in new:
             self.insert_folder(str(path), recursive=False)
         if new:
+            self.remember_folders()
+            self.refresh_history()
             self.changed.emit()
 
     def remove_folder(self):
-        selected = self.roots.selectedItems()
+        selected = [item for item in self.roots.selectedItems() if not item.data(self.FOLDER, Qt.UserRole)]
         for item in selected:
             self.roots.takeTopLevelItem(self.roots.indexOfTopLevelItem(item))
         if selected:
+            self.refresh_history()
             self.changed.emit()
 
     def set_all_sources(self, state):
@@ -255,6 +320,7 @@ class SourceFolders(QDockWidget):
             if not item.isSelected():
                 self.roots.setCurrentItem(item, self.FOLDER, QItemSelectionModel.ClearAndSelect)
             add_folder_actions(menu, [Path(row.text(self.FOLDER)) for row in self.roots.selectedItems()])
-            menu.addAction("Remove", self.remove_folder)
+            if not item.data(self.FOLDER, Qt.UserRole):
+                menu.addAction("Remove", self.remove_folder)
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.roots.viewport().mapToGlobal(position))

@@ -192,6 +192,11 @@ class JobsTest(unittest.TestCase):
     def test_clear_memory_isolated_from_inference_and_other_resources(self):
         tasks = ScanTasks(Path("."))
         tasks.configure_yolo(YoloRun("objects.onnx", "CUDA", 2, "poses.onnx"))
+        tasks.configure_detector("segments", YoloRun("segments.onnx", "CPU", 2))
+        tasks.configure_detector("censorships", YoloRun("censor.onnx", "CUDA", 2))
+        segments = tasks.detector_sessions["segments"]
+        censorships = tasks.detector_sessions["censorships"]
+        segments.yolo = censorships.yolo = Mock()
         models = tasks._models
         image = tasks.remember("image", np.zeros((32, 32, 3), "uint8"))
         models.active_model = "objects.onnx"
@@ -217,6 +222,8 @@ class JobsTest(unittest.TestCase):
         tasks.clear_memory("VRAM")
         self.assertIsNone(models.yolo)
         self.assertIsNone(models.active_model)
+        self.assertIsNotNone(segments.yolo)
+        self.assertIsNone(censorships.yolo)
         tasks.configure_yolo(YoloRun("objects.onnx", "CPU", 2))
         models.yolo = detector
         tasks.clear_memory("VRAM")
@@ -235,3 +242,8 @@ class JobsTest(unittest.TestCase):
         detector.run.assert_called_once()
         self.assertEqual(results[0][0][2], [135, 30, 50, 100])
         self.assertEqual(results[1][0][2], [270, 220, 100, 200])
+        detector.run.return_value[0][:, 4, :] = .30
+        for threshold, count in ((.25, 1), (.35, 0), (.25, 1)):
+            models.label_threshold = threshold
+            self.assertEqual(len(list(models.objects(images[0], "test.onnx"))), count)
+            self.assertEqual([len(row) for row in models.batch(images, "test.onnx", False)], [count, count])

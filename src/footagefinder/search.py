@@ -1,4 +1,5 @@
 import json
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from colorsys import rgb_to_hsv
 from dataclasses import dataclass, field
@@ -38,6 +39,8 @@ class Query:
     threshold: float = 0.35
     included_labels: frozenset[str] = frozenset()
     excluded_labels: frozenset[str] = frozenset()
+    label_model: str | None = None
+    label_confidence: float = 0.35
     censorship_model: str | None = None
     censorship_confidence: float = 0.35
     included_censorships: frozenset[str] = frozenset()
@@ -299,6 +302,15 @@ class Batch:
             JOIN active_frames USING(media,seconds) GROUP BY media,model ORDER BY model"""
         ):
             models[media][model] = frames
+        label_models = defaultdict(lambda: defaultdict(dict))
+        for media, model, label, score, seconds in db.execute("""
+                SELECT media,model,label,score,seconds FROM objects
+                JOIN active_frames USING(media,seconds) ORDER BY score"""):
+            if model not in self.segment_models:
+                model_hits = label_models[media][model]
+                scores, _ = model_hits.get(label, ([], None))
+                scores.append(score)
+                model_hits[label] = scores, seconds
         segments = defaultdict(lambda: defaultdict(dict))
         placeholders = ",".join("?" for _ in self.segment_models)
         for media, label, score, count, seconds, segment_model in db.execute(
@@ -328,6 +340,7 @@ class Batch:
                 if frames
                 == (len(set(item["sample_times"])) if item["kind"] == "Video" else 1)
             }
+            item["labels_by_model"] = label_models[item["media"]]
             item["detections"] = detections[item["media"]]
             item["segments"] = dict(segments[item["media"]])
             item["label_hits"] = hits[item["media"]]
@@ -337,6 +350,7 @@ class Batch:
         self.palettes = Counter()
         self.quality_counts = Counter()
         self.label_index = {}
+        self.label_indexes = {}
         self.segment_indexes = {}
         self.censorship_indexes = {}
         self.pose_index = {}
@@ -345,6 +359,12 @@ class Batch:
             self.palettes[item["color_keys"]] += 1
             self.quality_counts.update(item["quality"])
             self.count_labels(self.label_index, item["detections"], item["thumb"])
+            for model, hits in item["labels_by_model"].items():
+                index = self.label_indexes.setdefault(model, {})
+                for label, (scores, _) in hits.items():
+                    score = scores[-1]
+                    self.count_label(index, label, score, item["thumb"])
+                    index[label].setdefault("scores", []).append(score)
             for model, hits in item["censorships"].items():
                 index = self.censorship_indexes.setdefault(model, {})
                 for label, score in hits.items():
@@ -493,6 +513,8 @@ class Library(Batch):
         self.palettes.update(batch.palettes)
         self.quality_counts.update(batch.quality_counts)
         self.merge_counts(self.label_index, batch.label_index)
+        for model, index in batch.label_indexes.items():
+            self.merge_counts(self.label_indexes.setdefault(model, {}), index)
         for model, index in batch.censorship_indexes.items():
             target = self.censorship_indexes.setdefault(model, {})
             for label, entry in index.items():
@@ -511,6 +533,8 @@ class Library(Batch):
                 previous = target[label]
                 merged = dict(max((entry, previous), key=lambda e: e["score"]),
                               count=previous["count"] + entry["count"])
+                if "scores" in entry:
+                    merged["scores"] = previous["scores"] + entry["scores"]
                 entry = merged
             target[label] = entry
 
@@ -637,6 +661,14 @@ class Library(Batch):
                 and (not q.skin_threshold or sample["score"] is not None and sample["score"] >= q.skin_threshold)
             ), None)
             tones = (match_color(best["rgb"]),) if best is not None else ()
+            if q.label_model is not None:
+                hits = {label: (scores[-1], len(scores) - bisect_right(scores, q.label_confidence), seconds)
+                        for label, (scores, seconds) in item["labels_by_model"].get(q.label_model, {}).items()
+                        if scores[-1] > q.label_confidence}
+                tags = ", ".join(sorted(hits.keys() | self.names[media]))
+                item = dict(item, objects=set(hits), detections={k: v[0] for k, v in hits.items()},
+                            label_hits={k: v[1:] for k, v in hits.items()}, tags=tags,
+                            search=(item["path"] + " " + tags).casefold())
             candidates.append(dict(item, caption="", skin_tones=tones, skin_sample=best,
                                    observations=observations))
         items = [

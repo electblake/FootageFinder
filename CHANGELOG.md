@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-23
+
+### Added
+
+- Refresh Media can automatically detect skin tones, segments, audio, overlays and censorships. Enable each detector in Source Folders to fill in missing results with its current settings.
+- Show all sources lists previous source folders and indexed containing folders. Check Use to add one to the current sources.
+- Labels has a confidence slider for the selected model. Results must exceed the selected percentage, which defaults to 35%. Run Detect Labels after lowering the threshold to find detections below an earlier scan’s cutoff.
+
 ## [0.44.1] - 2026-12-23
 
 ### Fixed

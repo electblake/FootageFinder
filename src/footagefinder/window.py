@@ -227,6 +227,7 @@ class Window(QMainWindow):
             self, roots or saved_folders, direct_only, disabled, self.preference("framesPerVideo", 1),
             self.preference("scanThreads", 1),
             self.preference("frameQuality", DEFAULT_FRAME_QUALITY),
+            None if no_profile else (data / "library.sqlite3").absolute(),
         )
         self.addDockWidget(Qt.LeftDockWidgetArea, self.sources)
         self.resizeDocks([self.sources], [380], Qt.Horizontal)
@@ -399,6 +400,11 @@ class Window(QMainWindow):
         self.audio.run_all.clicked.connect(
             lambda: self.scan("Audio detection", "Detecting audio", {"audio"})
         )
+        self.auto_panels = {"skin_tones": self.skin_tones, "segments": self.segments, "audio": self.audio,
+                            "overlays": self.overlays, "censorships": self.censorships}
+        for panel in self.auto_panels.values():
+            panel.changed.connect(self.update_auto_detectors)
+        self.update_auto_detectors()
         self.filter_panels = {
             "Casting": self.casting_panel,
             "Labels": self.labels,
@@ -855,8 +861,13 @@ class Window(QMainWindow):
         if len(items) != self.grid.cards.rowCount():
             self.display_items(items, preserve=True)
 
+    def update_auto_detectors(self):
+        for key, panel in self.auto_panels.items():
+            self.sources.auto_detectors[key].setEnabled(panel.run_all.isEnabled())
+
     def load_media(self):
-        processors = set()
+        processors = {key for key, check in self.sources.auto_detectors.items()
+                      if check.isEnabled() and check.isChecked()}
         if self.sources.auto_faces.isChecked():
             processors.add("faces")
         if self.labels.label_models and self.sources.auto_labels.isChecked():
@@ -917,9 +928,9 @@ class Window(QMainWindow):
         panel = self.segments if segments else self.labels
         model = panel.detector.currentData() if "objects" in processors else None
         pose_model = self.poses.detector.currentData() if "poses" in processors else None
-        if "skin_tones" in processors:
+        if not missing_only and "skin_tones" in processors:
             yolo = self.skin_tones.yolo.run(SKIN_MODEL)
-        elif "censorships" in processors:
+        elif not missing_only and "censorships" in processors:
             yolo = self.censorships.yolo.run(self.censorships.detector.currentData())
         else:
             yolo = self.labels.yolo.run(model, pose_model)
@@ -930,6 +941,9 @@ class Window(QMainWindow):
             self.face_threads.value(), self.sources.scan_threads.value(),
             frozenset(processors), missing_only, tuple(sorted(self.audio.labels.values())),
             self.overlays.templates() if "overlays" in processors else {}, tuple(selected), segments,
+            segment_model=self.segments.detector.currentData(),
+            censorship_run=self.censorships.yolo.run(self.censorships.detector.currentData()),
+            label_confidence=self.labels.confidence.value() / 100,
         )
         if not missing_only:
             processor = request.queue_key
@@ -979,7 +993,7 @@ class Window(QMainWindow):
             self.finish_sort("superseded")
         request = self.request = job.batches.popleft()
         self.scan_job = job
-        if "skin_tones" in request.processors:
+        if "skin_tones" in request.processors and not request.missing_only:
             self.clear_skin_display(request.selected)
         self.task = request.name
         self.action = request.action
@@ -1181,7 +1195,7 @@ class Window(QMainWindow):
         self.sources.set_results(source_counts)
         labels, segments, censorships = objects
         self.censorships.set_indexes(censorships)
-        self.labels.set_index(labels)
+        self.labels.set_indexes(labels)
         self.segments.set_indexes(segments)
         self.audio.set_scores(audio_scores)
         self.overlays.set_scores(overlay_scores)
@@ -1242,6 +1256,8 @@ class Window(QMainWindow):
                 segment_model=self.segments.detector.currentData(),
                 included_segments=frozenset(self.segments.included),
                 excluded_segments=frozenset(self.segments.excluded),
+                label_model=self.labels.detector.currentData(),
+                label_confidence=self.labels.confidence.value() / 100,
                 included_labels=frozenset(self.labels.included),
                 excluded_labels=frozenset(self.labels.excluded),
                 included_audio=self.audio.media(self.audio.included) if self.audio.included else None,
@@ -1895,6 +1911,7 @@ class Window(QMainWindow):
         self.audio.threshold.setValue(0.5)
         self.overlays.sensitivity.setValue(35)
         self.censorships.confidence.setValue(35)
+        self.labels.confidence.setValue(35)
         self.poses.distance.setValue(12)
         self.poses.timer.stop()
         self.color_filters.distance.setValue(12)
@@ -2114,6 +2131,9 @@ class Window(QMainWindow):
         self.settings.setValue("scanThreads", self.sources.scan_threads.value())
         self.settings.setValue("autoDetectFaces", self.sources.auto_faces.isChecked())
         self.settings.setValue("autoDetectLabels", self.sources.auto_labels.isChecked())
+        for key, check in self.sources.auto_detectors.items():
+            self.settings.setValue(f"sources/auto/{key}", check.isChecked())
+        self.settings.setValue("labels/confidence", self.labels.confidence.value())
         self.settings.setValue("autoDetectPoses", self.sources.auto_poses.isChecked())
         self.settings.setValue("panel", self.tabs.currentIndex())
         self.settings.setValue("hiddenPanels", [

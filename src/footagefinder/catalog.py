@@ -115,6 +115,10 @@ CREATE TABLE IF NOT EXISTS skin_portraits(
  PRIMARY KEY(media,seconds,tone),
  FOREIGN KEY(media,seconds) REFERENCES skin_frames(media,seconds) ON DELETE CASCADE
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS label_scan_thresholds(
+ media INTEGER, model TEXT, seconds REAL, threshold REAL NOT NULL,
+ PRIMARY KEY(media,model,seconds),
+ FOREIGN KEY(media,model,seconds) REFERENCES object_runs(media,model,seconds) ON DELETE CASCADE) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS censorship_runs(
  media INTEGER REFERENCES media, model TEXT NOT NULL, seconds REAL NOT NULL, scores TEXT NOT NULL,
  PRIMARY KEY(media,model,seconds)) WITHOUT ROWID;
@@ -385,6 +389,10 @@ class Detections:
                 pending = catalog.pending_overlays(media, video)
             elif name == "audio":
                 pending = [(0, None)] if video and not catalog.audio_cached(media) else []
+            elif name == "segments" or (name == "objects" and catalog.scan_labels):
+                model = catalog.segment_model if name == "segments" else catalog.object_model
+                cutoff = .35 if name == "segments" else catalog.label_confidence
+                pending = catalog.pending_objects(media, video, model, cutoff)
             else:
                 poses = name == "poses"
                 model = catalog.pose_model if poses else catalog.object_model
@@ -428,6 +436,8 @@ class Detections:
         if name == "skin_tones":
             return queue.pool.submit(tasks.skin_tones, *inputs[0][:2], catalog.sampling)
         model = catalog.pose_model if name == "poses" else catalog.object_model
+        if name == "segments":
+            model = catalog.segment_model
         return queue.pool.submit(tasks.detect, name, inputs, model, catalog.face_confidence)
 
     def apply(self, name, items, results):
@@ -453,7 +463,7 @@ class Detections:
             item, = items
             # Replace a file on the first completed frame. Later frames belong
             # to this run only, even if the video sampling interval changed.
-            if item.media not in self.replaced_skin:
+            if not catalog.missing_only and item.media not in self.replaced_skin:
                 db.execute("DELETE FROM skin_frames WHERE media=?", (item.media,))
                 self.replaced_skin.add(item.media)
             catalog.save_skin_tones(item, *results)
@@ -472,7 +482,11 @@ class Detections:
                 elif name == "poses":
                     catalog.save_poses(media, seconds, catalog.pose_model, scale, values)
                 else:
-                    catalog.save_objects(media, seconds, catalog.object_model, scale, values)
+                    model = catalog.segment_model if name == "segments" else catalog.object_model
+                    catalog.save_objects(media, seconds, model, scale, values)
+                    if name == "objects" and catalog.scan_labels:
+                        db.execute("INSERT OR REPLACE INTO label_scan_thresholds VALUES(?,?,?,?)",
+                                   (media, model, seconds, min(.35, catalog.label_confidence)))
         self.completed.update(item.path for item in items)
 
     def pump(self):
@@ -502,6 +516,8 @@ class Catalog:
         self.frame_quality = DEFAULT_FRAME_QUALITY
         self.processors = {"faces", "objects"}
         self.missing_only = False
+        self.label_confidence = .35
+        self.scan_labels = False
         self.sampling = Sampling()
         self.object_model = OBJECT_MODEL
         self.pose_model = POSE_MODEL
@@ -618,6 +634,14 @@ class Catalog:
         ).fetchall()
 
     def pending_skin_tones(self, media, video):
+        if self.missing_only:
+            return self.db.execute(
+                """WITH frames AS (SELECT seconds FROM video_samples WHERE media=? AND ?
+                    UNION SELECT 0 WHERE NOT ?)
+                SELECT seconds,NULL FROM frames EXCEPT SELECT seconds,NULL FROM skin_runs
+                WHERE media=? AND version=? AND confidence=? AND minimum=?""",
+                (media, video, video, media, SAMPLE_VERSION, self.sampling.confidence, self.sampling.minimum),
+            )
         if not video:
             return [(0, None)]
         return self.db.execute(
@@ -759,9 +783,10 @@ class Catalog:
                 sx, sy = scale
                 box = json.dumps([x * sx, y * sy, w * sx, h * sy])
             rows.append((media, seconds, label, score, box, model))
+        self.db.execute("DELETE FROM objects WHERE media=? AND model=? AND seconds=?", (media, model, seconds))
         self.db.executemany("INSERT INTO objects VALUES(?,?,?,?,?,?)", rows)
         self.db.execute(
-            "INSERT INTO object_runs VALUES(?,?,?)", (media, model, seconds)
+            "INSERT OR REPLACE INTO object_runs VALUES(?,?,?)", (media, model, seconds)
         )
         return True
 
@@ -928,6 +953,16 @@ class Catalog:
             (media, json.dumps(self.audio_prompts)),
         ).fetchone() is not None
 
+    def pending_objects(self, media, video, model, cutoff):
+        return self.db.execute(
+            """WITH frames AS (SELECT seconds FROM video_samples WHERE media=? AND ?
+                UNION SELECT 0 WHERE NOT ?)
+            SELECT seconds,NULL FROM frames EXCEPT SELECT seconds,NULL FROM object_runs
+            LEFT JOIN label_scan_thresholds USING(media,model,seconds)
+            WHERE media=? AND model=? AND coalesce(threshold,0.35)<=?""",
+            (media, video, video, media, model, cutoff),
+        )
+
     def labeled(self, media, video, model, missing_only, poses=False):
         runs = "pose_frames" if poses else "object_runs"
         if video:
@@ -982,15 +1017,19 @@ class Catalog:
                 and ("audio" not in self.processors or path.suffix.lower() in IMAGES
                      or self.audio_cached(hit["media"]))
                 and ("faces" not in self.processors or not self.pending_faces(hit["media"]))
-                and "skin_tones" not in self.processors
+                and ("skin_tones" not in self.processors or not any(
+                    self.pending_skin_tones(hit["media"], path.suffix.lower() in VIDEOS)))
+                and ("segments" not in self.processors or not any(self.pending_objects(
+                    hit["media"], path.suffix.lower() in VIDEOS, self.segment_model, .35)))
                 and ("poses" not in self.processors or self.labeled(
                     hit["media"], path.suffix.lower() in VIDEOS, self.pose_model, self.missing_only, poses=True
                 ))
                 and (
                     "objects" not in self.processors
-                    or self.labeled(
-                        hit["media"], path.suffix.lower() in VIDEOS, self.object_model, self.missing_only
-                    )
+                    or (not any(self.pending_objects(hit["media"], path.suffix.lower() in VIDEOS,
+                                                     self.object_model, self.label_confidence))
+                        if self.scan_labels else self.labeled(
+                            hit["media"], path.suffix.lower() in VIDEOS, self.object_model, self.missing_only))
                 )
             ):
                 cached.append(path)

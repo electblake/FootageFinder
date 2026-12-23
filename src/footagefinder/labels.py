@@ -424,6 +424,18 @@ class Labels(YoloFilters):
 
     def __init__(self, data, enabled, current, settings):
         super().__init__("label", data, settings)
+        self.indexes = {}
+        self.confidence = QSlider(Qt.Horizontal)
+        self.confidence.setRange(1, 100)
+        self.confidence.setAccessibleName("Minimum confidence")
+        self.confidence.setValue(settings.value("labels/confidence", 35, type=int) if settings is not None else 35)
+        self.confidence_value = QLabel()
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Minimum confidence"))
+        row.addWidget(self.confidence, 1)
+        row.addWidget(self.confidence_value)
+        self.layout().insertLayout(2, row)
+        self.confidence.valueChanged.connect(self.refilter)
         self.manager = None
         self.manage.clicked.connect(self.manage_models)
         self.pose_models = POSE_MODELS.copy()
@@ -437,6 +449,25 @@ class Labels(YoloFilters):
             else:
                 self.segment_models.discard(name)
         self.set_models(enabled, current)
+
+    def set_indexes(self, indexes):
+        self.indexes = indexes
+        cutoff = self.confidence.value() / 100
+        self.confidence_value.setText(f"{self.confidence.value()}%")
+        visible = {}
+        for label, entry in indexes.get(self.detector.currentData(), {}).items():
+            count = sum(score > cutoff for score in entry["scores"])
+            if count:
+                visible[label] = dict(entry, count=count)
+        self.set_index(visible)
+
+    def select_model(self):
+        self.set_indexes(self.indexes)
+        super().select_model()
+
+    def refilter(self):
+        self.set_indexes(self.indexes)
+        self.changed.emit()
 
     def set_models(self, enabled, current):
         self.enabled = enabled
