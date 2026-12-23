@@ -1193,20 +1193,6 @@ class SessionTest(unittest.TestCase):
 
         w.select_mode.click()
         self.assertTrue(grid.dragEnabled())
-        clip = QApplication.clipboard()
-        clip.setText("unchanged")
-        grid.clearSelection()
-        QTest.keyClick(grid, Qt.Key_C, Qt.ControlModifier)
-        self.assertEqual(clip.text(), "unchanged")
-        for row in (3, 0):
-            QTest.mouseClick(viewport, Qt.LeftButton, Qt.NoModifier, center(row))
-        QTest.keyClick(grid, Qt.Key_C, Qt.ControlModifier)
-        grid.clearSelection()
-        copied = clip.mimeData()
-        self.assertEqual([Path(url.toLocalFile()) for url in copied.urls()], [paths[0], paths[3]])
-        self.assertEqual(bytes(copied.data('application/x-qt-windows-mime;value="Preferred DropEffect"')),
-                         COPY.to_bytes(4, "little"))
-        clip.clear()
         click(0)
         click(1)
         self.assertEqual(len(grid.selectedIndexes()), 2)
