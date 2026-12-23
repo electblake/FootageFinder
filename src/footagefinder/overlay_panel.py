@@ -10,7 +10,7 @@ from zipfile import ZipFile
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QFileDialog, QHBoxLayout, QLabel, QPushButton, QSlider,
+    QFileDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton, QSlider,
 )
 
 from .grid import thumbnail
@@ -29,11 +29,14 @@ class Overlays(FilterPanel):
         self.processing = False
         self.import_button = QPushButton("Import packs…")
         self.import_button.clicked.connect(self.choose_packs)
+        self.remove_pack_button = QPushButton("Remove pack…")
+        self.remove_pack_button.clicked.connect(self.choose_pack_to_remove)
         self.clear_packs_button = QPushButton("Clear packs")
         self.clear_packs_button.clicked.connect(self.clear_packs)
         self.run_all = QPushButton("Detect Overlays")
         buttons = QHBoxLayout()
         buttons.addWidget(self.import_button)
+        buttons.addWidget(self.remove_pack_button)
         buttons.addWidget(self.clear_packs_button)
         buttons.addWidget(self.run_all)
         self.layout().insertLayout(0, buttons)
@@ -73,15 +76,25 @@ class Overlays(FilterPanel):
         self.rebuild()
         self.changed.emit()
 
-    def clear_packs(self):
-        for archive, _ in self.packs.values():
+    def choose_pack_to_remove(self):
+        name, accepted = QInputDialog.getItem(
+            self, "Remove overlay pack", "Imported pack", sorted(self.packs), 0, False,
+        )
+        if accepted:
+            self.remove_packs([name])
+
+    def remove_packs(self, names):
+        for name in names:
+            archive, _ = self.packs.pop(name)
             archive.close()
             if self.folder is not None:
                 Path(archive.filename).unlink()
-        self.packs.clear()
         self.rebuild()
-        self.search.clear()
         self.changed.emit()
+
+    def clear_packs(self):
+        self.search.clear()
+        self.remove_packs(list(self.packs))
 
     def load_pack(self, source, *, importing):
         with ZipFile(source) as archive:
@@ -124,6 +137,7 @@ class Overlays(FilterPanel):
     def set_processing(self, active):
         self.processing = active
         self.import_button.setEnabled(not active)
+        self.remove_pack_button.setEnabled(bool(self.packs) and not active)
         self.clear_packs_button.setEnabled(bool(self.packs) and not active)
         self.run_all.setEnabled(bool(self.included or self.excluded))
 

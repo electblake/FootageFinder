@@ -551,6 +551,12 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(restored.overlays.included, {"1f602"})
         self.assertEqual(len(restored.overlays.templates()), 2)
         panel = restored.overlays
+        with patch("footagefinder.overlay_panel.QInputDialog.getItem", return_value=("Twemoji", True)):
+            panel.remove_pack_button.click()
+        self.assertEqual(len(panel.templates()), 1)
+        self.assertIn("1f602", panel.included)
+        self.assertEqual(panel.search.text(), "TEARS OF JOY")
+        self.assertEqual(len(list(panel.folder.glob("*.zip"))), 1)
         panel.clear_packs_button.click()
         self.wait_for(lambda: restored.grid.cards.rowCount() == 3)
         self.assertFalse(panel.model.keys or panel.included or panel.excluded or panel.templates())

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-23
+
+### Added
+
+- Added seven optional overlay detection packs: Blobmoji, EmojiOne 2, Google Noto 3D, Google Noto Legacy, Microsoft Fluent 3D, OpenMoji Color and Twemoji Legacy.
+- Added **Remove pack…** to remove one imported overlay pack while keeping the other packs and their active filters.
+
 ## [0.45.1] - 2026-12-23
 
 ### Added
