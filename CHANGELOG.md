@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.1] - 2026-12-23
+
+### Added
+
+- Added Clear packs to Overlays to remove imported packs and clear their active filters. Original ZIP files can be imported again.
+
 ## [0.45.0] - 2026-12-23
 
 ### Added

@@ -29,14 +29,14 @@ class Overlays(FilterPanel):
         self.processing = False
         self.import_button = QPushButton("Import packs…")
         self.import_button.clicked.connect(self.choose_packs)
+        self.clear_packs_button = QPushButton("Clear packs")
+        self.clear_packs_button.clicked.connect(self.clear_packs)
         self.run_all = QPushButton("Detect Overlays")
         buttons = QHBoxLayout()
         buttons.addWidget(self.import_button)
+        buttons.addWidget(self.clear_packs_button)
         buttons.addWidget(self.run_all)
         self.layout().insertLayout(0, buttons)
-        self.instructions = QLabel()
-        self.instructions.setWordWrap(True)
-        self.layout().insertWidget(1, self.instructions)
         self.sensitivity = QSlider(Qt.Horizontal)
         self.sensitivity.setRange(0, 100)
         self.sensitivity.setValue(sensitivity)
@@ -46,7 +46,7 @@ class Overlays(FilterPanel):
         row.addWidget(QLabel("Sensitivity"))
         row.addWidget(self.sensitivity, 1)
         row.addWidget(self.value)
-        self.layout().insertLayout(2, row)
+        self.layout().insertLayout(1, row)
         self.sensitivity.valueChanged.connect(self.refilter)
         if folder is not None:
             for path in sorted(folder.glob("*.zip")):
@@ -73,6 +73,16 @@ class Overlays(FilterPanel):
         self.rebuild()
         self.changed.emit()
 
+    def clear_packs(self):
+        for archive, _ in self.packs.values():
+            archive.close()
+            if self.folder is not None:
+                Path(archive.filename).unlink()
+        self.packs.clear()
+        self.rebuild()
+        self.search.clear()
+        self.changed.emit()
+
     def load_pack(self, source, *, importing):
         with ZipFile(source) as archive:
             manifest = json.loads(archive.read("manifest.json"))
@@ -97,10 +107,6 @@ class Overlays(FilterPanel):
                 self.variants[key].append((token, archive, file))
                 self.keys[token] = key
                 self.names[key] = entry["name"]
-        self.instructions.setText(
-            "Click to include or Ctrl+click to exclude, then detect selected stickers."
-            if self.packs else "Import a ZIP pack to search for stickers."
-        )
         self.import_button.setToolTip("\n".join(self.packs))
         self.set_index({
             key: " ".join(file.rsplit("/", 1)[-1] for _, _, file in self.variants[key])
@@ -118,6 +124,7 @@ class Overlays(FilterPanel):
     def set_processing(self, active):
         self.processing = active
         self.import_button.setEnabled(not active)
+        self.clear_packs_button.setEnabled(bool(self.packs) and not active)
         self.run_all.setEnabled(bool(self.included or self.excluded))
 
     def populate(self):

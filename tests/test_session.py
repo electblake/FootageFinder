@@ -550,6 +550,18 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(restored.overlays.search.text(), "TEARS OF JOY")
         self.assertEqual(restored.overlays.included, {"1f602"})
         self.assertEqual(len(restored.overlays.templates()), 2)
+        panel = restored.overlays
+        panel.clear_packs_button.click()
+        self.wait_for(lambda: restored.grid.cards.rowCount() == 3)
+        self.assertFalse(panel.model.keys or panel.included or panel.excluded or panel.templates())
+        self.assertFalse(panel.run_all.isEnabled() or panel.clear_packs_button.isEnabled())
+        self.assertEqual(list(panel.folder.glob("*.zip")), [])
+        restored.close()
+        reopened = self.open_window([])
+        self.assertFalse(reopened.overlays.packs or reopened.overlays.included)
+        reopened.overlays.import_packs([packs / "Twemoji.zip"])
+        self.assertIn("1f602", reopened.overlays.model.keys)
+        self.assertTrue(reopened.overlays.clear_packs_button.isEnabled())
 
     def test_audio_labels_and_filters(self):
         self.use_local_tasks()
