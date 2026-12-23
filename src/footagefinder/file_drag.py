@@ -98,8 +98,10 @@ class DropSource:
             return winerror.DRAGDROP_S_CANCEL
         if not self.effect or (self.approved and self.effect != self.approved):
             return winerror.DRAGDROP_S_CANCEL
-        if self.approved and win32gui.WindowFromPoint(win32api.GetCursorPos()) != self.target:
-            return winerror.DRAGDROP_S_CANCEL
+        if self.approved:
+            point = win32api.GetCursorPos()
+            if (win32gui.WindowFromPoint(point), point) != self.target:
+                return winerror.DRAGDROP_S_CANCEL
         self.committed = True
         return winerror.DRAGDROP_S_DROP
 
@@ -141,7 +143,7 @@ def drag_files(parent, paths):
         return 0
     if win32api.GetCursorPos() != point:
         win32api.SetCursorPos(point)
-    approved = DropSource(badge, parent.grid, choice, target)
+    approved = DropSource(badge, parent.grid, choice, (target, point))
     modifiers = {MOVE: win32con.MK_SHIFT, COPY: win32con.MK_CONTROL,
                  LINK: win32con.MK_CONTROL | win32con.MK_SHIFT}[choice]
     post_mouse(win32con.WM_MOUSEMOVE, modifiers | win32con.MK_LBUTTON, point)

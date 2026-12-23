@@ -1015,6 +1015,24 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(clip.text(), "text")
         clip.clear()
 
+    def test_file_drag_approval_is_bound_to_release_position(self):
+        import winerror
+        from footagefinder.file_drag import DropSource
+
+        for point, window, expected in (
+            ((80, 120), 17, winerror.DRAGDROP_S_DROP),
+            ((80, 150), 17, winerror.DRAGDROP_S_CANCEL),
+            ((80, 120), 18, winerror.DRAGDROP_S_CANCEL),
+        ):
+            with self.subTest(point=point, window=window):
+                source = DropSource(None, None, MOVE, (17, (80, 120)))
+                source.releasing = True
+                source.effect = MOVE
+                with patch("footagefinder.file_drag.win32api.GetCursorPos", return_value=point), \
+                     patch("footagefinder.file_drag.win32gui.WindowFromPoint", return_value=window):
+                    self.assertEqual(source.QueryContinueDrag(False, 0), expected)
+                self.assertEqual(source.committed, expected == winerror.DRAGDROP_S_DROP)
+
     def test_file_drag_decisions(self):
         w = self.open_window([str(self.sample_library())])
         for choice, text in ((0, "Cancel"), (COPY, "Copy files"), (LINK, "Create links"), (MOVE, "Move files")):
