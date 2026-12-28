@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.51.2] - 2026-12-28
+
+### Fixed
+
+- Reused scan results when switching between a recursive parent folder and its child folders, and visited overlapping folders only once per scan.
+- Updated every visible copy of identical media when a detection completed for one copy.
+
 ## [0.51.1] - 2026-12-23
 
 ### Changed

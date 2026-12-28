@@ -625,6 +625,66 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(restored.audio.labels, panel.labels)
         self.assertEqual(restored.audio.excluded, {"Speech"})
 
+    def test_nested_source_results_use_media_identity(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        parent = self.config / "library"
+        child = parent / "photos"
+        child.mkdir(parents=True)
+        photo = child / "one.png"
+        alias = parent / "copy.png"
+        Image.new("RGB", (80, 72), "red").save(photo)
+        shutil.copyfile(photo, alias)
+        detector = self.enterContext(patch("footagefinder.catalog.Models")).return_value.objects
+        detector.return_value = [("Phone", 0.9, None)]
+        w = self.open_window([str(parent)])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
+        w.scan("Selected", "Detecting", {"objects"}, selected=[str(photo)])
+        self.wait_for(lambda: not w.scanning)
+        w.labels.toggle("Phone", False)
+        self.wait_for(lambda: len(w.grid.cards.items) == 2 and all("Phone" in i["objects"] for i in w.grid.cards.items))
+        self.assertEqual(len({i["media"] for i in w.grid.cards.items}), 1)
+        for root, count in ((child, 1), (parent, 2)):
+            w.close()
+            w = self.open_window([str(root)])
+            self.wait_for(lambda: not w.scanning)
+            w.sources.auto_labels.setChecked(True)
+            w.sources.refresh_media.click()
+            self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == count)
+            self.assertTrue(all("Phone" in i["objects"] for i in w.grid.cards.items))
+            self.assertIn(f"0 updated, {count} reused", w.activity.status.text())
+        detector.assert_called_once()
+
+    def test_child_video_scan_reused_under_recursive_parent(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        parent = self.config / "videos"
+        child = parent / "clips"
+        child.mkdir(parents=True)
+        write_clip(child / "clip.mp4")
+        sample = self.enterContext(patch.object(ScanTasks, "sample", autospec=True, side_effect=ScanTasks.sample))
+        digest = self.enterContext(patch.object(ScanTasks, "digest", autospec=True, side_effect=ScanTasks.digest))
+        detector = self.enterContext(patch("footagefinder.catalog.Models")).return_value.objects
+        detector.return_value = [("Phone", 0.9, None)]
+        w = self.open_window([str(child)])
+        self.wait_for(lambda: not w.scanning)
+        w.sources.auto_labels.click()
+        w.sources.refresh_media.click()
+        self.wait_for(lambda: not w.scanning and "Phone" in w.labels.index)
+        media = w.grid.cards.items[0]["media"]
+        w.close()
+        w = self.open_window([str(parent)])
+        self.wait_for(lambda: not w.scanning)
+        self.assertEqual(w.grid.cards.items[0]["media"], media)
+        self.assertEqual(w.labels.caption("Phone"), "Phone (1)")
+        self.assertIn("0 updated, 1 reused", w.activity.status.text())
+        w.sources.add_folders([str(child)])
+        self.wait_for(lambda: not w.scanning)
+        self.assertEqual(len(w.grid.cards.items), 1)
+        sample.assert_called_once()
+        digest.assert_called_once()
+        detector.assert_called_once()
+
     def test_grid_tracks_source_folders(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "media"

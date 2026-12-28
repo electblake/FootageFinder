@@ -12,7 +12,7 @@ import av
 import numpy as np
 from PIL import Image
 
-from footagefinder.catalog import DATA, Catalog, censorship_preview, discover, features, segment_frame, video_encoding
+from footagefinder.catalog import DATA, Catalog, censorship_preview, discover, discover_sources, features, segment_frame, video_encoding
 from footagefinder.depth import depth_profile
 from footagefinder.models import Models, OBJECT_MODEL, YoloRun, export_detector
 from footagefinder.search import Library, PoseTree, Query
@@ -309,6 +309,18 @@ class LibraryTest(unittest.TestCase):
             paths = [path for path, _ in discover(root, Event(), recursive=False)]
             scan.assert_called_once_with(root)
         self.assertEqual(paths, [root / "photo.jpg"])
+
+    def test_overlapping_roots_visit_each_directory_once(self):
+        parent = Path(self.enterContext(TemporaryDirectory()))
+        child = parent / "photos"
+        nested = child / "nested"
+        nested.mkdir(parents=True)
+        photo = nested / "photo.jpg"
+        photo.touch()
+        for roots in ({child: False, parent: True}, {child: True, parent: True}, {parent: True, child: True}):
+            with patch("footagefinder.catalog.os.scandir", wraps=os.scandir) as scan:
+                self.assertEqual(list(discover_sources(roots, Event())), [photo])
+                self.assertCountEqual([call.args[0] for call in scan.call_args_list], [parent, child, nested])
 
     def test_saved_frame_quality(self):
         root = Path(self.enterContext(TemporaryDirectory()))

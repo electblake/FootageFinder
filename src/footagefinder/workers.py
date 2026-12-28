@@ -1,5 +1,6 @@
 """The indexer owns SQLite. Queries and face clustering have independent event loops."""
 
+import json
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -179,7 +180,10 @@ class Indexer(QObject):
             if stop.wait(0.04):
                 break
         if not stop.is_set():
-            discovered = discovery.result()
+            # Windows can enumerate the same path with different casing under a
+            # different root. Keep the spelling used by the catalog's path key.
+            saved_paths = {path: path for path in self.paths}
+            discovered = {saved_paths.get(path, path): stat for path, stat in discovery.result().items()}
             self.scan_detail.emit(stop, f"discovery files={len(discovered)} planning_cache=True")
             if self.job.ending == "Clearing":
                 self.total = self.last_processed = len(self.paths)
@@ -364,8 +368,16 @@ class Indexer(QObject):
             if monotonic() - self.published >= 0.4:
                 break
         self.updated.update(self.detections.completed)
-        self.completed = list(dict.fromkeys([*self.completed, *self.detections.completed]))
-        self.detections.completed.clear()
+        if self.detections.completed:
+            media_ids = sorted(set(self.detections.completed.values()))
+            aliases = self.catalog.db.execute(
+                "SELECT path FROM files WHERE media IN (SELECT value FROM json_each(?))",
+                (json.dumps(media_ids),),
+            )
+            paths = (Path(name) for (name,) in aliases)
+            self.completed.extend(path for path in paths if in_sources(path, self.roots))
+            self.completed = list(dict.fromkeys(self.completed))
+            self.detections.completed.clear()
         processed = len(self.paths) + self.failed_count
         if stop.is_set() or self.job.ending == "Clearing":
             self.paths.extend(self.waiting)

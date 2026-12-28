@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS video_samples(
  FOREIGN KEY(media,seconds) REFERENCES video_frames(media,seconds)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS files(
  path TEXT PRIMARY KEY, size INTEGER, modified INTEGER, media INTEGER REFERENCES media);
+CREATE INDEX IF NOT EXISTS files_media ON files(media);
 CREATE TABLE IF NOT EXISTS people(
  id INTEGER PRIMARY KEY, name TEXT, exemplar BLOB);
 CREATE TABLE IF NOT EXISTS faces(
@@ -338,16 +339,20 @@ def in_sources(path, roots):
     return any(matching_sources(path, roots))
 
 
-def discover(directory, stop, recursive):
-    if stop.is_set():
+def discover(directory, stop, recursive, visited=None):
+    if visited is None:
+        visited = set()
+    directory = Path(directory)
+    if stop.is_set() or directory in visited:
         return
+    visited.add(directory)
     with os.scandir(directory) as entries:
         for entry in entries:
             if stop.is_set():
                 return
             if entry.is_dir(follow_symlinks=False):
                 if recursive:
-                    yield from discover(entry.path, stop, recursive)
+                    yield from discover(entry.path, stop, recursive, visited)
                     if stop.is_set():
                         return
             elif Path(entry.name).suffix.lower() in IMAGES | VIDEOS and entry.is_file():
@@ -356,8 +361,10 @@ def discover(directory, stop, recursive):
 
 def discover_sources(roots, stop):
     paths = {}
-    for root, recursive in roots.items():
-        for path, stat in discover(root, stop, recursive):
+    visited = set()
+    # A recursive parent covers even a directly configured, nonrecursive child.
+    for root, recursive in sorted(roots.items(), key=lambda item: not item[1]):
+        for path, stat in discover(root, stop, recursive, visited):
             if stop.is_set():
                 return paths
             paths[path] = stat
@@ -380,7 +387,7 @@ class Detections:
     def __init__(self, catalog, queues):
         self.catalog = catalog
         self.queues = queues
-        self.completed = set()
+        self.completed = {}
         self.write_seconds = 0.0
         self.replaced_skin = set()
 
@@ -509,7 +516,7 @@ class Detections:
                     if name == "objects" and catalog.scan_labels:
                         db.execute("INSERT OR REPLACE INTO label_scan_thresholds VALUES(?,?,?,?)",
                                    (media, model, seconds, min(.35, catalog.label_confidence)))
-        self.completed.update(item.path for item in items)
+        self.completed.update((item.path, item.media) for item in items)
 
     def pump(self):
         started = perf_counter()
