@@ -39,6 +39,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QStyleOptionViewItem,
     QSystemTrayIcon,
+    QTabBar,
+    QToolButton,
 )
 from pack_fixture import write_pack
 from test_library import raised_arm, standing_pose, write_clip
@@ -3154,6 +3156,68 @@ os._exit(9)
             self.assertEqual(models.return_value.objects.call_count, 3)
             models.return_value.faces.assert_not_called()
 
+    def test_hair_threads_parallelize_shade_analysis(self):
+        from footagefinder.hair import sample_hair
+
+        self.use_local_tasks()
+        source = self.sample_library()
+        shutil.copyfile(DATA / SKIN_MODEL, self.config / SKIN_MODEL)
+        paths = [source / "1.jpg", source / "2.jpg"]
+        with Image.open(Path(__file__).with_name("skin-tone-portraits.jpg")) as sheet:
+            for offset, path in enumerate(paths):
+                sheet.crop((offset, 0, 115 + offset, 176)).save(path)
+        w = self.open_window([str(source)])
+        w.hair.yolo.threads.setValue(1)
+        w.run_hair(paths)
+        self.wait_for(lambda: not w.scanning and sum(e["count"] for e in w.hair.index.values()) == 2)
+        expected = {key: entry["count"] for key, entry in w.hair.index.items()}
+        workers = set()
+        barrier = Barrier(2, timeout=5)
+
+        def analyze(*args):
+            workers.add(get_ident())
+            barrier.wait()
+            return sample_hair(*args)
+
+        with patch("footagefinder.hair.sample_hair", side_effect=analyze):
+            w.hair.yolo.threads.setValue(2)
+            w.run_hair(paths)
+            self.wait_for(lambda: not w.scanning)
+        self.assertEqual(len(workers), 2)
+        self.assertEqual({key: entry["count"] for key, entry in w.hair.index.items()}, expected)
+        catalog = Catalog(self.config)
+        stored = catalog.db.execute("SELECT shade FROM hair_samples ORDER BY media,ordinal").fetchall()
+        self.assertTrue(stored)
+        catalog.db.execute("ALTER TABLE hair_samples DROP COLUMN shade")
+        catalog.db.close()
+        migrated = Catalog(self.config)
+        self.addCleanup(migrated.db.close)
+        self.assertEqual(stored, migrated.db.execute("SELECT shade FROM hair_samples ORDER BY media,ordinal").fetchall())
+
+    def test_hair_grid_sizes_and_sort(self):
+        source = self.sample_library()
+        panel = self.open_window([str(source)]).hair
+        image = BytesIO()
+        Image.new("RGB", (32, 24), "brown").save(image, format="PNG")
+        entry = {"thumb": image.getvalue(), "rgb": (90, 50, 30)}
+        panel.set_index({key: dict(entry, count=count) for key, count in
+                         [("2", 4), ("1.80", 8), ("1", 1)]})
+        self.assertEqual(panel.thumbnail_size.currentText(), "Medium")
+        self.assertEqual(panel.model.keys, ["1", "1.80", "2"])
+        panel.search.setText("black")
+        panel.toggle("1", True)
+        panel.sort.setCurrentText("Matches")
+        self.assertEqual(panel.model.keys, ["1.80", "1"])
+        widths = []
+        for name in ("Detail", "Small", "Medium", "Large"):
+            panel.thumbnail_size.setCurrentText(name)
+            widths.append(panel.list.gridSize().width())
+            self.assertEqual(panel.decoration("1").availableSizes(), [panel.list.iconSize()])
+        self.assertEqual(widths, sorted(set(widths)))
+        panel.sort.setCurrentText("Default")
+        self.assertEqual(panel.model.keys, ["1", "1.80"])
+        self.assertEqual(panel.excluded, {"1"})
+
     def test_hair_cards_scan_select_inspect_and_replace(self):
         from footagefinder.hair import sample_hair
         from footagefinder.skin_inspector import SkinInspector
@@ -3846,6 +3910,42 @@ os._exit(9)
         self.addCleanup(catalog.db.close)
         self.assertEqual(catalog.db.execute("SELECT count(*) FROM object_runs").fetchone()[0], 3)
         self.assertEqual(catalog.db.execute("SELECT count(*) FROM pose_frames").fetchone()[0], 3)
+
+    def test_filter_tab_hover_close_and_reopen_from_open_menu(self):
+        w = self.open_window([str(self.sample_library())])
+        w.hide()
+        w.setAttribute(Qt.WA_DontShowOnScreen, False)
+        w.show()
+        self.app.processEvents()
+        menu = w.filter_menu
+        bar = w.tabs.tabBar()
+        for action in menu.actions():
+            action.setChecked(action.text() in ("Colors", "Hair Color"))
+        index = w.tabs.indexOf(w.hair)
+        other = w.tabs.indexOf(w.filter_panels["Colors"])
+        close = bar.tabButton(index, QTabBar.RightSide).findChild(QToolButton)
+        QTest.mouseMove(bar, bar.tabRect(other).center())
+        self.assertFalse(close.isVisible())
+        QTest.mouseMove(bar, bar.tabRect(index).center())
+        self.assertTrue(close.isVisible())
+        QTest.mouseMove(close, close.rect().center())
+        self.assertTrue(close.isVisible())
+        QTest.mouseClick(close, Qt.LeftButton)
+        hair = next(a for a in menu.actions() if a.text() == "Hair Color")
+        self.assertFalse(hair.isChecked())
+        self.assertFalse(w.tabs.isTabVisible(index))
+        view = menu.parentWidget()
+        view.popup(w.menuBar().mapToGlobal(QPoint()))
+        view.setActiveAction(menu.menuAction())
+        QTest.keyClick(view, Qt.Key_Right)
+        for action in (hair, next(a for a in menu.actions() if a.text() == "Colors")):
+            QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
+            self.assertTrue(menu.isVisible())
+            self.assertTrue(view.isVisible())
+        self.assertTrue(w.tabs.isTabVisible(index))
+        self.assertFalse(w.tabs.isTabVisible(other))
+        menu.close()
+        view.close()
 
     def test_filter_actions_visibility_and_order(self):
         w = self.open_window([str(self.sample_library())])

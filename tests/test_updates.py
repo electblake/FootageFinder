@@ -147,6 +147,8 @@ class UpdateTests(unittest.TestCase):
         payload = b"x" * 2097155
         release = self.release()
         requests = []
+        downloads_finished = threading.Event()
+        self.addCleanup(downloads_finished.set)
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -158,6 +160,8 @@ class UpdateTests(unittest.TestCase):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                # Let the download client finish reading before closing the loopback socket.
+                downloads_finished.wait()
 
             def log_message(self, *args):
                 pass

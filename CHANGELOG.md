@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-28
+
+### Added
+
+- Added four thumbnail sizes and a choice of shade chart order or match count in the Hair Color filter.
+- Added a close button when hovering over a filter tab. Reopen hidden tabs from View > Filters.
+
+### Changed
+
+- Kept View > Filters open while clicking entries so several tabs can be shown or hidden at once.
+
+### Fixed
+
+- Applied the Hair Color CPU threads setting to color analysis across frames and saved each shade during scanning.
+
 ## [0.51.2] - 2026-12-28
 
 ### Fixed

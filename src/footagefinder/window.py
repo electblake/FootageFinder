@@ -17,7 +17,7 @@ from PySide6.QtCore import (
     QUrl,
     Signal,
 )
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtGui import QColor, QCursor, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -37,7 +37,9 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QSplitter,
+    QStyle,
     QSystemTrayIcon,
+    QTabBar,
     QTabWidget,
     QToolButton,
     QVBoxLayout,
@@ -76,6 +78,53 @@ from .workers import Grouper, Indexer, Worker
 from .yolo import YoloControls
 
 CONFIG = user_config_path("FootageFinder", appauthor=False)
+
+
+class FilterTabBar(QTabBar):
+    def __init__(self):
+        super().__init__()
+        self.setAttribute(Qt.WA_Hover)
+
+    def add_close_button(self, index, action):
+        holder = QWidget()
+        button = QToolButton(holder)
+        button.setAutoRaise(True)
+        button.setIcon(self.style().standardIcon(QStyle.SP_TitleBarCloseButton))
+        button.setAccessibleName(f"Close {action.text()} tab")
+        button.setFocusPolicy(Qt.NoFocus)
+        button.resize(button.sizeHint())
+        holder.setFixedSize(button.size())
+        button.hide()
+        button.clicked.connect(action.trigger)
+        self.setTabButton(index, QTabBar.RightSide, holder)
+
+    def update_hover(self, hovered):
+        for index in range(self.count()):
+            holder = self.tabButton(index, QTabBar.RightSide)
+            if holder is not None:
+                holder.findChild(QToolButton).setVisible(index == hovered)
+
+    def event(self, event):
+        result = super().event(event)
+        if event.type() in (QEvent.HoverEnter, QEvent.HoverMove):
+            self.update_hover(self.tabAt(event.position().toPoint()))
+        elif event.type() == QEvent.HoverLeave:
+            self.update_hover(-1)
+        return result
+
+    def tabLayoutChange(self):
+        super().tabLayoutChange()
+        self.update_hover(self.tabAt(self.mapFromGlobal(QCursor.pos())) if self.underMouse() else -1)
+
+
+class FilterMenu(QMenu):
+    def mouseReleaseEvent(self, event):
+        action = self.actionAt(event.position().toPoint())
+        if event.button() == Qt.LeftButton and action and action.isCheckable() and action.isEnabled():
+            action.trigger()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
 
 def button(title, callback):
@@ -335,6 +384,7 @@ class Window(QMainWindow):
         self.colors.setAccessibleName("Dominant colors")
         row(middle, self.count, self.details, self.colors).setStretch(1, 1)
         self.tabs = QTabWidget()
+        self.tabs.setTabBar(FilterTabBar())
         self.tabs.setMovable(True)
         details_panel = QWidget()
         details_layout = QVBoxLayout(details_panel)
@@ -397,6 +447,7 @@ class Window(QMainWindow):
         self.labels.yolo.sync_with(self.segments.yolo)
         self.labels.yolo.sync_with(self.skin_tones.yolo)
         self.labels.yolo.sync_with(self.hair.yolo)
+        self.hair.yolo.threads.setToolTip("CPU threads for inference and the number of frames analyzed concurrently.")
         device = self.labels.yolo.device
         device.setCurrentIndex(device.findData(self.preference("yolo/device", "Auto")))
         self.labels.yolo.threads.setValue(self.preference("yolo/threads", 4))
@@ -460,7 +511,8 @@ class Window(QMainWindow):
         self.tabs.setUsesScrollButtons(True)
         self.quality.changed.connect(self.refresh)
         self.tabs.setCurrentIndex(selected_panel)
-        self.filter_menu = view.addMenu("Filters")
+        self.filter_menu = FilterMenu("Filters", view)
+        view.addMenu(self.filter_menu)
         hidden = self.preference("hiddenPanels", [])
         for name, panel in self.filter_panels.items():
             action = self.filter_menu.addAction(name)
@@ -469,6 +521,7 @@ class Window(QMainWindow):
             action.toggled.connect(
                 lambda visible, tab=panel: self.show_filter_tab(tab, visible)
             )
+            self.tabs.tabBar().add_close_button(self.tabs.indexOf(panel), action)
             if not action.isChecked():
                 self.show_filter_tab(panel, False)
         cast = QVBoxLayout(self.casting_panel)

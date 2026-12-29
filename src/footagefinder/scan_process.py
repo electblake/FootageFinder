@@ -291,8 +291,8 @@ class ScanTasks:
 
         rgb = self.pixels(path, blob)
         detector = self.detector_sessions.get("skin_tones", self._models)
-        with self.yolo_locks.get("skin_tones", self.yolo_locks["objects"]):
-            return rgb.shape[:2], detector.hair_segments(rgb, SKIN_MODEL)
+        lock = self.yolo_locks.get("skin_tones", self.yolo_locks["objects"])
+        return rgb.shape[:2], detector.hair_segments(rgb, SKIN_MODEL, lock)
 
     @timed
     def skin_tones(self, path, blob, sampling):

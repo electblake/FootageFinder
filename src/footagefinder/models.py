@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from ast import literal_eval
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from functools import cache, cached_property
 from pathlib import Path
@@ -291,13 +292,15 @@ class Models:
             self.previous_parse = rgb, output
         return output
 
-    def hair_segments(self, rgb, model):
+    def hair_segments(self, rgb, model, lock=nullcontext()):
         from .hair import sample_hair
 
-        if model != self.active_model:
-            self.load_detector(model)
-        rows, prototypes, scale, offset = self.parsing_output(rgb)
-        detections = self.decode(rows, self.labels, scale, offset, .35)
+        with lock:
+            if model != self.active_model:
+                self.load_detector(model)
+            rows, prototypes, scale, offset = self.parsing_output(rgb)
+            names = self.labels
+        detections = self.decode(rows, names, scale, offset, .35)
         return list(sample_hair(rgb, detections, prototypes, scale, offset))
 
     def measure_face_segments(self, rgb, sampling, excluded=()):

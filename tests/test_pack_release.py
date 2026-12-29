@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from unittest.mock import patch
 
@@ -57,10 +57,14 @@ class PackReleaseTest(unittest.TestCase):
         self.assertEqual(manifest.read_bytes(), previous)
 
         requests = []
+        downloads_finished = Event()
+        self.addCleanup(downloads_finished.set)
         class Handler(SimpleHTTPRequestHandler):
             def do_GET(self):
                 requests.append(self.path)
                 super().do_GET()
+                # Let the download client finish reading before closing the loopback socket.
+                downloads_finished.wait()
 
             def log_message(self, *args):
                 pass

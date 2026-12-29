@@ -11,7 +11,6 @@ from sklearn.cluster import DBSCAN
 
 from .depth import DEFAULT_DEPTH_DISTANCE, MODEL as DEPTH_MODEL, PROFILE_VERSION, DepthTree
 from .quality import QualityFilter, video_keys
-from .hair import nearest_shade
 from .skin_tones import filter_skin_options, match_color, overlap
 
 NO_IDENTITY = -1
@@ -216,13 +215,12 @@ class Batch:
                 sample["frame_box"] = tuple(json.loads(sample["frame_box"]))
             observations[sample["media"]].append(sample)
         hair = defaultdict(list)
-        for row in db.execute("""SELECT media,seconds,ordinal,box,frame_box,confidence,rgb,preview,mask,pixels FROM hair_samples
+        for row in db.execute("""SELECT media,seconds,ordinal,box,frame_box,confidence,rgb,preview,mask,pixels,shade FROM hair_samples
                                  JOIN active_frames USING(media,seconds) ORDER BY media,seconds,ordinal"""):
             sample = dict(row)
             sample["rgb"] = tuple(json.loads(sample["rgb"]))
             sample["frame_box"] = tuple(json.loads(sample["frame_box"]))
             sample["box"] = tuple(json.loads(sample["box"]))
-            sample["shade"] = nearest_shade(sample["rgb"])
             hair[sample["media"]].append(sample)
         overlays = defaultdict(dict)
         # SQLite returns seconds from the row supplying the single MAX.

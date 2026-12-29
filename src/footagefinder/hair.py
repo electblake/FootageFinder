@@ -34,6 +34,7 @@ class HairSample:
     mask: bytes
     count: int
     preview: bytes
+    shade: str
 
 
 def sample_hair(rgb, detections, prototypes, scale, offset):
@@ -53,4 +54,4 @@ def sample_hair(rgb, detections, prototypes, scale, offset):
         stream = BytesIO()
         image.save(stream, format="PNG")
         yield HairSample(box, float(score), color, cv2.imencode(".png", codes)[1].tobytes(),
-                         count, stream.getvalue())
+                         count, stream.getvalue(), nearest_shade(color))

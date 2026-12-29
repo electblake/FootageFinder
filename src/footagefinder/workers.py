@@ -127,8 +127,9 @@ class Indexer(QObject):
         self.job = job
         self.scan_threads = request.scan_threads
         self.begin(request.roots, stop, request.distance)
+        limits = {"faces": request.face_threads, "hair": request.yolo.threads or QThread.idealThreadCount()}
         self.queues = {
-            name: QueueJob(name, request.face_threads if name == "faces" else 1)
+            name: QueueJob(name, limits.get(name, 1))
             for name in NAMES if name in request.processors
         }
         self.queues_started.emit(stop, self.queues)

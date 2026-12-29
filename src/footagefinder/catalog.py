@@ -22,6 +22,7 @@ from .features.histograms import extract_histogram_features
 from .features.spatial_color import extract_spatial_color_features
 from .features.texture import extract_texture_features
 from .jobs import QueueJob
+from .hair import nearest_shade
 from .depth import MODEL as DEPTH_MODEL, PROFILE_VERSION
 from .models import DEFAULT_FACE_CONFIDENCE, OBJECT_MODEL, POSE_MODEL, Models
 from .scan_process import ScanTasks
@@ -104,7 +105,7 @@ CREATE TABLE IF NOT EXISTS hair_frames(
  media INTEGER REFERENCES media, seconds REAL NOT NULL, PRIMARY KEY(media,seconds)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS hair_samples(
  media INTEGER, seconds REAL, ordinal INTEGER, box TEXT, frame_box TEXT, confidence REAL,
- rgb TEXT, mask BLOB, pixels INTEGER, preview BLOB, PRIMARY KEY(media,seconds,ordinal),
+ rgb TEXT, mask BLOB, pixels INTEGER, preview BLOB, shade TEXT NOT NULL, PRIMARY KEY(media,seconds,ordinal),
  FOREIGN KEY(media,seconds) REFERENCES hair_frames(media,seconds) ON DELETE CASCADE) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS skin_frames(
  media INTEGER REFERENCES media, seconds REAL NOT NULL, samples TEXT NOT NULL,
@@ -554,6 +555,14 @@ class Catalog:
         self.db = sqlite3.connect(":memory:" if in_memory else data / "library.sqlite3")
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA + OBJECT_SCHEMA)
+        if "shade" not in {row["name"] for row in self.db.execute("PRAGMA table_info(hair_samples)")}:
+            self.db.create_function("hair_shade", 1, lambda rgb: nearest_shade(tuple(json.loads(rgb))))
+            self.db.executescript("""
+                BEGIN;
+                ALTER TABLE hair_samples ADD COLUMN shade TEXT;
+                UPDATE hair_samples SET shade=hair_shade(rgb);
+                COMMIT;
+            """)
         if "has_previews" not in {row["name"] for row in self.db.execute("PRAGMA table_info(censorship_runs)")}:
             self.db.execute("ALTER TABLE censorship_runs ADD COLUMN has_previews INTEGER NOT NULL DEFAULT 0")
         if self.db.execute(
@@ -678,9 +687,9 @@ class Catalog:
         for ordinal, sample in enumerate(samples):
             x, y, bw, bh = sample.box
             frame_box = (x * width / w, y * height / h, bw * width / w, bh * height / h)
-            self.db.execute("INSERT INTO hair_samples VALUES(?,?,?,?,?,?,?,?,?,?)",
+            self.db.execute("INSERT INTO hair_samples VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                             (item.media, item.seconds, ordinal, json.dumps(sample.box), json.dumps(frame_box),
-                             sample.score, json.dumps(sample.rgb), sample.mask, sample.count, sample.preview))
+                             sample.score, json.dumps(sample.rgb), sample.mask, sample.count, sample.preview, sample.shade))
 
     def pending_skin_tones(self, media, video):
         if self.missing_only:
