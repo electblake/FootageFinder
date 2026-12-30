@@ -718,12 +718,13 @@ class Catalog:
             deterministic=True,
         )
         self.db.execute("CREATE TEMP TABLE scope(path TEXT PRIMARY KEY)")
+        # Keep SQLite's outer loop on the batch, which may contain only a few paths.
         self.db.execute("""CREATE TEMP VIEW visible AS
-            SELECT DISTINCT media FROM files JOIN scope USING(path)""")
+            SELECT DISTINCT media FROM scope CROSS JOIN files USING(path)""")
         self.db.execute("""CREATE TEMP VIEW active_frames AS
-            SELECT id AS media,0 AS seconds FROM media JOIN visible ON visible.media=media.id
+            SELECT id AS media,0 AS seconds FROM visible CROSS JOIN media ON visible.media=media.id
             WHERE kind='Image'
-            UNION SELECT media,seconds FROM video_samples JOIN visible USING(media)""")
+            UNION SELECT media,seconds FROM visible CROSS JOIN video_samples USING(media)""")
 
     @cached_property
     def models(self):

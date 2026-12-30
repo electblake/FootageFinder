@@ -194,7 +194,7 @@ class Batch:
         self.raw_faces = [
             dict(row)
             for row in db.execute("""
-            SELECT faces.*, people.name FROM faces JOIN active_frames USING(media,seconds)
+            SELECT faces.*, people.name FROM active_frames CROSS JOIN faces USING(media,seconds)
             LEFT JOIN people ON people.id=faces.person
             WHERE faces.score > face_confidence() ORDER BY faces.id""")
         ]
@@ -206,7 +206,7 @@ class Batch:
         for row in db.execute("""
                 WITH samples AS (
                     SELECT media,seconds,j.key AS ordinal,j.value AS rgb
-                    FROM skin_frames JOIN active_frames USING(media,seconds),
+                    FROM active_frames CROSS JOIN skin_frames USING(media,seconds),
                          json_each(skin_frames.samples) j)
                 SELECT media,seconds,ordinal,rgb,box,frame_box,score,mask,pixels,reason,portrait,
                        version,confidence,minimum
@@ -221,8 +221,8 @@ class Batch:
                 sample["frame_box"] = tuple(json.loads(sample["frame_box"]))
             observations[sample["media"]].append(sample)
         hair = defaultdict(list)
-        for row in db.execute("""SELECT media,seconds,ordinal,box,frame_box,confidence,rgb,preview,mask,pixels,shade FROM hair_samples
-                                 JOIN active_frames USING(media,seconds) ORDER BY media,seconds,ordinal"""):
+        for row in db.execute("""SELECT media,seconds,ordinal,box,frame_box,confidence,rgb,preview,mask,pixels,shade FROM active_frames
+                                 CROSS JOIN hair_samples USING(media,seconds) ORDER BY media,seconds,ordinal"""):
             sample = dict(row)
             sample["rgb"] = tuple(json.loads(sample["rgb"]))
             sample["frame_box"] = tuple(json.loads(sample["frame_box"]))
@@ -232,17 +232,17 @@ class Batch:
         # SQLite returns seconds from the row supplying the single MAX.
         for media, key, score, seconds in db.execute("""
                 SELECT media,template,max(score),seconds FROM active_frames
-                JOIN overlay_runs USING(media,seconds) GROUP BY media,template"""):
+                CROSS JOIN overlay_runs USING(media,seconds) GROUP BY media,template"""):
             overlays[media][key] = score, seconds
         for media, seconds in db.execute("""SELECT media,seconds FROM visible
-                JOIN video_samples USING(media) ORDER BY media,segment"""):
+                CROSS JOIN video_samples USING(media) ORDER BY media,segment"""):
             sample_times[media].append(seconds)
         rows = db.execute("""SELECT files.*,m.kind,m.width,m.height,m.duration,m.thumb,
                 d.profile AS depth_profile,m.features,m.palette,e.codec,e.fps,e.bitrate,a.scores,
                 CASE WHEN m.kind='Video' THEN
                     (SELECT count(*) FROM video_frames WHERE media=m.id)
                 END AS saved_frames
-                FROM scope JOIN files USING(path) JOIN media m ON files.media=m.id
+                FROM scope CROSS JOIN files USING(path) JOIN media m ON files.media=m.id
                 LEFT JOIN video_encoding e ON e.media=m.id
                 LEFT JOIN audio_runs a ON a.media=m.id
                 LEFT JOIN depth_profiles d ON d.media=m.id AND d.model=? AND d.version=?""",
@@ -280,14 +280,14 @@ class Batch:
         detections = defaultdict(lambda: defaultdict(dict))
         for media, model, label, score in db.execute("""
                 SELECT media,model,entry.key,max(entry.value)
-                FROM censorship_runs JOIN active_frames USING(media,seconds), json_each(scores) entry
+                FROM active_frames CROSS JOIN censorship_runs USING(media,seconds), json_each(scores) entry
                 GROUP BY media,model,entry.key"""):
             detections[media][model][label] = score
         crops = defaultdict(dict)
         # SQLite takes the thumbnail from the row that supplies the maximum.
         for media, model, label, score, thumb in db.execute("""
                 SELECT p.media,p.model,p.label,max(entry.value),p.thumb
-                FROM censorship_previews p JOIN active_frames USING(media,seconds)
+                FROM active_frames CROSS JOIN censorship_previews p USING(media,seconds)
                 JOIN censorship_runs r USING(media,model,seconds)
                 JOIN json_each(r.scores) entry ON entry.key=p.label
                 WHERE p.thumb IS NOT NULL GROUP BY p.media,p.model,p.label"""):
@@ -300,8 +300,8 @@ class Batch:
         poses = defaultdict(dict)
         runs = defaultdict(Counter)
         for media, model, seconds, people in db.execute("""
-                SELECT media,model,seconds,people FROM pose_frames
-                JOIN active_frames USING(media,seconds) ORDER BY media,seconds,model"""):
+                SELECT media,model,seconds,people FROM active_frames
+                CROSS JOIN pose_frames USING(media,seconds) ORDER BY media,seconds,model"""):
             runs[media][model] += 1
             for number, person in enumerate(json.loads(people), 1):
                 key = f"{media}:{seconds}:{number}:{model}"
@@ -324,14 +324,14 @@ class Batch:
         hits = defaultdict(dict)
         models = defaultdict(dict)
         for media, model, frames in db.execute(
-            """SELECT media,model,count(*) FROM object_runs
-            JOIN active_frames USING(media,seconds) GROUP BY media,model ORDER BY model"""
+            """SELECT media,model,count(*) FROM active_frames
+            CROSS JOIN object_runs USING(media,seconds) GROUP BY media,model ORDER BY model"""
         ):
             models[media][model] = frames
         label_models = defaultdict(lambda: defaultdict(dict))
         for media, model, label, score, seconds in db.execute("""
-                SELECT media,model,label,score,seconds FROM objects
-                JOIN active_frames USING(media,seconds) ORDER BY score"""):
+                SELECT media,model,label,score,seconds FROM active_frames
+                CROSS JOIN objects USING(media,seconds) ORDER BY score"""):
             if model not in self.segment_models:
                 model_hits = label_models[media][model]
                 scores, _ = model_hits.get(label, ([], None))
@@ -342,7 +342,7 @@ class Batch:
         for media, label, score, count, seconds, segment_model in db.execute(
             f"""WITH per_model AS (
                 SELECT media,seconds,label,model,max(score) AS confidence,count(*) AS hits
-                FROM objects JOIN active_frames USING(media,seconds)
+                FROM active_frames CROSS JOIN objects USING(media,seconds)
                 GROUP BY media,seconds,label,model
             ), per_frame AS (
                 SELECT media,seconds,label,max(confidence) AS confidence,max(hits) AS hits,

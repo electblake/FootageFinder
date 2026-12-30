@@ -228,6 +228,8 @@ class Window(QMainWindow):
         self.pending_refresh = None
         self.scan_job = None
         self.last_query = None
+        self.pending_grid_stop = None
+        self.grid_refresh_due = False
         self.sort_trace = None
         self.sort_job = None
         self.group_queue = None
@@ -994,6 +996,8 @@ class Window(QMainWindow):
             active = job.current
             keep = active.query if active and not active.stopped() else self.last_query
             self.latest_query = keep
+            self.pending_grid_stop = None
+            self.grid_refresh_due = False
             if keep:
                 self.sort.setCurrentText(keep.order)
         self.advance_work(job)
@@ -1438,7 +1442,7 @@ class Window(QMainWindow):
             self.reference = None
         self.ready = True
         self.show_cast()
-        query = self.refresh()
+        query = self.refresh(from_batch=True)
         if self.packing and self.publishing_pack:
             self.pack_query = query
 
@@ -1455,7 +1459,7 @@ class Window(QMainWindow):
                 self.tabs.indexOf(panel), f"{name} ({active})" if active else name
             )
 
-    def refresh(self):
+    def refresh(self, *, from_batch=False):
         if self.ready and not (self.restoring and self.subdirs.poll.isActive()):
             self.update_filter_tabs()
             self.update_preview_filters()
@@ -1513,6 +1517,13 @@ class Window(QMainWindow):
                 reverse_match=self.reverse_match,
                 orientation=self.orientation.currentData(),
             )
+            if (from_batch and not self.packing and self.pending_grid_stop is self.active
+                    and query == self.latest_query):
+                # Display the pending search before requesting the newer catalog state.
+                self.grid_refresh_due = True
+                return self.latest_query
+            self.pending_grid_stop = self.active
+            self.grid_refresh_due = False
             if self.pack_query is not None:
                 self.pack_query = query
             self.latest_query = query
@@ -1529,6 +1540,9 @@ class Window(QMainWindow):
             return
         if query is not self.latest_query:
             return
+        self.pending_grid_stop = None
+        refresh_due = self.grid_refresh_due
+        self.grid_refresh_due = False
         self.skin_tones.set_index(skin_summary)
         self.hair.set_index(hair_index)
         moved = None
@@ -1556,6 +1570,8 @@ class Window(QMainWindow):
         self.display_items(items, preserve, moved, shown_counts)
         if moved is not None and self.packing:
             self.dispatch_pack()
+        elif refresh_due:
+            self.refresh()
 
     def sort_finished(self, work):
         if self.sort_trace and self.sort_job.current is work:

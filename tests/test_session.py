@@ -2294,6 +2294,30 @@ os._exit(9)
         self.assertEqual((activity.bar.value(), activity.bar.maximum()), (2, 8))
         activity.finish(queue)
 
+    def test_scan_batches_display_pending_visual_sort_before_catching_up(self):
+        w = self.open_window([str(self.sample_library())])
+        self.wait_for(lambda: not w.scanning)
+        w.search.setText("no matching filename")
+        self.wait_for(lambda: w.grid.cards.rowCount() == 0)
+        w.search.clear()
+        w.timer.stop()
+        w.sort.setCurrentText("Visual clusters")
+        displayed = []
+        display = w.display_items
+
+        def record(items, *args):
+            display(items, *args)
+            displayed.append((w.last_query, w.grid.cards.rowCount()))
+
+        with patch.object(w, "display_items", record):
+            first = w.refresh()
+            for _ in range(5):
+                self.assertIs(w.refresh(from_batch=True), first)
+            self.wait_for(lambda: len(displayed) >= 2)
+        self.assertIs(displayed[0][0], first)
+        self.assertIsNot(displayed[1][0], first)
+        self.assertEqual([count for _, count in displayed], [3, 3])
+
     def test_sort_activity_tracks_latest_request(self):
         w = self.open_window([str(self.sample_library())])
         self.addCleanup(w.close)
