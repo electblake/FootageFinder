@@ -1,14 +1,13 @@
 import json
 from bisect import bisect_right
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from colorsys import rgb_to_hsv
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial.distance import cdist
-from sklearn.cluster import DBSCAN
 
 from .depth import DEFAULT_DEPTH_DISTANCE, MODEL as DEPTH_MODEL, PROFILE_VERSION, DepthTree
 from .quality import QualityFilter, video_keys
@@ -92,38 +91,137 @@ class Query:
         ) and self.excluded_subdirs.isdisjoint(parents)
 
 
-def walk(matrix, work=None):
+def tracked(items, work, phase):
+    if work is None:
+        yield from items
+        return
+    work.begin_phase(phase, len(items))
+    for i, item in enumerate(items, 1):
+        if work.stopped():
+            return
+        yield item
+        work.done = i
+
+
+def walk(matrix, work=None, neighbors=None):
     remaining = np.ones(len(matrix), dtype=bool)
     current = 0
+    # Identical feature vectors have zero distance and retain their input order.
+    duplicate = {}
+    next_duplicate = np.full(len(matrix), -1, dtype=np.intp)
+    for row in range(len(matrix)-1, -1, -1):
+        vector = matrix[row].tobytes()
+        next_duplicate[row] = duplicate.get(vector, -1)
+        duplicate[vector] = row
     for _ in range(len(matrix)):
         if work is not None and work.stopped():
             return
         yield current
         remaining[current] = False
         if remaining.any():
-            choices = np.flatnonzero(remaining)
-            current = choices[
-                np.linalg.norm(matrix[choices] - matrix[current], axis=1).argmin()
-            ]
+            same = next_duplicate[current]
+            if same >= 0 and remaining[same]:
+                current = same
+                continue
+            if neighbors is not None:
+                nearby = neighbors[current]
+                choices = nearby[(nearby >= 0) & remaining[nearby]]
+            if neighbors is None or not len(choices):
+                choices = np.flatnonzero(remaining)
+            current = choices[np.linalg.norm(matrix[choices] - matrix[current], axis=1).argmin()]
+
+
+def neighborhoods(matrix, query):
+    """Exact Euclidean DBSCAN, with bounded distance blocks and input-order border assignment."""
+    points = np.asarray(matrix, dtype=np.float64)
+    n = len(points)
+    radius = query.eps ** 2
+    norms = np.einsum("ij,ij->i", points, points)
+    adjacency = [None] * n
+    core = np.zeros(n, dtype=bool)
+    labels = np.full(n, -1, dtype=np.intp)
+    # Retain nearby candidates for the later nearest-unvisited ordering.
+    k = min(64, n)
+    nearest = np.full((n, k), -1, dtype=np.intp)
+    block = max(1, min(128, 2_000_000 // n))
+    work = query.work
+    if work:
+        work.begin_phase("Finding neighbors", n)
+    for start in range(0, n, block):
+        if work and work.stopped():
+            return labels, nearest
+        end = min(start + block, n)
+        distances = points[start:end] @ points.T
+        distances *= -2
+        distances += norms
+        distances += norms[start:end, None]
+        inside = distances <= radius
+        counts = np.count_nonzero(inside, axis=1)
+        core[start:end] = counts >= query.minimum
+        for i in np.flatnonzero(core[start:end]):
+            # Store sparse rows as indexes and dense rows as bits, avoiding a second distance pass.
+            adjacency[start+i] = (np.flatnonzero(inside[i]).astype(np.int32)
+                                  if counts[i] * 4 < (n+7)//8 else np.packbits(inside[i]))
+        indices = np.argpartition(distances, k-1, axis=1)[:, :k]
+        values = np.take_along_axis(distances, indices, axis=1)
+        cutoff = values.max(axis=1, keepdims=True)
+        # Exclude the boundary so ties spanning the shortlist use the full ordered candidate set.
+        indices[values >= cutoff - (1e-12 + 1e-5 * cutoff)] = -1
+        nearest[start:end] = np.sort(indices, axis=1)
+        if work:
+            work.done = end
+    if work:
+        work.begin_phase("Grouping neighbors", int(core.sum()))
+    group = 0
+    for seed in np.flatnonzero(core):
+        if labels[seed] != -1:
+            continue
+        labels[seed] = group
+        pending = deque([seed])
+        while pending:
+            if work and work.stopped():
+                return labels, nearest
+            rows = [pending.popleft() for _ in range(min(block, len(pending)))]
+            dense = [adjacency[i] for i in rows if adjacency[i].dtype == np.uint8]
+            sparse = [adjacency[i] for i in rows if adjacency[i].dtype == np.int32]
+            if dense:
+                mask = np.bitwise_or.reduce(dense)
+                sparse.append(np.flatnonzero(np.unpackbits(mask, count=n)))
+            for neighbors in sparse:
+                new = neighbors[labels[neighbors] == -1]
+                labels[new] = group
+                pending.extend(new[core[new]])
+            if work:
+                work.done += len(rows)
+        group += 1
+    return labels, nearest
 
 
 def clusters(matrix, query):
-    labels = DBSCAN(
-        eps=query.eps,
-        min_samples=query.minimum,
-        metric="euclidean",
-        algorithm="kd_tree",
-    ).fit_predict(matrix)
+    labels, nearest = neighborhoods(matrix, query)
+    if query.work and query.work.stopped():
+        return
+    if query.work:
+        query.work.begin_phase("Ordering clusters", len(matrix))
     groups = defaultdict(list)
     for i, label in enumerate(labels):
         groups[label].append(i)
     noise = groups.pop(-1, [])
     members = list(groups.values())
     centers = np.array([matrix[group].mean(axis=0) for group in members])
+    local = np.full(len(matrix), -1, dtype=np.intp)
     last = None
     for number, group in enumerate(walk(centers, query.work), 1):
         indices = members[group]
-        order = [indices[i] for i in walk(matrix[indices], query.work)]
+        local[indices] = np.arange(len(indices))
+        near = nearest[indices]
+        choices = np.where(near >= 0, local[near], -1)
+        order = []
+        for i in walk(matrix[indices], query.work, choices):
+            order.append(indices[i])
+            if query.work:
+                query.work.done += 1
+        local[indices] = -1
         if query.work is not None and query.work.stopped():
             return
         if last is not None and np.linalg.norm(
@@ -134,6 +232,8 @@ def clusters(matrix, query):
             yield i, f"Group {number}"
         last = matrix[order[-1]]
     for i in noise:
+        if query.work:
+            query.work.done += 1
         yield i, "Ungrouped"
 
 
@@ -523,8 +623,12 @@ class PoseGroups:
 
 
 class Library(Batch):
-    def __init__(self, db, distance=DEFAULT_DISTANCE, *, grouping_started=None, segment_models=()):
+    def __init__(self, db, distance=DEFAULT_DISTANCE, *, grouping_started=None, segment_models=(), defer_groups=False):
         super().__init__(db, segment_models)
+        if not defer_groups:
+            self.initialize_groups(distance, grouping_started)
+
+    def initialize_groups(self, distance, grouping_started):
         self.depth_tree = self.depth_groups = self.depth_distance = None
         self.group_params = None
         self.group_index = None
@@ -535,6 +639,7 @@ class Library(Batch):
         self.regroup(distance)
 
     def merge(self, batch):
+        self.filter_key = None
         replaced = [
             (self.by_path[item["path"]], item)
             for item in batch.items if item["path"] in self.by_path
@@ -590,6 +695,7 @@ class Library(Batch):
             target[label] = entry
 
     def regroup(self, distance):
+        self.filter_key = None
         self.distance = distance
         labels = (
             fcluster(self.tree, distance / 100, criterion="distance")
@@ -666,6 +772,22 @@ class Library(Batch):
         return media
 
     def search(self, q):
+        simple = q.order != "Visual clusters" and q.face is None and q.reference is None
+        key = (replace(q, order="Name", work=None), q.show_groups, q.show_depth, q.show_poses)
+        if simple and self.filter_key == key:
+            items = self.filtered.copy()
+        else:
+            self.filter_key = None
+            self.filtered = []
+            items = self.filter_items(q)
+            if q.work and q.work.stopped():
+                return []
+            if simple:
+                self.filtered = items.copy()
+                self.filter_key = key
+        return self.order_items(items, q)
+
+    def filter_items(self, q):
         visual = q.order == "Visual clusters"
         grouped = visual or q.show_groups or q.included_groups or q.excluded_groups
         if grouped or q.reference is not None:
@@ -707,12 +829,8 @@ class Library(Batch):
         if q.face is not None and not q.reverse_match:
             people.add(self.person_for(q.face))
         candidates = []
-        for item in self.items:
+        for item in tracked(self.items, q.work, "Reading items"):
             media = item["media"]
-            if q.work is not None:
-                if q.work.stopped():
-                    return []
-                q.work.done += 1
             if media in excluded_media or (require_included and media not in included_media):
                 continue
             if q.has_faces is not None and item["has_faces"] != q.has_faces:
@@ -742,7 +860,7 @@ class Library(Batch):
                                    observations=observations))
         items = [
             i
-            for i in candidates
+            for i in tracked(candidates, q.work, "Applying filters")
             if (q.kind == "All media" or q.kind == i["kind"])
             and q.matches_subdirs(i["path"])
             and q.quality.matches(i)
@@ -805,7 +923,7 @@ class Library(Batch):
         items, self.skin_summary = filter_skin_options(items, q.included_skin_tones, q.excluded_skin_tones)
         self.hair_index = {}
         visible = []
-        for item in items:
+        for item in tracked(items, q.work, "Counting matches"):
             shades = set()
             for sample in item["hair"]:
                 key = sample["shade"]
@@ -818,9 +936,18 @@ class Library(Batch):
             if (not q.included_hair or not q.included_hair.isdisjoint(shades)) and q.excluded_hair.isdisjoint(shades):
                 visible.append(item)
         items = visible
+        if q.face is not None and not q.reverse_match and q.reference is None and not visual:
+            for i in items:
+                i["caption"] = f"Cosine {scores[i['media']]:.3f}"
+            if q.order == "Name":
+                items.sort(key=lambda i: -scores[i["media"]])
+        return items
+
+    def order_items(self, items, q):
         if not items:
             return []
         if q.reference is not None:
+            weights = np.repeat(np.float32(q.weights), [96, 48, 48, 21, 5, 1])
             matrix = np.array([self.features[i["media"]] for i in items]) * weights
             matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)
             vector = self.features[q.reference] * weights
@@ -829,22 +956,24 @@ class Library(Batch):
                 dict(items[i], caption=f"Distance {distances[i]:.3f}")
                 for i in np.argsort(distances, kind="stable")
             ]
-        if visual:
+        if q.order == "Visual clusters":
             items.sort(key=lambda item: self.groups.rank[item["path"]])
             for item in items:
                 key = self.groups.by_media[str(item["media"])]
                 item["caption"] = self.group_index[key]["title"]
             return items
-        if q.face is not None and not q.reverse_match:
-            for i in items:
-                i["caption"] = f"Cosine {scores[i['media']]:.3f}"
-            if q.order == "Name":
-                items.sort(key=lambda i: -scores[i["media"]])
-        if q.order == "Hue":
-            items.sort(key=lambda i: rgb_to_hsv(*i["colors"][0])[0])
-        elif q.order == "Brightness":
-            items.sort(key=lambda i: self.features[i["media"]][-6])
-        elif q.order in ("Newest", "Largest"):
-            key = "modified" if q.order == "Newest" else "size"
-            items.sort(key=lambda i: -i[key])
+        if q.work:
+            q.work.begin_phase(f"Sorting by {q.order.lower()}", len(items))
+        if q.order != "Name":
+            def sort_key(item):
+                if q.work:
+                    q.work.done += 1
+                if q.order == "Hue":
+                    return rgb_to_hsv(*item["colors"][0])[0]
+                if q.order == "Brightness":
+                    return self.features[item["media"]][-6]
+                return -item["modified" if q.order == "Newest" else "size"]
+            items.sort(key=sort_key)
+        if q.work:
+            q.work.done = len(items)
         return items

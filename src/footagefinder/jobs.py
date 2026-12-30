@@ -87,6 +87,15 @@ class WorkItem:
     ready: Event = field(default_factory=Event)
     canceled: Event = field(default_factory=Event)
 
+    phase: str = ""
+    phase_start: float = 0.0
+
+    def begin_phase(self, name, total):
+        self.phase_start = monotonic()
+        self.done = 0
+        self.total = total
+        self.phase = name
+
     def cancel(self):
         self.canceled.set()
         self.ready.set()

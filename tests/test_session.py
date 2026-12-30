@@ -1168,6 +1168,7 @@ class SessionTest(unittest.TestCase):
         self.use_local_tasks()
         original = self.sample_library()
         w = self.open_window([str(original)])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
         panel = w.sources
         panel.auto_faces.setChecked(False)
         selected = original.parent / "selected"
@@ -1858,6 +1859,87 @@ class SessionTest(unittest.TestCase):
         self.wait_for(lambda: not w.scanning and grid.cards.items[0]["frame_count"] == 3)
         self.assertEqual(w.sources.roots.topLevelItem(0).text(w.sources.RESULTS), "1")
 
+    def test_recycle_queue_appends_batches_and_controls_pending_files(self):
+        self.use_local_tasks()
+        root = self.sample_library()
+        w = self.open_window([str(root)])
+        self.wait_for(lambda: not w.scanning)
+        names = sorted(str(p) for p in root.glob("*.jpg"))
+        entered, release = Event(), Event()
+        recycled = []
+
+        def recycle(paths):
+            entered.set()
+            release.wait(10)
+            for path in paths:
+                Path(path).rename(self.config / Path(path).name)
+                recycled.append(path)
+
+        with patch("footagefinder.workers.send2trash", recycle), patch.object(
+            QMessageBox, "question", return_value=QMessageBox.Yes
+        ):
+            w.delete_files(names[:1])
+            self.wait_for(entered.is_set)
+            w.delete_files(names)
+            job = w.delete_job
+            self.assertEqual(job.task.total, 3)
+            controls = next(c for c in w.activity.controls if c.job is job)
+            controls.pause.click()
+            release.set()
+            self.wait_for(lambda: job.task.done == 1)
+            self.assertEqual(recycled, names[:1])
+            controls.clear.click()
+            self.wait_for(lambda: w.delete_job is None and w.grid.cards.rowCount() == 2)
+            entered.clear()
+            release.clear()
+            w.delete_files(names[1:])
+            self.wait_for(entered.is_set)
+            controls = next(c for c in w.activity.controls if c.job is w.delete_job)
+            controls.pause.click()
+            controls.pause.click()
+            controls.stop.click()
+            release.set()
+            self.wait_for(lambda: w.delete_job is None and w.grid.cards.rowCount() == 1)
+            self.assertEqual(recycled, names[:2])
+            self.assertTrue(Path(names[2]).is_file())
+
+    def test_refresh_finishes_without_grid_or_ui_dispatch(self):
+        source = self.sample_library()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        entered, release, indexed = Event(), Event(), Event()
+        self.addCleanup(release.set)
+        search = Library.search
+
+        def hold_search(library, query):
+            entered.set()
+            release.wait(15)
+            return search(library, query)
+
+        w.indexer.finished.connect(lambda stop: indexed.set(), Qt.DirectConnection)
+        with patch.object(Library, "search", hold_search):
+            w.refresh()
+            self.wait_for(entered.is_set)
+            Image.new("RGB", (90, 90), "blue").save(source / "fresh.png")
+            w.load_media()
+            # No Qt events are pumped here. The grid worker is independently blocked.
+            self.assertTrue(indexed.wait(12))
+            self.wait_for(lambda: not w.scanning)
+            self.assertTrue(w.sources.refresh_media.isEnabled())
+            release.set()
+            self.wait_for(lambda: w.grid.cards.rowCount() == 4)
+
+    def test_scan_threads_saved_before_window_closes(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        first = Window([], data=self.config, config=self.config)
+        self.addCleanup(first.close)
+        first.sources.scan_threads.setValue(15)
+        persisted = QSettings(str(self.config / "settings.ini"), QSettings.IniFormat)
+        self.assertEqual(persisted.value("scanThreads", type=int), 15)
+        second = Window([], data=self.config, config=self.config)
+        self.addCleanup(second.close)
+        self.assertEqual(second.sources.scan_threads.value(), 15)
+
     def test_cached_grid_before_discovery_on_startup_and_add(self):
         self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
@@ -2231,12 +2313,18 @@ os._exit(9)
 
     def test_recent_media_load_rate(self):
         rate = LoadRate()
-        with patch("footagefinder.activity.monotonic", side_effect=[0, *range(10, 17)]):
-            self.assertEqual(rate.status(100, 240), "")
-            self.assertEqual(rate.status(102, 240), "0.2 files/s, 0:11:30 remaining")
-            for done in range(104, 114, 2):
-                rate.status(done, 240)
-            self.assertEqual(rate.status(114, 240), "2 files/s, 0:01:03 remaining")
+        self.assertEqual(rate.status(100, 240, 0), "")
+        self.assertEqual(rate.status(102, 240, 10), "0.2 files/s, 0:11:30 remaining")
+        for timestamp, done in enumerate(range(104, 114, 2), 11):
+            rate.status(done, 240, timestamp)
+        self.assertEqual(rate.status(114, 240, 16), "2 files/s, 0:01:03 remaining")
+
+    def test_batch_rate_after_delayed_ui_delivery(self):
+        rate = LoadRate()
+        with patch("footagefinder.activity.monotonic", return_value=100):
+            self.assertEqual(rate.status(60, 120, 1), "")
+            self.assertEqual(rate.status(75, 120, 6), "3 files/s, 0:00:15 remaining")
+            self.assertEqual(rate.status(90, 120, 11), "3 files/s, 0:00:10 remaining")
 
     def test_restore_sort_and_regroup_keep_background_queue(self):
         self.use_local_tasks()
@@ -2328,6 +2416,8 @@ os._exit(9)
 
         def hold_sort(library, query):
             if query.order == "Hue":
+                query.work.begin_phase("Sorting", 100)
+                query.work.done = 25
                 started.set()
                 release.wait(15)
             return search(library, query)
@@ -2343,6 +2433,11 @@ os._exit(9)
             latest = w.sort_trace.id
             self.wait_for(started.is_set)
             self.app.processEvents()
+            w.activity.display()
+            row = next(i for i, controls in enumerate(w.activity.controls) if controls.job is w.sort_job)
+            self.assertEqual(w.activity.bars[row].maximum(), 100)
+            self.assertEqual(w.activity.bars[row].value(), 25)
+            self.assertIn("remaining", w.activity.labels[row].text())
             self.assertEqual(w.activity.status.text(), "Sorting")
             self.assertEqual(w.sort_job.task.total, 2)
             self.assertEqual(w.grid.viewport().cursor().shape(), Qt.BusyCursor)
@@ -3417,7 +3512,7 @@ os._exit(9)
                 [("Blur", 0.95, None)], [("Blur", 0.8, (0, 0, 20, 10))], []
             ]
             panel.run_all.click()
-            self.wait_for(lambda: not w.scanning and "Blur" in panel.index)
+            self.wait_for(lambda: not w.scanning and panel.index.get("Blur", {}).get("thumb"))
             self.assertEqual(detect.call_count, 3)
             self.assertEqual(panel.caption("Blur"), "Blur (1)")
             self.assertEqual(Image.open(BytesIO(panel.index["Blur"]["thumb"])).size, (24, 12))
@@ -3453,8 +3548,7 @@ os._exit(9)
                 [("Background", 0.8, None)], [("", 0.7, None), ("Empty", 0.9, None)],
             ]
             panel.run_all.click()
-            self.wait_for(lambda: not w.scanning)
-            self.assertEqual(set(panel.index), {"Hair", "Background", "", "Empty"})
+            self.wait_for(lambda: not w.scanning and set(panel.index) == {"Hair", "Background", "", "Empty"})
             self.assertEqual(detect.call_args.args[1], "parse.onnx")
             self.assertTrue(panel.ignore.isChecked())
             self.assertEqual(panel.model.keys, ["Hair"])
@@ -3774,7 +3868,8 @@ os._exit(9)
             w.run_skin_tones((str(source / "3.jpg"),))
             self.assertFalse(w.skin_tones.index)
             self.assertNotIn("Skin tone", properties())
-            self.wait_for(lambda: not w.scanning and "Deep" not in w.skin_tones.index)
+            self.wait_for(lambda: not w.scanning and "Deep" not in w.skin_tones.index
+                          and w.skin_tones.index.get("Fair") == 2)
             self.assertEqual(w.skin_tones.index["Fair"], 2)
             self.assertNotIn("Skin tone", properties())
             self.assertEqual(parse.call_count, 5)

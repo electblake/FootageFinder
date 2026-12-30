@@ -156,7 +156,8 @@ class Window(QMainWindow):
     purgeRequested = Signal(object, object, object, int)
     packRequested = Signal(object, object, object)
     publishPack = Signal()
-    deleteRequested = Signal(object, object, object)
+    deleteRequested = Signal(object, object)
+    publishDeletes = Signal(object)
     regroupRequested = Signal(int, object)
     nameRequested = Signal(object, str)
     scanRequested = Signal(object, object, object)
@@ -189,6 +190,8 @@ class Window(QMainWindow):
         self.folder_merge = FolderMerge(self)
         self.packing = False
         self.pack_query = None
+        self.delete_job = None
+        self.recycled_visible = set()
         self.pack_job = None
         self.reserved_moves = set()
         file_menu = self.menuBar().addMenu("&File")
@@ -231,13 +234,14 @@ class Window(QMainWindow):
         self.pending_grid_stop = None
         self.grid_refresh_due = False
         self.sort_trace = None
+        self.auto_sort = None
         self.sort_job = None
         self.group_queue = None
         self.closing_work = Event()
         self.restore_job = None
         self.regroup_job = None
         self.group_jobs = {}
-        self.worker = Worker(self.preference("faceDistance", DEFAULT_DISTANCE))
+        self.worker = Worker(self.preference("faceDistance", DEFAULT_DISTANCE), self.closing_work)
         distance = self.worker.distance
         self.indexer = Indexer(data, in_memory=no_profile)
         self.grouper = Grouper()
@@ -276,12 +280,15 @@ class Window(QMainWindow):
         self.indexer.queues_started.connect(self.queues_started)
         self.indexer.queue_progress.connect(self.queue_progress)
         self.indexer.queue_finished.connect(self.queue_finished)
-        self.indexer.deleted.connect(self.deleted)
+        self.indexer.deleted.connect(self.delete_finished)
+        self.publishDeletes.connect(self.indexer.publish_deletes)
+        self.indexer.removed.connect(self.worker.remove_files)
+        self.activity.controlled.connect(self.control_delete)
         self.indexer.batch.connect(self.worker.receive)
         self.indexer.reuse_view.connect(self.worker.reuse_view)
+        self.indexer.finished.connect(self.finished)
         self.indexer.finished.connect(self.worker.finish)
-        self.worker.scan_published.connect(self.finished)
-        self.worker.scan_published.connect(self.dispatch)
+
         self.worker.loaded.connect(self.loaded)
         self.worker.results.connect(self.show_results)
         self.worker.sort_finished.connect(self.sort_finished)
@@ -301,6 +308,8 @@ class Window(QMainWindow):
         self.resizeDocks([self.sources], [380], Qt.Horizontal)
         view.addAction(self.sources.toggleViewAction())
         self.add_source = file_menu.addAction("Add folder...", self.sources.add_folder)
+        if self.settings is not None:
+            self.sources.scan_threads.valueChanged.connect(self.save_scan_threads)
         self.sources.changed.connect(self.sources_changed)
         self.sources.recursive_changed.connect(lambda: self.load_media(queue_refresh=True))
         self.sources.images_changed.connect(lambda: self.load_media(queue_refresh=True))
@@ -1294,7 +1303,7 @@ class Window(QMainWindow):
         if stop is self.stop:
             self.scan_trace(message)
 
-    def progress(self, stop, i, total, new):
+    def progress(self, stop, i, total, new, timestamp):
         if stop is not self.stop or not self.scanning:
             return
         if self.scan_counts is None:
@@ -1313,7 +1322,7 @@ class Window(QMainWindow):
         if advanced and not stop.is_set():
             status = f"{self.action} {i}/{total}"
             if self.load_rate is not None:
-                rate = self.load_rate.status(i, total)
+                rate = self.load_rate.status(i, total, timestamp)
                 if rate:
                     status += f" ({rate})"
             if i == total and any(queue in self.activity.active for queue in self.queues.values()):
@@ -1366,8 +1375,13 @@ class Window(QMainWindow):
             self.dispatch()
 
     def finished(self, stop):
-        if stop is not self.stop:
+        if stop is not self.stop or not self.scanning:
             return
+        self.scan_trace("index worker finished")
+        self.finish_scan(stop)
+        self.dispatch()
+
+    def finish_scan(self, stop):
         cleared = self.scan_job.ending == "Clearing"
         suspended = self.scan_job.suspended
         self.scan_released(stop, "Completed")
@@ -1527,13 +1541,30 @@ class Window(QMainWindow):
             if self.pack_query is not None:
                 self.pack_query = query
             self.latest_query = query
+            if self.auto_sort is not None:
+                self.auto_sort.current.cancel()
+                if self.auto_sort in self.activity.active:
+                    self.activity.finish(self.auto_sort, "Superseded", report_status=False)
+                self.auto_sort = None
             if self.sort_trace and not self.sort_job.ending and self.active is self.stop:
                 query.work = WorkItem(query.order, self.closing_work, query=query)
                 self.sort_job.append([query.work])
                 self.advance_work(self.sort_job)
             else:
+                job = WorkQueue("Sort")
+                job.task.background = True
+                query.work = WorkItem(query.order, self.closing_work, query=query)
+                job.append([query.work])
+                job.dispatch()
+                self.auto_sort = job
+                QTimer.singleShot(500, self, lambda: self.show_auto_sort(job))
                 self.queryRequested.emit(self.active, query)
             return query
+
+    def show_auto_sort(self, job):
+        if job is self.auto_sort and not job.current.stopped():
+            self.activity.begin(job, controllable=False)
+
 
     def show_results(self, stop, query, items, group_index, groups, pose_groups, skin_summary, hair_index, depth_groups, shown_counts):
         if stop is not self.stop:
@@ -1567,6 +1598,8 @@ class Window(QMainWindow):
             self.update_filter_tabs()
         preserve = self.last_query == query
         self.last_query = query
+        if self.recycled_visible:
+            self.recycled_visible.intersection_update(item["path"] for item in items)
         self.display_items(items, preserve, moved, shown_counts)
         if moved is not None and self.packing:
             self.dispatch_pack()
@@ -1574,6 +1607,11 @@ class Window(QMainWindow):
             self.refresh()
 
     def sort_finished(self, work):
+        if self.auto_sort is not None and self.auto_sort.current is work:
+            self.auto_sort.complete()
+            if self.auto_sort in self.activity.active:
+                self.activity.finish(self.auto_sort, report_status=False)
+            self.auto_sort = None
         if self.sort_trace and self.sort_job.current is work:
             self.sort_job.complete()
             self.activity.display()
@@ -2023,6 +2061,12 @@ class Window(QMainWindow):
         menu.popup(self.grid.viewport().mapToGlobal(position))
 
     def delete_files(self, paths):
+        if self.delete_job is not None and self.delete_job.ending:
+            return
+        reserved = self.delete_reserved if self.delete_job is not None else set()
+        paths = [p for p in dict.fromkeys(paths) if p not in reserved and p not in self.recycled_visible]
+        if not paths:
+            return
         target = paths[0] if len(paths) == 1 else f"{len(paths)} selected files"
         answer = QMessageBox.question(
             self,
@@ -2034,9 +2078,44 @@ class Window(QMainWindow):
         if answer == QMessageBox.Yes:
             if self.grid.current() and self.grid.current()["path"] in paths:
                 self.preview.display(None)
-            trace = Trace(self.activity, "Recycle Bin")
-            trace(f"start files={len(paths)} paths={paths!r}")
-            self.deleteRequested.emit(paths, self.preview.image.pool, trace)
+            if self.delete_job is None:
+                self.delete_job = ItemQueue("Recycle Bin")
+                self.delete_reserved = set()
+                self.delete_changes = []
+                self.delete_trace = Trace(self.activity, "Recycle Bin")
+                self.activity.begin(self.delete_job)
+            self.delete_reserved.update(paths)
+            self.delete_job.append(paths)
+            self.delete_trace(f"queued files={len(paths)} total={self.delete_job.task.total}")
+            self.control_delete(self.delete_job)
+
+    def control_delete(self, job):
+        if job is not self.delete_job:
+            return
+        self.activity.display()
+        if job.current is not None:
+            return
+        if self.delete_changes and (job.paused or not job.waiting or len(self.delete_changes) >= 32):
+            self.publishDeletes.emit(self.delete_changes)
+            self.delete_changes = []
+        if not job.waiting:
+            self.activity.finish(job)
+            if job.task.done:
+                self.deleted(self.delete_trace, job.task.done, self.delete_remaining)
+            self.delete_job = None
+        elif not job.paused:
+            path = job.take()
+            job.task.stage = Path(path).name
+            self.activity.display()
+            self.deleteRequested.emit(path, self.preview.image.pool)
+
+    def delete_finished(self, path, remaining):
+        self.recycled_visible.add(path)
+        self.delete_changes.append(path)
+        self.delete_remaining = remaining
+        self.delete_job.complete()
+        self.delete_trace(f"recycled {path}")
+        self.control_delete(self.delete_job)
 
     def deleted(self, trace, count, total):
         trace(f"recycled={count} remaining={total}")
@@ -2300,10 +2379,6 @@ class Window(QMainWindow):
         self.raise_()
         self.activateWindow()
         self.tray.hide()
-        self.closing_work.set()
-        for job in list(self.activity.active):
-            if isinstance(job, WorkQueue):
-                job.stop()
 
     def quit_from_tray(self):
         if self.close():
@@ -2319,7 +2394,7 @@ class Window(QMainWindow):
                 panel.manage_models()
                 event.ignore()
                 return
-        if self.packing or (
+        if self.packing or self.delete_job is not None or (
             self.update_dialog is not None and self.update_dialog.future is not None
         ):
             event.ignore()
@@ -2327,6 +2402,10 @@ class Window(QMainWindow):
         self.tray.hide()
         if self.update_dialog is not None:
             self.update_dialog.close()
+        self.closing_work.set()
+        for job in list(self.activity.active):
+            if isinstance(job, WorkQueue):
+                job.stop()
         self.manual.clear()
         self.stop.set()
         # Ignore results already queued for delivery before the workers shut down.
@@ -2368,6 +2447,10 @@ class Window(QMainWindow):
                     self.settings.setValue(f"{prefix}/included", sorted(included))
                     self.settings.setValue(f"{prefix}/excluded", sorted(excluded))
 
+    def save_scan_threads(self, value):
+        self.settings.setValue("scanThreads", value)
+        self.settings.sync()
+
     def save_frame_preferences(self):
         self.settings.setValue("framesPerVideo", self.sources.frame_count.value())
         self.settings.setValue("frameQuality", self.sources.frame_quality.currentText())
@@ -2403,7 +2486,6 @@ class Window(QMainWindow):
         self.settings.setValue("casting/faceConfidence", self.face_confidence.value())
         self.settings.setValue("faceDistance", self.distance.value())
         self.save_frame_preferences()
-        self.settings.setValue("scanThreads", self.sources.scan_threads.value())
         self.settings.setValue("autoDetectFaces", self.sources.auto_faces.isChecked())
         self.settings.setValue("autoDetectLabels", self.sources.auto_labels.isChecked())
         for key, check in self.sources.auto_detectors.items():

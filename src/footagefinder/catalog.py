@@ -676,7 +676,35 @@ class Detections:
             queue.close()
 
 
-class Catalog:
+class CatalogView:
+    def __init__(self, database):
+        self.db = sqlite3.connect(database.absolute().as_uri() + "?mode=ro", uri=True)
+        self.db.row_factory = sqlite3.Row
+        self.prepare_view()
+
+    def prepare_view(self):
+        self.db.create_function(
+            "face_confidence", 0, lambda: float(np.float32(self.face_confidence)),
+            deterministic=True,
+        )
+        self.db.execute("CREATE TEMP TABLE scope(path TEXT PRIMARY KEY)")
+        # Keep SQLite's outer loop on the batch, which may contain only a few paths.
+        self.db.execute("""CREATE TEMP VIEW visible AS
+            SELECT DISTINCT media FROM scope CROSS JOIN files USING(path)""")
+        self.db.execute("""CREATE TEMP VIEW active_frames AS
+            SELECT id AS media,0 AS seconds FROM visible CROSS JOIN media ON visible.media=media.id
+            WHERE kind='Image'
+            UNION SELECT media,seconds FROM visible CROSS JOIN video_samples USING(media)""")
+
+    def set_scope(self, paths):
+        with self.db:
+            self.db.execute("DELETE FROM scope")
+            self.db.executemany(
+                "INSERT INTO scope VALUES(?)", ((str(p),) for p in paths)
+            )
+
+
+class Catalog(CatalogView):
     """Owned by one worker thread. Each face result commits with its frame marker."""
 
     def __init__(self, data=DATA, *, in_memory=False):
@@ -755,18 +783,7 @@ class Catalog:
                     UNION ALL SELECT media,seconds,0.55 FROM video_frames;
                 COMMIT;
             """)
-        self.db.create_function(
-            "face_confidence", 0, lambda: float(np.float32(self.face_confidence)),
-            deterministic=True,
-        )
-        self.db.execute("CREATE TEMP TABLE scope(path TEXT PRIMARY KEY)")
-        # Keep SQLite's outer loop on the batch, which may contain only a few paths.
-        self.db.execute("""CREATE TEMP VIEW visible AS
-            SELECT DISTINCT media FROM scope CROSS JOIN files USING(path)""")
-        self.db.execute("""CREATE TEMP VIEW active_frames AS
-            SELECT id AS media,0 AS seconds FROM visible CROSS JOIN media ON visible.media=media.id
-            WHERE kind='Image'
-            UNION SELECT media,seconds FROM visible CROSS JOIN video_samples USING(media)""")
+        self.prepare_view()
 
     @cached_property
     def models(self):
@@ -1220,13 +1237,6 @@ class Catalog:
                        "(SELECT 1 FROM faces WHERE person=people.id)")
             for table in ("purge_people", "purge_media", "purge_paths"):
                 db.execute(f"DROP TABLE {table}")
-
-    def set_scope(self, paths):
-        with self.db:
-            self.db.execute("DELETE FROM scope")
-            self.db.executemany(
-                "INSERT INTO scope VALUES(?)", ((str(p),) for p in paths)
-            )
 
     def dimensions(self, paths, pool, stop):
         for batch in batched(paths.items(), 128):

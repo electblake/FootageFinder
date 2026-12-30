@@ -5,6 +5,7 @@ from os.path import dirname, normcase, splitext
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 from time import monotonic
@@ -13,11 +14,19 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from send2trash import send2trash
 
 from . import cache
-from .catalog import Catalog, Detections, FileStamp, IMAGES, ScanFile, VIDEOS, in_sources
+from .catalog import Catalog, CatalogView, Detections, FileStamp, IMAGES, ScanFile, VIDEOS, in_sources
 from .jobs import NAMES, QueueJob, WorkItem
 from .pack import pack_file
 from .scan_process import ScanManager
 from .search import NO_IDENTITY, Batch, Library, face_tree
+
+
+@dataclass(frozen=True)
+class ViewUpdate:
+    database: Path
+    paths: tuple
+    face_confidence: float
+    models: frozenset
 
 
 class Indexer(QObject):
@@ -33,7 +42,7 @@ class Indexer(QObject):
     grouping = Signal(object, object, int)
     grouped_count = Signal(object, int, bool)
     released = Signal(object)
-    progress = Signal(object, int, int, int)
+    progress = Signal(object, int, int, int, float)
     batch = Signal(object, object, object)
     finished = Signal(object)
     queues_started = Signal(object, object)
@@ -42,7 +51,8 @@ class Indexer(QObject):
     file_failed = Signal(object, object, str)
     no_video = Signal(object, object)
     scan_detail = Signal(object, str)
-    deleted = Signal(object, int, int)
+    deleted = Signal(str, int)
+    removed = Signal(object)
     packed = Signal(str)
 
     def __init__(self, data, *, in_memory=False):
@@ -248,7 +258,7 @@ class Indexer(QObject):
         self.pending = deque(pending)
         self.last_updated = 0
         self.last_processed = len(cached) + self.unindexed_count
-        self.progress.emit(stop, self.last_processed, self.total, 0)
+        self.progress.emit(stop, self.last_processed, self.total, 0, monotonic())
         if not reuse_snapshot:
             self.snapshot()
         self.published = monotonic()
@@ -342,22 +352,21 @@ class Indexer(QObject):
         paths = (self.known_paths() if self.refresh_roots is not None or self.video_only_scan
                  or self.orientation != "All" or self.kind != "All media"
                  else [*self.paths, *self.waiting])
-        self.catalog.set_scope(paths)
-        token = WorkItem("Clustering", self.stop)
-        def start_grouping(count):
-            token.total = count
-            self.grouping.emit(self.stop, token, count)
-            return token
-        library = Library(
-            self.catalog.db, self.distance,
-            segment_models=self.segment_models,
-            grouping_started=start_grouping,
-        )
-        if library.raw_faces:
-            self.grouped_count.emit(token, len(library.raw_faces), True)
-        self.batch.emit(self.stop, library, self.roots)
+        self.publish_paths(paths, self.distance)
         self.published_scope = self.roots, self.distance
         self.completed.clear()
+
+    def publish_paths(self, paths, distance):
+        # Persistent catalogs have an independent WAL reader on the view thread.
+        # A private in-memory database instead passes its rows across by value.
+        if self.in_memory:
+            self.catalog.set_scope(paths)
+            update = (Batch(self.catalog.db, self.segment_models) if distance is None else
+                      Library(self.catalog.db, segment_models=self.segment_models, defer_groups=True))
+        else:
+            update = ViewUpdate(self.data / "library.sqlite3", tuple(paths), self.catalog.face_confidence,
+                                self.segment_models)
+        self.batch.emit(self.stop, update, distance)
 
     def advance(self, stop, *, first=False):
         if stop is not self.stop:
@@ -410,6 +419,8 @@ class Indexer(QObject):
                 return
             if not stop.is_set():
                 self.report_stages(stop)
+            if stop.is_set():
+                self.scan_detail.emit(stop, "stopping scan workers")
             self.stop_tasks(complete=not stop.is_set())
             cleanup.pop_all()
         self.finished.emit(stop)
@@ -447,17 +458,14 @@ class Indexer(QObject):
         self.pump(stop)
         while self.pending and not stop.is_set() and not self.job.paused and not self.job.ending:
             paths = list(islice(self.pending, self.scan_threads))
-            for i, path in enumerate(paths, len(self.paths) + self.unindexed_count + 1):
-                self.scan_detail.emit(stop, f"index start file={i}/{self.total} path={path}")
+            first = len(self.paths) + self.unindexed_count + 1
+            self.scan_detail.emit(stop, f"index start files={first}-{first + len(paths) - 1}/{self.total}")
             files = self.catalog.prefetch(paths, pool, stop)
             self.catalog.prepare(files, pool, stop, self.frame_count)
             for file in files:
                 if stop.is_set():
                     break
                 position = len(self.paths) + self.unindexed_count + 1
-                self.scan_detail.emit(
-                    stop, f"index processing file={position}/{self.total} path={file.path}"
-                )
                 started = monotonic()
                 changed = self.catalog.index(file, self.frame_count, stop, self.detections, pool)
                 if not stop.is_set():
@@ -514,15 +522,14 @@ class Indexer(QObject):
             visible = self.completed if self.refresh_roots is None else [
                 path for path in self.completed if in_sources(path, self.roots)
             ]
-            self.catalog.set_scope(visible)
-            self.batch.emit(stop, Batch(self.catalog.db, self.segment_models), self.roots)
+            self.publish_paths(visible, None)
             self.completed.clear()
             self.published = monotonic()
             self.publish_seconds += self.published - started
         if not stop.is_set() and monotonic() >= self.next_report and (self.pending or self.detections.busy()):
             self.report_stages(stop)
         if processed != self.last_processed or len(self.updated) != self.last_updated or stop.is_set():
-            self.progress.emit(stop, processed, self.total, len(self.updated))
+            self.progress.emit(stop, processed, self.total, len(self.updated), monotonic())
             self.last_processed = processed
             self.last_updated = len(self.updated)
 
@@ -555,25 +562,30 @@ class Indexer(QObject):
         self.total = len(self.paths)
         self.snapshot()
 
-    @Slot(object, object, object)
-    def delete_files(self, paths, preview_pool, trace):
-        # Windows requires the preview decoder to release its file handle first.
+    @Slot(object, object)
+    def delete_files(self, name, preview_pool):
         preview_pool.waitForDone()
-        send2trash(paths)
+        send2trash([name])
         with self.catalog.db:
-            self.catalog.db.executemany(
-                "DELETE FROM files WHERE path=?", ((p,) for p in paths)
-            )
-        removed = set(paths)
-        self.waiting.difference_update(map(Path, removed))
-        self.paths = [p for p in self.paths if str(p) not in removed]
-        pending = [p for p in self.pending if str(p) not in removed]
-        self.pending = deque(pending)
-        self.total = len(self.paths) + self.unindexed_count + len(pending)
-        self.updated.intersection_update(self.paths)
-        self.deleted.emit(trace, len(paths), self.total)
-        self.snapshot()
-        self.progress.emit(self.stop, len(self.paths) + self.unindexed_count, self.total, len(self.updated))
+            self.catalog.db.execute("DELETE FROM files WHERE path=?", (name,))
+        path = Path(name)
+        self.waiting.discard(path)
+        if path in self.paths:
+            self.paths.remove(path)
+        if path in self.pending:
+            self.pending.remove(path)
+        self.updated.discard(path)
+        if name in self.indexed_paths:
+            self.indexed_paths.remove(name)
+            self.directory_counts[dirname(name)] -= 1
+        self.total = len(self.paths) + self.unindexed_count + len(self.pending)
+        self.deleted.emit(name, self.total)
+
+    @Slot(object)
+    def publish_deletes(self, paths):
+        self.folder_totals.emit(self.directory_counts.copy())
+        self.removed.emit(paths)
+        self.progress.emit(self.stop, len(self.paths) + self.unindexed_count, self.total, len(self.updated), monotonic())
 
     @Slot(object, str)
     def name_group(self, face_ids, name):
@@ -602,7 +614,7 @@ class Indexer(QObject):
                     "SELECT media FROM files WHERE path=?", (str(path),)
                 ).fetchone()
                 self.detections.enqueue(media, ScanFile(path, (), None), path.suffix.lower() in VIDEOS)
-        self.progress.emit(stop, self.total, self.total, 0)
+        self.progress.emit(stop, self.total, self.total, 0, monotonic())
 
     @Slot()
     def close(self):
@@ -622,7 +634,6 @@ class Grouper(QObject):
 
 
 class Worker(QObject):
-    scan_published = Signal(object)
     loaded = Signal(object, object, object, object, object, object, object, object, int, object, object, int)
     results = Signal(object, object, object, object, object, object, object, object, object, object)
     cluster = Signal(object, object, object)
@@ -630,10 +641,12 @@ class Worker(QObject):
     grouping = Signal(object, object, int)
     grouped_count = Signal(object, int, bool)
 
-    def __init__(self, distance):
+    def __init__(self, distance, closing):
         super().__init__()
+        self.closing = closing
         self.distance = distance
         self.library = None
+        self.view = None
         self.busy = False
         self.dirty = False
         self.timer = QTimer(self, singleShot=True, interval=3000)
@@ -643,10 +656,32 @@ class Worker(QObject):
     def reuse_view(self, stop):
         self.stop = stop
         self.publish()
+        if self.library.tree is None and len(self.raw) > 1:
+            self.dirty = True
+            self.group()
 
     @Slot(object, object, object)
-    def receive(self, stop, batch, roots):
+    def receive(self, stop, batch, distance):
+        if isinstance(batch, ViewUpdate):
+            if self.view is None:
+                self.view = CatalogView(batch.database)
+            self.view.face_confidence = batch.face_confidence
+            self.view.set_scope(batch.paths)
+            # Read every table from the same committed catalog revision.
+            with self.view.db:
+                self.view.db.execute("BEGIN")
+                batch = (Batch(self.view.db, batch.models) if distance is None else
+                         Library(self.view.db, segment_models=batch.models, defer_groups=True))
         if isinstance(batch, Library):
+            token = WorkItem("Clustering", stop)
+            def start_grouping(count):
+                token.total = count
+                self.grouping.emit(stop, token, count)
+                return token
+            batch.initialize_groups(distance, start_grouping)
+            if batch.raw_faces:
+                self.grouped_count.emit(token, len(batch.raw_faces), not token.stopped())
+
             self.timer.stop()
             self.stop = stop
             self.library = batch
@@ -673,13 +708,30 @@ class Worker(QObject):
         self.publish()
 
     @Slot(object)
+    def remove_files(self, paths):
+        library = self.library
+        for path in paths:
+            library.by_path.pop(path, None)
+        library.items = [item for item in library.items if item["path"] in library.by_path]
+        library.features = {item["media"]: library.features[item["media"]] for item in library.items}
+        library.filter_key = None
+        library.group_params = None
+        library.depth_tree = library.depth_groups = library.depth_distance = None
+        library.pose_tree = library.pose_groups = None
+        library.summarize()
+        previous_count = len(self.raw)
+        self.raw = {key: face for key, face in self.raw.items() if face["media"] in library.features}
+        library.people[NO_IDENTITY].intersection_update(library.features)
+        if len(self.raw) != previous_count:
+            self.dirty = True
+            self.group()
+        self.publish()
+
+    @Slot(object)
     def finish(self, stop):
         if self.library is not None and self.stop is stop:
             self.timer.stop()
             self.group()
-        # The UI must receive the final batch before it can start another
-        # scan and discard queued updates from the previous one.
-        self.scan_published.emit(stop)
 
     @Slot()
     def group(self):
@@ -687,7 +739,8 @@ class Worker(QObject):
             self.timer.stop()
             self.busy = True
             self.dirty = False
-            self.group_token = WorkItem("Clustering", self.stop, len(self.raw))
+            scope = self.closing if self.stop.is_set() else self.stop
+            self.group_token = WorkItem("Clustering", scope, len(self.raw))
             self.grouping.emit(self.stop, self.group_token, len(self.raw))
             self.cluster.emit(self.library, [self.raw[i] for i in sorted(self.raw)], self.group_token)
 
@@ -748,4 +801,6 @@ class Worker(QObject):
     @Slot()
     def close(self):
         self.timer.stop()
+        if self.view is not None:
+            self.view.db.close()
         QThread.currentThread().quit()

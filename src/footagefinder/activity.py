@@ -27,8 +27,9 @@ class LoadRate:
         # Seven counts span the last six progress intervals.
         self.samples = deque(maxlen=7)
 
-    def status(self, done, total):
-        now = monotonic()
+    def status(self, done, total, now):
+        if self.samples and done < self.samples[-1][1]:
+            self.samples.clear()
         self.samples.append((now, done))
         start, initial = self.samples[0]
         if done == initial or now == start:
@@ -102,6 +103,7 @@ class Activity(QDockWidget):
         self.bar = self.bars[0]
         self.bar.setAccessibleName("Activity progress")
         self.bar.setValue(0)
+        self.sort_reports = {}
         self.display()
         self.clock = QTimer(self, interval=1000)
         self.clock.timeout.connect(self.display)
@@ -160,6 +162,7 @@ class Activity(QDockWidget):
             outcome = "Stopped"
         elif job.ending == "Clearing":
             outcome = "Cleared"
+        self.sort_reports.pop(job, None)
         summary = f"{task.name} {outcome} {task.done}/{task.total} in {monotonic()-task.start:.2f}s"
         self.log(summary)
         if not self.active:
@@ -189,7 +192,17 @@ class Activity(QDockWidget):
             task = job.task
             if isinstance(job, WorkQueue) and job.current is not None:
                 work = job.current
-                task.step = ("Faces" if work.query is None else "Items", work.done, work.total)
+                unit = work.phase or ("Faces" if work.query is None else "Waiting for catalog")
+                done, total = work.done, work.total
+                now = monotonic()
+                if work.phase and 0 < done < total:
+                    seconds = (now - work.phase_start) * (total - done) / done
+                    unit += f" ({timedelta(seconds=ceil(seconds))} remaining)"
+                    last_phase, last_time = self.sort_reports.get(job, ("", 0))
+                    if now - task.start >= 2 and (last_phase != work.phase or now - last_time >= 10):
+                        self.log(f"{task.name} {work.stage} · {unit} · {done}/{total}")
+                        self.sort_reports[job] = work.phase, now
+                task.step = (unit, done, total)
             elapsed = int(monotonic() - task.start)
             state = job.ending or ("Paused" if job.paused else task.stage)
             name = f"{task.name} {state}  {elapsed // 60:02}:{elapsed % 60:02}"
@@ -198,6 +211,14 @@ class Activity(QDockWidget):
                 name += f"  {unit}"
                 if total:
                     name += f" {done}/{total}"
+            if isinstance(job, WorkQueue) and job.current and job.current.query is not None and task.step:
+                unit, done, total = task.step
+                if job.task.total > 1:
+                    name += f"  [{task.done + 1}/{task.total}]"
+                if len(jobs) == 1:
+                    name += f"  {unit}"
+                rows.append((job if self.active[job][0] else None, name, done, total))
+                continue
             rows.append((job if self.active[job][0] else None, name, task.done, task.total))
             if len(jobs) == 1 and task.step:
                 rows.append((None, *task.step))

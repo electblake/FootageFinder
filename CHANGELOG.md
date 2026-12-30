@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.57.0] - 2026-12-30
+
+### Added
+
+- Activity shows the current sort phase, item counts, and a phase time estimate for long sorts.
+- The Recycle Bin queue tracks files across multiple selections in Activity, with Pause, Resume, Stop, and Clear controls.
+
+### Fixed
+
+- Discovery, indexing, and detection finish independently of grid queries and Activity delivery. Recycling files updates the existing catalog view incrementally.
+- Changing only the sort order reuses filtered results for Name, Hue, Brightness, Newest, and Largest. Visual clustering calculates neighbors in blocks and reports progress while ordering groups.
+- Scan threads are saved when changed and restored on the next launch.
+- Media refresh measures files per second and time remaining from worker progress timestamps, so delays displaying Activity updates no longer distort either value.
+- Media refresh logs one start per batch and retains individual file results and failures, reducing Activity updates on large scans.
+
 ## [0.56.5] - 2026-12-30
 
 ### Fixed

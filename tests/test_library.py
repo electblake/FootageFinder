@@ -15,7 +15,7 @@ from PIL import Image
 from footagefinder.catalog import DATA, Catalog, InvalidMedia, censorship_preview, discover, discover_listing, discover_sources, features, segment_frame, video_encoding
 from footagefinder.depth import depth_profile
 from footagefinder.models import Models, OBJECT_MODEL, YoloRun, export_detector
-from footagefinder.search import Library, PoseTree, Query
+from footagefinder.search import Library, PoseTree, Query, neighborhoods, walk
 
 
 def standing_pose():
@@ -338,6 +338,17 @@ class LibraryTest(unittest.TestCase):
         self.assertCountEqual([call.args[0] for call in scan.call_args_list], [parent, child, other])
         self.assertEqual(listing, {f.parent: [(f.name, 5, f.stat().st_mtime_ns)] for f in files})
         self.assertEqual(positions[-1][1:], (3, 2))
+
+    def test_visual_neighbors_match_dbscan_and_exact_greedy_order(self):
+        from sklearn.cluster import DBSCAN
+        rng = np.random.default_rng(832)
+        points = np.vstack((rng.normal(0, .08, (180, 5)), rng.normal(1, .08, (80, 5)),
+                            np.zeros((20, 5)), rng.uniform(3, 10, (20, 5)))).astype("f")
+        q = Query(eps=.18, minimum=4)
+        labels, nearest = neighborhoods(points, q)
+        reference = DBSCAN(eps=q.eps, min_samples=q.minimum, algorithm="kd_tree").fit_predict(points)
+        np.testing.assert_array_equal(labels, reference)
+        self.assertEqual(list(walk(points, neighbors=nearest)), list(walk(points)))
 
     def test_saved_frame_quality(self):
         root = Path(self.enterContext(TemporaryDirectory()))
