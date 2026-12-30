@@ -15,7 +15,7 @@ from PIL import Image
 from footagefinder.catalog import DATA, Catalog, InvalidMedia, censorship_preview, discover, discover_listing, discover_sources, features, segment_frame, video_encoding
 from footagefinder.depth import depth_profile
 from footagefinder.models import Models, OBJECT_MODEL, YoloRun, export_detector
-from footagefinder.search import Library, PoseTree, Query, neighborhoods, walk
+from footagefinder.search import Batch, Library, PoseTree, Query, neighborhoods, walk
 
 
 def standing_pose():
@@ -349,6 +349,26 @@ class LibraryTest(unittest.TestCase):
         reference = DBSCAN(eps=q.eps, min_samples=q.minimum, algorithm="kd_tree").fit_predict(points)
         np.testing.assert_array_equal(labels, reference)
         self.assertEqual(list(walk(points, neighbors=nearest)), list(walk(points)))
+
+    def test_visual_groups_refresh_after_features_change_at_same_sample_times(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        paths = [root / "a.png", root / "b.png"]
+        for path, color in zip(paths, ("red", "blue"), strict=True):
+            Image.new("RGB", (32, 32), color).save(path)
+        catalog = Catalog(root / "data")
+        self.addCleanup(catalog.db.close)
+        catalog.processors.clear()
+        catalog.scan([root], lambda *_: None, Event())
+        features = np.eye(2, 219, dtype="f")
+        catalog.db.execute("UPDATE media SET features=?", (features[0].tobytes(),))
+        library = Library(catalog.db)
+        query = Query(order="Visual clusters", minimum=2)
+        self.assertEqual([i["caption"] for i in library.search(query)], ["Group 1", "Group 1"])
+        catalog.set_scope(paths[:1])
+        catalog.db.execute("UPDATE media SET features=? WHERE id IN (SELECT media FROM visible)",
+                           (features[1].tobytes(),))
+        library.merge(Batch(catalog.db))
+        self.assertEqual([i["caption"] for i in library.search(query)], ["Ungrouped", "Ungrouped"])
 
     def test_saved_frame_quality(self):
         root = Path(self.enterContext(TemporaryDirectory()))

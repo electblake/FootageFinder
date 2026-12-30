@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.57.1] - 2026-12-30
+
+### Fixed
+
+- Visual clusters refresh when rescanning changes a file’s visual features or thumbnail at the same sample times.
+- Media type, orientation, folder and quality filters now skip excluded files before preparing detection details for the grid.
+- Recycling files during a refresh removes each path directly from scan tracking and preserves the order of the remaining files.
+
 ## [0.57.0] - 2026-12-30
 
 ### Added

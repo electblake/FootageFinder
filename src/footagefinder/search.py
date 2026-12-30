@@ -113,12 +113,12 @@ def walk(matrix, work=None, neighbors=None):
         vector = matrix[row].tobytes()
         next_duplicate[row] = duplicate.get(vector, -1)
         duplicate[vector] = row
-    for _ in range(len(matrix)):
+    for visited in range(len(matrix)):
         if work is not None and work.stopped():
             return
         yield current
         remaining[current] = False
-        if remaining.any():
+        if visited + 1 < len(matrix):
             same = next_duplicate[current]
             if same >= 0 and remaining[same]:
                 current = same
@@ -645,6 +645,12 @@ class Library(Batch):
             for item in batch.items if item["path"] in self.by_path
         ]
         self.by_path.update((item["path"], item) for item in batch.items)
+        if self.group_params is not None and any(
+            old["thumb"] != new["thumb"] or
+            not np.array_equal(self.features[old["media"]], batch.features[new["media"]])
+            for old, new in replaced
+        ):
+            self.group_params = None
         if any(i["depth_profile"] is not None for i in batch.items) or any(
             old["depth_profile"] is not None for old, _ in replaced
         ):
@@ -831,16 +837,27 @@ class Library(Batch):
         candidates = []
         for item in tracked(self.items, q.work, "Reading items"):
             media = item["media"]
+            if q.kind != "All media" and item["kind"] != q.kind:
+                continue
+            if q.orientation != "All":
+                orientation = "Portrait" if item["width"] < item["height"] else "Landscape"
+                if orientation != q.orientation:
+                    continue
+            if not q.matches_subdirs(item["path"]) or not q.quality.matches(item):
+                continue
             if media in excluded_media or (require_included and media not in included_media):
                 continue
             if q.has_faces is not None and item["has_faces"] != q.has_faces:
                 continue
             if q.face is not None and (scores[media] >= q.threshold) == q.reverse_match:
                 continue
-            observations = tuple(
-                sample for sample in item["observations"]
-                if not people or (sample["face_id"] is not None and self.person_for(sample["face_id"]) in people)
-            )
+            observations = item["observations"]
+            hair = item["hair"]
+            if people:
+                observations = tuple(sample for sample in observations if sample["face_id"] is not None
+                                     and self.person_for(sample["face_id"]) in people)
+                hair = tuple(sample for sample in hair if sample["face_id"] is not None
+                             and self.person_for(sample["face_id"]) in people)
             best = next((
                 sample for sample in observations if sample["rgb"] is not None
                 and (not q.skin_threshold or sample["score"] is not None and sample["score"] >= q.skin_threshold)
@@ -854,26 +871,16 @@ class Library(Batch):
                 item = dict(item, objects=set(hits), detections={k: v[0] for k, v in hits.items()},
                             label_hits={k: v[1:] for k, v in hits.items()}, tags=tags,
                             search=(item["path"] + " " + tags).casefold())
-            hair = tuple(sample for sample in item["hair"]
-                         if not people or (sample["face_id"] is not None and self.person_for(sample["face_id"]) in people))
             candidates.append(dict(item, caption="", hair=hair, skin_tones=tones, skin_sample=best,
                                    observations=observations))
         items = [
             i
             for i in tracked(candidates, q.work, "Applying filters")
-            if (q.kind == "All media" or q.kind == i["kind"])
-            and q.matches_subdirs(i["path"])
-            and q.quality.matches(i)
-            and (q.included_audio is None or i["media"] in q.included_audio)
+            if (q.included_audio is None or i["media"] in q.included_audio)
             and i["media"] not in q.excluded_audio
             and (q.included_overlays is None or i["media"] in q.included_overlays)
             and i["media"] not in q.excluded_overlays
             and (not grouped or self.groups.by_media[str(i["media"])] in allowed)
-            and (
-                q.orientation == "All"
-                or (q.orientation == "Portrait" and i["width"] < i["height"])
-                or (q.orientation == "Landscape" and i["width"] >= i["height"])
-            )
             and (
                 not q.included_labels or not q.included_labels.isdisjoint(i["objects"])
             )

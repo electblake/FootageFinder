@@ -2,7 +2,7 @@
 
 import json
 from os.path import dirname, normcase, splitext
-from collections import Counter, deque
+from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -64,7 +64,7 @@ class Indexer(QObject):
         self.manager = None
         self.pool = None
         self.unindexed_count = 0
-        self.paths = []
+        self.paths = {}
 
         self.published_scope = None
 
@@ -125,10 +125,10 @@ class Indexer(QObject):
         self.kind = "All media"
         self.updated = set()
         self.completed = []
-        self.pending = deque()
+        self.pending = OrderedDict()
         self.waiting = set()
         self.unindexed_count = 0
-        self.paths = []
+        self.paths = {}
 
     @Slot(object, object, object, int)
     def purge_folders(self, folders, roots, stop, distance):
@@ -141,7 +141,7 @@ class Indexer(QObject):
         self.begin(roots, stop, distance)
         self.paths = self.known_paths()
         self.total = len(self.paths)
-        self.restored.emit(stop, self.paths)
+        self.restored.emit(stop, tuple(self.paths))
         self.snapshot()
 
     @Slot(object, object, object)
@@ -253,9 +253,9 @@ class Indexer(QObject):
         # Pending analysis doesn't invalidate a file's existing preview.
         self.waiting = set(self.paths).intersection(pending)
         reuse_snapshot = bool(self.paths) and not missing
-        self.paths = cached
+        self.paths = dict.fromkeys(cached)
         self.total = len(cached) + len(pending) + self.unindexed_count
-        self.pending = deque(pending)
+        self.pending = OrderedDict.fromkeys(pending)
         self.last_updated = 0
         self.last_processed = len(cached) + self.unindexed_count
         self.progress.emit(stop, self.last_processed, self.total, 0, monotonic())
@@ -287,7 +287,6 @@ class Indexer(QObject):
 
     def orientation_matches(self, paths, stop):
         matches = {}
-        indexed = set(self.paths)
         deferred_indexed = []
         total = len(paths)
         self.metadata_progress.emit(stop, 0, total)
@@ -301,7 +300,7 @@ class Indexer(QObject):
                 self.no_video.emit(stop, path)
             elif (size[0] < size[1]) == (self.orientation == "Portrait"):
                 matches[path] = paths[path]
-            if path in indexed and path not in matches:
+            if path in self.paths and path not in matches:
                 stat = paths[path]
                 deferred_indexed.append((str(path), stat.st_size, stat.st_mtime_ns))
             if done == total or monotonic() - last_report >= 0.2:
@@ -329,13 +328,13 @@ class Indexer(QObject):
         if roots is None:
             roots = self.roots
         folders = {}
-        paths = []
+        paths = {}
         for (name,) in self.catalog.db.execute("SELECT path FROM files"):
             directory = dirname(name)
             if directory not in folders:
                 folders[directory] = in_sources(Path(name), roots)
             if folders[directory]:
-                paths.append(Path(name))
+                paths[Path(name)] = None
         return paths
 
     def show_known(self, stop):
@@ -471,7 +470,7 @@ class Indexer(QObject):
                 if not stop.is_set():
                     self.pump(stop)
                 if file.error or file.no_video:
-                    self.pending.popleft()
+                    del self.pending[file.path]
                     self.unindexed_count += 1
                     if file.no_video:
                         self.no_video.emit(stop, file.path)
@@ -488,9 +487,9 @@ class Indexer(QObject):
                 )
                 if stop.is_set() and not changed:
                     break
-                self.pending.popleft()
+                del self.pending[file.path]
                 self.waiting.discard(file.path)
-                self.paths.append(file.path)
+                self.paths[file.path] = None
                 self.completed.append(file.path)
                 if file.indexed:
                     self.updated.add(file.path)
@@ -509,7 +508,7 @@ class Indexer(QObject):
             self.detections.completed.clear()
         processed = len(self.paths) + self.unindexed_count
         if stop.is_set() or self.job.ending == "Clearing":
-            self.paths.extend(self.waiting)
+            self.paths.update(dict.fromkeys(self.waiting))
             self.waiting.clear()
             self.pending.clear()
         if self.completed:
@@ -570,10 +569,8 @@ class Indexer(QObject):
             self.catalog.db.execute("DELETE FROM files WHERE path=?", (name,))
         path = Path(name)
         self.waiting.discard(path)
-        if path in self.paths:
-            self.paths.remove(path)
-        if path in self.pending:
-            self.pending.remove(path)
+        self.paths.pop(path, None)
+        self.pending.pop(path, None)
         self.updated.discard(path)
         if name in self.indexed_paths:
             self.indexed_paths.remove(name)
