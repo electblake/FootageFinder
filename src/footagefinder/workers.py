@@ -100,6 +100,7 @@ class Indexer(QObject):
         self.stop = stop
         self.distance = distance
         self.roots = roots
+        self.refresh_roots = None
         self.updated = set()
         self.completed = []
         self.pending = deque()
@@ -127,6 +128,7 @@ class Indexer(QObject):
         self.job = job
         self.scan_threads = request.scan_threads
         self.begin(request.roots, stop, request.distance)
+        self.refresh_roots = request.refresh_roots
         limits = {"faces": request.face_threads, "hair": request.yolo.threads or QThread.idealThreadCount()}
         self.queues = {
             name: QueueJob(name, limits.get(name, 1))
@@ -163,7 +165,7 @@ class Indexer(QObject):
         if self.request.selected:
             self.detect_selected(stop)
             return
-        roots = self.roots
+        roots = self.roots if self.refresh_roots is None else self.refresh_roots
         # A network directory read can block even after Stop. Only the filesystem
         # task owns that read, so the indexer can still publish the local catalog.
         pool = ThreadPoolExecutor(max_workers=1)
@@ -171,7 +173,7 @@ class Indexer(QObject):
         discovery = pool.submit(self.catalog.tasks.discover, roots)
         pool.shutdown(wait=False)
         if not stop.is_set():
-            self.paths = self.known_paths()
+            self.paths = self.known_paths(roots)
             self.scan_detail.emit(stop, f"catalog known_paths={len(self.paths)}")
             if self.paths:
                 self.snapshot()
@@ -223,9 +225,11 @@ class Indexer(QObject):
             self.snapshot()
         self.published = monotonic()
 
-    def known_paths(self):
+    def known_paths(self, roots=None):
+        if roots is None:
+            roots = self.roots
         known = (Path(name) for (name,) in self.catalog.db.execute("SELECT path FROM files"))
-        return [path for path in known if in_sources(path, self.roots)]
+        return [path for path in known if in_sources(path, roots)]
 
     def show_known(self, stop):
         if stop is not self.stop:
@@ -235,7 +239,8 @@ class Indexer(QObject):
         self.snapshot()
 
     def snapshot(self):
-        self.catalog.set_scope([*self.paths, *self.waiting])
+        paths = [*self.paths, *self.waiting] if self.refresh_roots is None else self.known_paths()
+        self.catalog.set_scope(paths)
         token = object()
         library = Library(
             self.catalog.db, self.distance,
@@ -386,7 +391,10 @@ class Indexer(QObject):
             self.pending.clear()
         if self.completed:
             started = monotonic()
-            self.catalog.set_scope(self.completed)
+            visible = self.completed if self.refresh_roots is None else [
+                path for path in self.completed if in_sources(path, self.roots)
+            ]
+            self.catalog.set_scope(visible)
             self.batch.emit(stop, Batch(self.catalog.db, self.segment_models), self.roots)
             self.completed.clear()
             self.published = monotonic()

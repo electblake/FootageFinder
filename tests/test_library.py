@@ -501,6 +501,21 @@ class LibraryTest(unittest.TestCase):
         video.seek.assert_called_once_with(76, stream=stream, backward=True)
         self.assertEqual((frame.pts, seconds), (99, 0.99))
 
+    def test_matroska_scan_uses_segment_duration(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            clip = root / "clip.mkv"
+            write_clip(clip)
+            with av.open(str(clip)) as video:
+                self.assertIsNone(video.streams.video[0].duration)
+            catalog = Catalog(in_memory=True)
+            self.addCleanup(catalog.db.close)
+            catalog.processors = set()
+            self.assertEqual(catalog.scan([root], lambda *_: None, Event(), 2), 1)
+            self.assertEqual(catalog.db.execute("SELECT duration FROM media").fetchone()[0], 7)
+            self.assertEqual([row[0] for row in catalog.db.execute(
+                "SELECT seconds FROM video_samples ORDER BY segment")], [1.5, 5.0])
+
     def test_segment_midpoints_and_resampling(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

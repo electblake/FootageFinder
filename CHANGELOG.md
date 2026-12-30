@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-12-29
+
+### Added
+
+- Added Rescan to the Source folders context menu. It refreshes the selected folders using their recursive settings and preserves the current grid scope.
+
+### Fixed
+
+- Fixed media refresh stopping on MKV files that store duration on the container. Video sampling now uses Matroska timestamps to seek to each segment.
+
 ## [0.52.0] - 2026-12-28
 
 ### Added

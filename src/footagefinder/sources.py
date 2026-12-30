@@ -94,6 +94,7 @@ class SourceFolders(QDockWidget):
     changed = Signal()
     subdirs_changed = Signal()
     purge_requested = Signal(object)
+    rescan_requested = Signal(object)
 
     def __init__(self, parent, folders, direct_only, disabled, frames, scan_threads, frame_quality, catalog_path):
         super().__init__("Source folders", parent)
@@ -377,8 +378,12 @@ class SourceFolders(QDockWidget):
         if item is not None:
             if not item.isSelected():
                 self.roots.setCurrentItem(item, self.FOLDER, QItemSelectionModel.ClearAndSelect)
-            paths = [Path(row.text(self.FOLDER)) for row in self.roots.selectedItems()]
+            roots = {Path(row.text(self.FOLDER)).absolute(): row.checkState(self.RECURSIVE) == Qt.Checked
+                     for row in self.roots.selectedItems()}
+            paths = list(roots)
             add_folder_actions(menu, paths)
+            rescan = menu.addAction("Rescan", lambda: self.rescan_requested.emit(roots))
+            rescan.setEnabled(self.refresh_media.isEnabled())
             if not item.data(self.FOLDER, Qt.UserRole):
                 menu.addAction("Remove from list", self.remove_folder)
             purge = menu.addAction("Remove from database…", lambda: self.confirm_purge(paths))

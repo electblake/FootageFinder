@@ -198,12 +198,21 @@ def palette(image):
     )
 
 
+def duration_ticks(video, stream):
+    if video.format.name == "matroska,webm":
+        # Matroska stores duration on the Segment, in container time units.
+        return round(video.duration * stream.time_base.denominator /
+                     (av.time_base * stream.time_base.numerator))
+    return stream.duration
+
+
 def segment_frame(video, stream, index, count, keyframes):
     """Read the frame displayed at the center of zero-based segment index."""
-    target = stream.start_time + stream.duration * (2 * index + 1) // (2 * count)
+    target = stream.start_time + duration_ticks(video, stream) * (2 * index + 1) // (2 * count)
     # Fragmented MP4 seeks can land on a non-key packet. Choose the keyframe
     # by presentation time, then seek by decode time to account for B-frames.
-    start = max((pts, dts) for pts, dts in keyframes if pts <= target)[1]
+    pts, dts = max((pts, dts) for pts, dts in keyframes if pts <= target)
+    start = pts if video.format.name == "matroska,webm" else dts
     video.seek(start, stream=stream, backward=True)
     for frame in video.decode(stream):
         if frame.pts > target:
@@ -228,7 +237,7 @@ def video_samples(path, count, keyframes, frame_quality):
     edge, quality = FRAME_QUALITY[frame_quality]
     with av.open(str(path)) as video:
         stream = video.streams.video[0]
-        duration = float(stream.duration * stream.time_base)
+        duration = float(duration_ticks(video, stream) * stream.time_base)
         for index in range(count):
             frame, seconds = segment_frame(video, stream, index, count, keyframes)
             image = frame.to_image()
@@ -311,7 +320,7 @@ def video_encoding(path, stop):
             size += packet.size
             if packet.is_keyframe:
                 keyframes.append((packet.pts, packet.dts))
-        duration = float(stream.duration * stream.time_base)
+        duration = float(duration_ticks(video, stream) * stream.time_base)
         return (stream.name, float(stream.average_rate), size * 8 / duration), keyframes
 
 

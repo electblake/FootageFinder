@@ -293,6 +293,7 @@ class Window(QMainWindow):
         self.sources.auto_labels.setChecked(self.preference("autoDetectLabels", False))
         self.sources.auto_poses.setChecked(self.preference("autoDetectPoses", False))
         self.sources.refresh_media.clicked.connect(self.load_media)
+        self.sources.rescan_requested.connect(lambda roots: self.load_media(refresh_roots=roots))
         self.activity.cancel.clicked.connect(self.stop_scan)
         self.activity.controlled.connect(self.control_scan)
         self.sources.stop.clicked.connect(self.stop_scan)
@@ -964,7 +965,7 @@ class Window(QMainWindow):
         for key, panel in self.auto_panels.items():
             self.sources.auto_detectors[key].setEnabled(panel.run_all.isEnabled())
 
-    def load_media(self):
+    def load_media(self, *, refresh_roots=None):
         processors = {key for key, check in self.sources.auto_detectors.items()
                       if check.isEnabled() and check.isChecked()}
         if self.sources.auto_faces.isChecked():
@@ -973,7 +974,7 @@ class Window(QMainWindow):
             processors.add("objects")
         if self.poses.detector.count() and self.sources.auto_poses.isChecked():
             processors.add("poses")
-        self.scan("Media refresh", "Loading media", processors, missing_only=True)
+        self.scan("Media refresh", "Loading media", processors, missing_only=True, refresh_roots=refresh_roots)
 
     def run_faces(self):
         self.applied_confidence = self.face_confidence.value()
@@ -1026,7 +1027,7 @@ class Window(QMainWindow):
         self.overlays.set_processing(active)
         self.audio.manage.setEnabled(not active)
 
-    def scan(self, task, action, processors, *, missing_only=False, selected=(), segments=False):
+    def scan(self, task, action, processors, *, missing_only=False, selected=(), segments=False, refresh_roots=None):
         panel = self.segments if segments else self.labels
         model = panel.detector.currentData() if "objects" in processors else None
         pose_model = self.poses.detector.currentData() if "poses" in processors else None
@@ -1046,6 +1047,7 @@ class Window(QMainWindow):
             segment_model=self.segments.detector.currentData(),
             censorship_run=self.censorships.yolo.run(self.censorships.detector.currentData()),
             label_confidence=self.labels.confidence.value() / 100,
+            refresh_roots=refresh_roots,
         )
         if not missing_only:
             processor = request.queue_key
@@ -1118,14 +1120,15 @@ class Window(QMainWindow):
         self.pack_action.setEnabled(False)
         self.scan_roots = request.roots
         self.update_subdirs()
+        discovery_roots = request.roots if request.refresh_roots is None else request.refresh_roots
         self.scan_trace(
-            f"start sources={len(request.roots)} frames={request.frame_count} scan_threads={request.scan_threads} "
+            f"start sources={len(discovery_roots)} frames={request.frame_count} scan_threads={request.scan_threads} "
             f"device={request.yolo.device} processors={sorted(request.processors)} "
             f"model={request.yolo.model!r} pose_model={request.yolo.pose_model!r} "
             f"face_confidence={request.face_confidence} face_threads={request.face_threads} "
             f"distance={request.distance} in_memory={self.indexer.in_memory}"
         )
-        for root, recursive in request.roots.items():
+        for root, recursive in discovery_roots.items():
             self.scan_trace(f"source recursive={recursive} path={root}")
         self.scanRequested.emit(request, self.stop, job)
 

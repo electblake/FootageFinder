@@ -1013,7 +1013,7 @@ class SessionTest(unittest.TestCase):
             point = w.sources.roots.visualItemRect(w.sources.roots.topLevelItem(1)).center()
             w.sources.roots.customContextMenuRequested.emit(point)
             menu = self.app.activePopupWidget()
-            add, enable, disable, action, copy, remove, purge = menu.actions()
+            add, enable, disable, action, copy, rescan, remove, purge = menu.actions()
             self.assertFalse(enable.isEnabled())
             self.assertTrue(disable.isEnabled())
             self.assertEqual(copy.text(), "Copy path")
@@ -1033,11 +1033,43 @@ class SessionTest(unittest.TestCase):
         w.sources.roots.customContextMenuRequested.emit(point)
         menu = self.app.activePopupWidget()
         self.assertEqual(
-            [a.text() for a in menu.actions()], ["Add folder...", "Enable All", "Disable All", "Remove from list", "Remove from database…"]
+            [a.text() for a in menu.actions()], ["Add folder...", "Enable All", "Disable All", "Rescan", "Remove from list", "Remove from database…"]
         )
         menu.actions()[-2].trigger()
         menu.close()
         self.assertEqual(w.sources.folders(), [])
+
+    def test_rescan_selected_source_folders(self):
+        self.use_local_tasks()
+        original = self.sample_library()
+        w = self.open_window([str(original)])
+        panel = w.sources
+        panel.auto_faces.setChecked(False)
+        selected = original.parent / "selected"
+        nested = selected / "nested"
+        nested.mkdir(parents=True)
+        hidden = original.parent / "disabled"
+        hidden.mkdir()
+        first = panel.insert_folder(str(selected), recursive=True)
+        second = panel.insert_folder(str(hidden), recursive=False, enabled=False)
+        first.setSelected(True)
+        second.setSelected(True)
+        for path in (nested / "new.png", hidden / "new.png", original / "unscanned.png"):
+            Image.new("RGB", (32, 32), "blue").save(path)
+        roots = panel.enabled_roots()
+        panel.folder_menu(panel.roots.visualItemRect(first).center())
+        menu = self.app.activePopupWidget()
+        next(a for a in menu.actions() if a.text() == "Rescan").trigger()
+        menu.close()
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
+        self.assertEqual(panel.enabled_roots(), roots)
+        self.assertEqual(w.request.refresh_roots, {selected: True, hidden: False})
+        catalog = Catalog(self.config)
+        self.addCleanup(catalog.db.close)
+        indexed = {Path(row[0]) for row in catalog.db.execute("SELECT path FROM files")}
+        self.assertIn(hidden / "new.png", indexed)
+        self.assertNotIn(original / "unscanned.png", indexed)
+        self.assertEqual({Path(item["path"]) for item in w.grid.cards.items}, indexed - {hidden / "new.png"})
 
     def test_light_icon(self):
         original = Path(__file__).resolve().parents[1] / "assets" / APP_ICON.name

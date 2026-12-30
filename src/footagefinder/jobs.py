@@ -99,6 +99,7 @@ class ScanRequest:
     segment_model: str | None = None
     censorship_run: object = None
     label_confidence: float = 0.35
+    refresh_roots: dict | None = None
 
     @property
     def queue_key(self):
