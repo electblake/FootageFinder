@@ -296,6 +296,7 @@ class Window(QMainWindow):
         self.add_source = file_menu.addAction("Add folder...", self.sources.add_folder)
         self.sources.changed.connect(self.sources_changed)
         self.sources.recursive_changed.connect(lambda: self.load_media(queue_refresh=True))
+        self.sources.images_changed.connect(lambda: self.load_media(queue_refresh=True))
         self.purgeRequested.connect(self.indexer.purge_folders)
         self.sources.purge_requested.connect(self.restore_sources)
         self.sources.auto_faces.setChecked(self.preference("autoDetectFaces", False))
@@ -1107,6 +1108,8 @@ class Window(QMainWindow):
             censorship_run=self.censorships.yolo.run(self.censorships.detector.currentData()),
             label_confidence=self.labels.confidence.value() / 100,
             refresh_roots=refresh_roots,
+            video_only=frozenset(Path(folder).absolute() for folder in
+                                 self.sources.folders_with_state(SourceFolders.IMAGES, Qt.Unchecked)),
             face_device=(self.auto_face_device if self.face_device.currentData() == "Auto"
                          else self.face_device.currentData()),
         )
@@ -2332,6 +2335,8 @@ class Window(QMainWindow):
         self.settings.setValue("sources/header", self.sources.roots.header().saveState())
         self.settings.setValue("sources/headerWithTotals", True)
         self.settings.setValue("sources/headerWithDisk", True)
+        self.settings.setValue("sources/headerWithImages", True)
+        self.settings.setValue("sources/videoOnly", self.sources.folders_with_state(SourceFolders.IMAGES, Qt.Unchecked))
         self.settings.setValue(
             "sources/subdirs", self.sources.folders_with_state(SourceFolders.SUBDIRS, Qt.Checked),
         )

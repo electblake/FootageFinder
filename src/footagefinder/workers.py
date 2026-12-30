@@ -104,6 +104,7 @@ class Indexer(QObject):
         self.distance = distance
         self.roots = roots
         self.refresh_roots = None
+        self.video_only_scan = False
         self.updated = set()
         self.completed = []
         self.pending = deque()
@@ -132,6 +133,9 @@ class Indexer(QObject):
         self.scan_threads = request.scan_threads
         self.begin(request.roots, stop, request.distance)
         self.refresh_roots = request.refresh_roots
+        scope = request.roots if request.refresh_roots is None else request.refresh_roots
+        self.video_only_scan = bool(request.video_only.intersection(scope))
+        self.image_roots = {root: recursive for root, recursive in scope.items() if root not in request.video_only}
         limits = {"faces": request.face_threads, "hair": request.yolo.threads or QThread.idealThreadCount()}
         self.queues = {
             name: QueueJob(name, limits.get(name, 1))
@@ -149,7 +153,7 @@ class Indexer(QObject):
             with self.catalog.db:
                 self.catalog.db.executemany(
                     "DELETE FROM skin_frames WHERE media=(SELECT media FROM files WHERE path=?)",
-                    ((str(path),) for path in paths),
+                    ((str(path),) for path in paths if self.scan_includes(Path(path))),
                 )
         self.catalog.object_model = request.yolo.model
         self.catalog.pose_model = request.yolo.pose_model
@@ -198,7 +202,9 @@ class Indexer(QObject):
                 self.snapshot()
                 return
             planning = monotonic()
-            cached, pending = self.catalog.plan(discovered, stop, self.frame_count)
+            eligible = ({path: stat for path, stat in discovered.items() if self.scan_includes(path)}
+                        if self.video_only_scan else discovered)
+            cached, pending = self.catalog.plan(eligible, stop, self.frame_count)
             self.scan_detail.emit(stop, f"discovery_wall_ms={(planning-started)*1000:.1f} "
                                   f"plan_ms={(monotonic()-planning)*1000:.1f}")
         if stop.is_set():
@@ -229,6 +235,9 @@ class Indexer(QObject):
             self.snapshot()
         self.published = monotonic()
 
+    def scan_includes(self, path):
+        return not self.video_only_scan or path.suffix.lower() in VIDEOS or in_sources(path, self.image_roots)
+
     def known_paths(self, roots=None):
         if roots is None:
             roots = self.roots
@@ -246,7 +255,8 @@ class Indexer(QObject):
         self.indexed_paths = {name for (name,) in self.catalog.db.execute("SELECT path FROM files")}
         self.directory_counts = Counter(map(dirname, self.indexed_paths))
         self.folder_totals.emit(self.directory_counts.copy())
-        paths = [*self.paths, *self.waiting] if self.refresh_roots is None else self.known_paths()
+        paths = (self.known_paths() if self.refresh_roots is not None or self.video_only_scan
+                 else [*self.paths, *self.waiting])
         self.catalog.set_scope(paths)
         token = WorkItem("Clustering", self.stop)
         def start_grouping(count):
@@ -495,7 +505,7 @@ class Indexer(QObject):
         for path in self.paths:
             if stop.is_set() or self.job.ending:
                 break
-            if path in selected:
+            if path in selected and self.scan_includes(path):
                 media, = self.catalog.db.execute(
                     "SELECT media FROM files WHERE path=?", (str(path),)
                 ).fetchone()

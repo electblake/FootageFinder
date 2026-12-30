@@ -93,9 +93,10 @@ class FolderItem(QTreeWidgetItem):
 
 
 class SourceFolders(QDockWidget):
-    ENABLED, FOLDER, RECURSIVE, SUBDIRS, RESULTS, TOTAL, DISK = range(7)
+    ENABLED, FOLDER, RECURSIVE, SUBDIRS, RESULTS, TOTAL, DISK, IMAGES = range(8)
     changed = Signal()
     recursive_changed = Signal()
+    images_changed = Signal()
     subdirs_changed = Signal()
     purge_requested = Signal(object)
     rescan_requested = Signal(object)
@@ -120,7 +121,7 @@ class SourceFolders(QDockWidget):
         self.roots.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.roots.foldersDropped.connect(self.add_folders)
         self.roots.setRootIsDecorated(False)
-        self.roots.setHeaderLabels(["Use", "Folder", "Recursive", "Subdirs", "Show", "Total", "Disk"])
+        self.roots.setHeaderLabels(["Use", "Folder", "Recursive", "Subdirs", "Show", "Total", "Disk", "Images"])
         self.roots.headerItem().setToolTip(self.RESULTS, "Items shown in the grid")
         self.roots.headerItem().setToolTip(self.TOTAL, "Items indexed in the database")
         self.roots.headerItem().setToolTip(self.DISK, "Media files found on disk during folder discovery")
@@ -133,7 +134,7 @@ class SourceFolders(QDockWidget):
         header.setFirstSectionMovable(True)
         header.setSortIndicator(-1, Qt.AscendingOrder)
         self.roots.setSortingEnabled(True)
-        for column in (self.ENABLED, self.RECURSIVE, self.SUBDIRS, self.RESULTS, self.TOTAL, self.DISK):
+        for column in (self.ENABLED, self.RECURSIVE, self.SUBDIRS, self.RESULTS, self.TOTAL, self.DISK, self.IMAGES):
             header.resizeSection(column, header.sectionSizeHint(column))
         if parent.settings is not None and parent.settings.contains("sources/header"):
             header.restoreState(parent.settings.value("sources/header"))
@@ -143,10 +144,13 @@ class SourceFolders(QDockWidget):
                 header.moveSection(header.visualIndex(self.DISK), header.visualIndex(self.TOTAL) + 1)
                 header.resizeSection(self.TOTAL, max(header.sectionSize(self.TOTAL), header.sectionSizeHint(self.TOTAL)))
             self.roots.fit_columns = False
+        if parent.settings is None or not parent.settings.contains("sources/headerWithImages"):
+            header.moveSection(header.visualIndex(self.IMAGES), header.visualIndex(self.SUBDIRS))
         self.roots.setTextElideMode(Qt.ElideLeft)
         self.roots.setContextMenuPolicy(Qt.CustomContextMenu)
         self.roots.customContextMenuRequested.connect(self.folder_menu)
         subdirs = set(map(Path, parent.preference("sources/subdirs", [])))
+        video_only = set(map(Path, parent.preference("sources/videoOnly", [])))
         self.catalog_path = catalog_path
         self.settings = parent.settings
         self.history = set(map(Path, parent.preference("sources/history", [])))
@@ -156,7 +160,8 @@ class SourceFolders(QDockWidget):
         self.show_all.toggled.connect(self.refresh_history)
         for folder in folders:
             path = Path(folder)
-            self.insert_folder(folder, path not in direct_only, path not in disabled, path in subdirs)
+            self.insert_folder(folder, path not in direct_only, path not in disabled, path in subdirs,
+                               images=path not in video_only)
         self.roots.itemChanged.connect(self.source_changed)
         self.roots.itemDoubleClicked.connect(self.open_source)
         self.split.addWidget(self.roots)
@@ -245,7 +250,7 @@ class SourceFolders(QDockWidget):
             for path in sorted(historical - set(map(Path, self.folders()))):
                 item = self.insert_folder(str(path), False, False)
                 item.setData(self.FOLDER, Qt.UserRole, True)
-                for column in (self.RECURSIVE, self.SUBDIRS):
+                for column in (self.RECURSIVE, self.SUBDIRS, self.IMAGES):
                     item.setData(column, Qt.CheckStateRole, None)
                 font = item.font(self.FOLDER)
                 font.setItalic(True)
@@ -268,18 +273,21 @@ class SourceFolders(QDockWidget):
                     item.setFont(self.FOLDER, font)
                     for field in (self.RECURSIVE, self.SUBDIRS):
                         item.setCheckState(field, Qt.Unchecked)
+                    item.setCheckState(self.IMAGES, Qt.Checked)
                 self.remember_folders()
                 self.changed.emit()
             return
         if column == self.SUBDIRS:
             self.subdirs_changed.emit()
+        elif column == self.IMAGES:
+            self.images_changed.emit()
         elif column == self.RECURSIVE:
             self.update_disk_row(item)
             self.recursive_changed.emit()
         elif column == self.ENABLED:
             self.changed.emit()
 
-    def insert_folder(self, path, recursive, enabled=True, subdirs=False):
+    def insert_folder(self, path, recursive, enabled=True, subdirs=False, images=True):
         item = FolderItem(["", path, "", ""])
         for column in (self.RESULTS, self.TOTAL, self.DISK):
             self.set_count(item, column, Path(path).absolute(), recursive)
@@ -289,6 +297,7 @@ class SourceFolders(QDockWidget):
         item.setToolTip(self.FOLDER, path)
         item.setToolTip(self.RECURSIVE, "Include media in all subfolders")
         item.setCheckState(self.RECURSIVE, Qt.Checked if recursive else Qt.Unchecked)
+        item.setCheckState(self.IMAGES, Qt.Checked if images else Qt.Unchecked)
         item.setToolTip(self.SUBDIRS, "Show immediate subfolders as filters below search")
         item.setCheckState(self.SUBDIRS, Qt.Checked if subdirs else Qt.Unchecked)
         self.roots.addTopLevelItem(item)

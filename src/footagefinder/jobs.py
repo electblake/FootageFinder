@@ -146,6 +146,7 @@ class ScanRequest:
     label_confidence: float = 0.35
     refresh_roots: dict | None = None
     face_device: str = "CPU"
+    video_only: frozenset = frozenset()
 
     @property
     def queue_key(self):

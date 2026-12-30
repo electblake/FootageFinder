@@ -948,6 +948,37 @@ class SessionTest(unittest.TestCase):
                          ["10", "2", "0", "0"])
         self.assertEqual(reopened.grid.cards.rowCount(), 12)
 
+    def test_source_images_checkbox(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        root = self.config / "mixed"
+        child = root / "nested"
+        child.mkdir(parents=True)
+        photo = Image.new("RGB", (32, 32), "blue")
+        photo.save(root / "indexed.png")
+        w = self.open_window([str(root), str(child)])
+        panel = w.sources
+        parent, nested = panel.source_items()
+        header = panel.roots.header()
+        self.assertEqual(header.visualIndex(panel.IMAGES) + 1, header.visualIndex(panel.SUBDIRS))
+        self.wait_for(lambda: not w.scanning)
+        photo.save(root / "skipped.png")
+        photo.save(child / "included.png")
+        write_clip(root / "clip.mp4")
+        parent.setCheckState(panel.IMAGES, Qt.Unchecked)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        self.assertEqual({Path(item["path"]).name for item in w.grid.cards.items},
+                         {"indexed.png", "included.png", "clip.mp4"})
+        self.assertEqual((parent.text(panel.DISK), parent.text(panel.TOTAL)), ("4", "3"))
+        w.close()
+        reopened = self.open_window([])
+        panel = reopened.sources
+        parent, nested = panel.source_items()
+        self.assertEqual(parent.checkState(panel.IMAGES), Qt.Unchecked)
+        self.assertEqual(nested.checkState(panel.IMAGES), Qt.Checked)
+        parent.setCheckState(panel.IMAGES, Qt.Checked)
+        self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 4)
+
     def test_source_columns(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         folders = [self.config / name for name in ("Zulu", "Alpha")]
