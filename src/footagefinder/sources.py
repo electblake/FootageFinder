@@ -84,15 +84,16 @@ class FolderList(QTreeWidget):
 class FolderItem(QTreeWidgetItem):
     def __lt__(self, other):
         column = self.treeWidget().sortColumn()
-        if column in (SourceFolders.RESULTS, SourceFolders.TOTAL):
-            return self.data(column, Qt.DisplayRole) < other.data(column, Qt.DisplayRole)
+        if column in (SourceFolders.RESULTS, SourceFolders.TOTAL, SourceFolders.DISK):
+            left, right = self.data(column, Qt.DisplayRole), other.data(column, Qt.DisplayRole)
+            return (left is not None, left) < (right is not None, right)
         if column == SourceFolders.FOLDER:
             return self.text(column).casefold() < other.text(column).casefold()
         return self.checkState(column).value < other.checkState(column).value
 
 
 class SourceFolders(QDockWidget):
-    ENABLED, FOLDER, RECURSIVE, SUBDIRS, RESULTS, TOTAL = range(6)
+    ENABLED, FOLDER, RECURSIVE, SUBDIRS, RESULTS, TOTAL, DISK = range(7)
     changed = Signal()
     recursive_changed = Signal()
     subdirs_changed = Signal()
@@ -119,10 +120,12 @@ class SourceFolders(QDockWidget):
         self.roots.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.roots.foldersDropped.connect(self.add_folders)
         self.roots.setRootIsDecorated(False)
-        self.roots.setHeaderLabels(["Use", "Folder", "Recursive", "Subdirs", "Show", "Tot"])
+        self.roots.setHeaderLabels(["Use", "Folder", "Recursive", "Subdirs", "Show", "Total", "Disk"])
         self.roots.headerItem().setToolTip(self.RESULTS, "Items shown in the grid")
         self.roots.headerItem().setToolTip(self.TOTAL, "Items indexed in the database")
+        self.roots.headerItem().setToolTip(self.DISK, "Media files found on disk during folder discovery")
         self.counts = {}
+        self.disk_scopes = {}
         header = self.roots.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(QHeaderView.Interactive)
@@ -130,12 +133,15 @@ class SourceFolders(QDockWidget):
         header.setFirstSectionMovable(True)
         header.setSortIndicator(-1, Qt.AscendingOrder)
         self.roots.setSortingEnabled(True)
-        for column in (self.ENABLED, self.RECURSIVE, self.SUBDIRS, self.RESULTS, self.TOTAL):
+        for column in (self.ENABLED, self.RECURSIVE, self.SUBDIRS, self.RESULTS, self.TOTAL, self.DISK):
             header.resizeSection(column, header.sectionSizeHint(column))
         if parent.settings is not None and parent.settings.contains("sources/header"):
             header.restoreState(parent.settings.value("sources/header"))
             if not parent.settings.contains("sources/headerWithTotals"):
                 header.moveSection(header.visualIndex(self.TOTAL), header.visualIndex(self.RESULTS) + 1)
+            if not parent.settings.contains("sources/headerWithDisk"):
+                header.moveSection(header.visualIndex(self.DISK), header.visualIndex(self.TOTAL) + 1)
+                header.resizeSection(self.TOTAL, max(header.sectionSize(self.TOTAL), header.sectionSizeHint(self.TOTAL)))
             self.roots.fit_columns = False
         self.roots.setTextElideMode(Qt.ElideLeft)
         self.roots.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -268,13 +274,14 @@ class SourceFolders(QDockWidget):
         if column == self.SUBDIRS:
             self.subdirs_changed.emit()
         elif column == self.RECURSIVE:
+            self.update_disk_row(item)
             self.recursive_changed.emit()
         elif column == self.ENABLED:
             self.changed.emit()
 
     def insert_folder(self, path, recursive, enabled=True, subdirs=False):
         item = FolderItem(["", path, "", ""])
-        for column in (self.RESULTS, self.TOTAL):
+        for column in (self.RESULTS, self.TOTAL, self.DISK):
             self.set_count(item, column, Path(path).absolute(), recursive)
             item.setTextAlignment(column, Qt.AlignRight | Qt.AlignVCenter)
         item.setToolTip(self.ENABLED, "Include this source in the grid and scans")
@@ -300,6 +307,12 @@ class SourceFolders(QDockWidget):
         return (item for item in self.source_items() if not item.isHidden())
 
     def set_count(self, item, column, folder, recursive):
+        if column == self.DISK and not (
+            (folder in self.disk_scopes and (not recursive or self.disk_scopes[folder]))
+            or any(self.disk_scopes.get(parent) for parent in folder.parents)
+        ):
+            item.setData(column, Qt.DisplayRole, None)
+            return
         count = 0
         if column in self.counts:
             direct, tree = self.counts[column]
@@ -309,6 +322,22 @@ class SourceFolders(QDockWidget):
     @Slot(object)
     def set_totals(self, counts):
         self.set_counts(self.TOTAL, counts)
+
+    def update_disk_row(self, row):
+        self.set_count(row, self.DISK, Path(row.text(self.FOLDER)).absolute(),
+                       row.checkState(self.RECURSIVE) == Qt.Checked)
+
+    @Slot(object, object)
+    def update_disk_counts(self, roots, counts):
+        direct = Counter()
+        if self.DISK in self.counts:
+            for directory, n in self.counts[self.DISK][0].items():
+                if directory not in roots and not any(roots.get(parent) for parent in directory.parents):
+                    direct[directory] = n
+        direct.update(counts)
+        for folder, recursive in roots.items():
+            self.disk_scopes[folder] = recursive or self.disk_scopes.get(folder, False)
+        self.set_counts(self.DISK, direct)
 
     def set_counts(self, column, counts):
         direct = Counter()
@@ -416,6 +445,7 @@ class SourceFolders(QDockWidget):
         with QSignalBlocker(self.roots):
             for row in rows:
                 row.setCheckState(self.RECURSIVE, state)
+                self.update_disk_row(row)
         self.recursive_changed.emit()
 
     def folder_menu(self, position):

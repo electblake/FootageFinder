@@ -22,6 +22,7 @@ from .search import NO_IDENTITY, Batch, Library, face_tree
 
 class Indexer(QObject):
     folder_totals = Signal(object)
+    disk_discovered = Signal(object, object)
     sample_ready = Signal(object, object)
     cache_sizes_ready = Signal(object, bool)
     memory_cleared = Signal(str)
@@ -189,6 +190,7 @@ class Indexer(QObject):
             # different root. Keep the spelling used by the catalog's path key.
             saved_paths = {path: path for path in self.paths}
             discovered = {saved_paths.get(path, path): stat for path, stat in discovery.result().items()}
+            self.disk_discovered.emit(roots, Counter(path.parent for path in discovered))
             self.scan_detail.emit(stop, f"discovery files={len(discovered)} planning_cache=True")
             if self.job.ending == "Clearing":
                 self.total = self.last_processed = len(self.paths)

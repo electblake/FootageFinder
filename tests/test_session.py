@@ -913,7 +913,9 @@ class SessionTest(unittest.TestCase):
         tree = panel.roots
         column = panel.RESULTS
         self.assertEqual(tree.headerItem().text(column), "Show")
-        self.assertEqual(tree.headerItem().text(panel.TOTAL), "Tot")
+        self.assertEqual(tree.headerItem().text(panel.TOTAL), "Total")
+        self.assertEqual(tree.headerItem().text(panel.DISK), "Disk")
+        self.assertEqual([row.text(panel.DISK) for row in panel.source_items()], ["5", "3", "0", "10"])
         parent, child, unused, large = panel.source_items()
         self.assertFalse(parent.flags() & Qt.ItemIsEditable)
         self.assertEqual([row.text(column) for row in panel.source_items()], ["5", "3", "0", "10"])
@@ -921,6 +923,7 @@ class SessionTest(unittest.TestCase):
         self.wait_for(lambda: not w.grid.cards.rowCount())
         self.assertEqual((parent.text(column), child.text(column)), ("0", "0"))
         self.assertEqual((parent.text(panel.TOTAL), child.text(panel.TOTAL)), ("5", "3"))
+        self.assertEqual((parent.text(panel.DISK), child.text(panel.DISK)), ("5", "3"))
         w.search.clear()
         self.wait_for(lambda: w.grid.cards.rowCount() == 15)
         changes = QSignalSpy(panel.changed)
@@ -928,6 +931,7 @@ class SessionTest(unittest.TestCase):
         tree.sortItems(column, Qt.AscendingOrder)
         parent.setCheckState(panel.RECURSIVE, Qt.Unchecked)
         self.wait_for(lambda: not w.scanning and parent.text(column) == "2")
+        self.assertEqual(parent.text(panel.DISK), "2")
         self.assertEqual(list(panel.source_items()), [unused, parent, child, large])
         tree.sortItems(column, Qt.DescendingOrder)
         self.assertEqual(list(panel.source_items()), [large, child, parent, unused])
@@ -1057,6 +1061,7 @@ class SessionTest(unittest.TestCase):
         hidden.mkdir()
         first = panel.insert_folder(str(selected), recursive=True)
         second = panel.insert_folder(str(hidden), recursive=False, enabled=False)
+        self.assertEqual((first.text(panel.DISK), second.text(panel.DISK)), ("", ""))
         first.setSelected(True)
         second.setSelected(True)
         for path in (nested / "new.png", hidden / "new.png", original / "unscanned.png"):
@@ -1064,9 +1069,22 @@ class SessionTest(unittest.TestCase):
         roots = panel.enabled_roots()
         panel.folder_menu(panel.roots.visualItemRect(first).center())
         menu = self.app.activePopupWidget()
-        next(a for a in menu.actions() if a.text() == "Rescan").trigger()
-        menu.close()
-        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
+        release = Event()
+        plan = Catalog.plan
+
+        def held_plan(catalog, paths, stop, frame_count):
+            release.wait(10)
+            return plan(catalog, paths, stop, frame_count)
+
+        with patch.object(Catalog, "plan", held_plan):
+            next(a for a in menu.actions() if a.text() == "Rescan").trigger()
+            menu.close()
+            self.wait_for(lambda: first.text(panel.DISK) == "1")
+            self.assertEqual(second.text(panel.DISK), "1")
+            self.assertEqual(first.text(panel.TOTAL), "0")
+            self.assertEqual(next(panel.source_items()).text(panel.DISK), "3")
+            release.set()
+            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
         self.assertEqual(panel.enabled_roots(), roots)
         self.assertEqual(w.request.refresh_roots, {selected: True, hidden: False})
         catalog = Catalog(self.config)

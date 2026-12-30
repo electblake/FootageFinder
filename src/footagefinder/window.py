@@ -303,6 +303,7 @@ class Window(QMainWindow):
         self.sources.auto_poses.setChecked(self.preference("autoDetectPoses", False))
         self.sources.refresh_media.clicked.connect(self.load_media)
         self.indexer.folder_totals.connect(self.sources.set_totals)
+        self.indexer.disk_discovered.connect(self.sources.update_disk_counts)
         self.sources.rescan_requested.connect(lambda roots: self.load_media(refresh_roots=roots))
         self.activity.cancel.clicked.connect(self.stop_scan)
         self.activity.controlled.connect(self.control_scan)
@@ -2330,6 +2331,7 @@ class Window(QMainWindow):
         self.settings.setValue("sources/split", self.sources.split.saveState())
         self.settings.setValue("sources/header", self.sources.roots.header().saveState())
         self.settings.setValue("sources/headerWithTotals", True)
+        self.settings.setValue("sources/headerWithDisk", True)
         self.settings.setValue(
             "sources/subdirs", self.sources.folders_with_state(SourceFolders.SUBDIRS, Qt.Checked),
         )
