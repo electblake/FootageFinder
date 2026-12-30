@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.5] - 2026-12-30
+
 ### Fixed
 
 - Reduced discovery and scan planning time for large local folders and network shares. Video-only scans still count images on disk and retain their saved results.
