@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.1] - 2026-12-29
+
+### Added
+
+- Added **Enable Images** and **Disable Images** to the right-click menu for selected source folders.
+- Activity now shows the current folder and the number of folders and media files found during discovery.
+
+### Fixed
+
+- Made the entire Images cell clickable, including on history rows, and kept the source list's horizontal scrollbar accessible.
+- Restored the last completed Disk counts when reopening a saved catalog.
+- Reused the current catalog view during repeat refreshes. Stopping a refresh from Source folders also cancels a queued refresh from checkbox changes.
+
 ## [0.56.0] - 2026-12-29
 
 ### Added

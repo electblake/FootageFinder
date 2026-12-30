@@ -35,6 +35,7 @@ class ScanTasks:
         self.timing_lock = Lock()
         self.times = Counter()
         self.calls = Counter()
+        self.discovery_position = None
         self.cuda = False
         self.detector_sessions = {}
         self.yolo_locks = {name: Lock() for name in ("objects", "poses", "depth")}
@@ -67,7 +68,12 @@ class ScanTasks:
 
     @timed
     def discover(self, roots):
-        return self._catalog.discover_sources(roots, self.stop)
+        def report(directory, folders, files):
+            self.discovery_position = str(directory), folders, files
+        return self._catalog.discover_sources(roots, self.stop, report)
+
+    def discovery_progress(self):
+        return self.discovery_position
 
     @timed
     def stat(self, path):
@@ -355,7 +361,7 @@ class ScanManager(BaseManager):
 ScanManager.register(
     "tasks", ScanTasks,
     exposed=("cancel", "clear_memory", "timings", "next_samples", "detect",
-             "discover", "stat", "dimensions", "digest", "encoding", "preview", "image", "sample",
+             "discover", "discovery_progress", "stat", "dimensions", "digest", "encoding", "preview", "image", "sample",
              "depth", "audio", "censorships", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces",
              "skin_tones", "hair", "configure_detector", "configure_faces", "set_label_threshold"),
 )

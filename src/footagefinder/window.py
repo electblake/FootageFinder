@@ -4,6 +4,7 @@ from os.path import dirname
 from pathlib import Path
 from subprocess import Popen
 from threading import Event
+from time import monotonic
 
 import qt_themes
 from platformdirs import user_config_path
@@ -267,12 +268,14 @@ class Window(QMainWindow):
         self.indexer.progress.connect(self.progress)
         self.indexer.file_failed.connect(self.file_failed)
         self.indexer.metadata_progress.connect(self.metadata_progress)
+        self.indexer.discovery_progress.connect(self.discovery_progress)
         self.indexer.scan_detail.connect(self.scan_detail)
         self.indexer.queues_started.connect(self.queues_started)
         self.indexer.queue_progress.connect(self.queue_progress)
         self.indexer.queue_finished.connect(self.queue_finished)
         self.indexer.deleted.connect(self.deleted)
         self.indexer.batch.connect(self.worker.receive)
+        self.indexer.reuse_view.connect(self.worker.reuse_view)
         self.indexer.finished.connect(self.worker.finish)
         self.worker.scan_published.connect(self.finished)
         self.worker.scan_published.connect(self.dispatch)
@@ -1111,8 +1114,7 @@ class Window(QMainWindow):
             refresh_roots=refresh_roots,
             orientation=self.orientation.currentData() if missing_only else "All",
             kind=self.kind.currentText() if missing_only else "All media",
-            video_only=frozenset(Path(folder).absolute() for folder in
-                                 self.sources.folders_with_state(SourceFolders.IMAGES, Qt.Unchecked)),
+            video_only=frozenset(self.sources.video_only),
             face_device=(self.auto_face_device if self.face_device.currentData() == "Auto"
                          else self.face_device.currentData()),
         )
@@ -1193,6 +1195,7 @@ class Window(QMainWindow):
         job.suspended = False
         job.cancel = self.stop.set
         job.task.stage = "Preparing" if request.selected else "Discovering"
+        self.discovery_report = None
         if request.missing_only:
             job.task.total = 0
         self.activity.display()
@@ -1219,6 +1222,9 @@ class Window(QMainWindow):
         self.scanRequested.emit(request, self.stop, job)
 
     def stop_scan(self):
+        if self.request.missing_only and self.pending_refresh is not None:
+            self.activity.finish(self.pending_refresh, "Stopped")
+            self.pending_refresh = None
         self.scan_job.stop()
         self.activity.display()
         self.control_scan(self.scan_job)
@@ -1308,6 +1314,14 @@ class Window(QMainWindow):
             self.scan_job.task.stage = "Reading dimensions"
             self.activity.update_task(self.scan_job, done, total)
             self.activity.status.setText(f"Reading dimensions {done}/{total}")
+
+    def discovery_progress(self, stop, directory, folders, files):
+        if stop is self.stop and not stop.is_set() and self.scanning:
+            message = f"Scanning {directory} · Folders {folders} · Media files {files}"
+            self.activity.status.setText(message)
+            if self.discovery_report is None or monotonic() - self.discovery_report >= 5:
+                self.scan_trace(message)
+                self.discovery_report = monotonic()
 
     def scan_released(self, stop, result="Failed"):
         if stop is not self.stop:
@@ -2345,7 +2359,6 @@ class Window(QMainWindow):
         self.settings.setValue("sources/headerWithTotals", True)
         self.settings.setValue("sources/headerWithDisk", True)
         self.settings.setValue("sources/headerWithImages", True)
-        self.settings.setValue("sources/videoOnly", self.sources.folders_with_state(SourceFolders.IMAGES, Qt.Unchecked))
         self.settings.setValue(
             "sources/subdirs", self.sources.folders_with_state(SourceFolders.SUBDIRS, Qt.Checked),
         )

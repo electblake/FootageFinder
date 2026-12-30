@@ -23,7 +23,9 @@ from .search import NO_IDENTITY, Batch, Library, face_tree
 class Indexer(QObject):
     folder_totals = Signal(object)
     disk_discovered = Signal(object, object)
+    reuse_view = Signal(object)
     metadata_progress = Signal(object, int, int)
+    discovery_progress = Signal(object, str, int, int)
     sample_ready = Signal(object, object)
     cache_sizes_ready = Signal(object, bool)
     memory_cleared = Signal(str)
@@ -52,6 +54,8 @@ class Indexer(QObject):
         self.pool = None
         self.failed_count = 0
         self.paths = []
+
+        self.published_scope = None
 
     def start_tasks(self, cleanup):
         self.stop_tasks()
@@ -184,16 +188,25 @@ class Indexer(QObject):
         started = monotonic()
         discovery = pool.submit(self.catalog.tasks.discover, roots)
         pool.shutdown(wait=False)
+        same_view = self.request.missing_only and self.published_scope == (self.roots, self.distance)
+        if same_view:
+            self.reuse_view.emit(stop)
         if not stop.is_set():
             self.paths = self.known_paths(roots)
             self.scan_detail.emit(stop, f"catalog known_paths={len(self.paths)}")
-            if self.paths:
+            if self.paths and not same_view and not stop.is_set():
                 self.snapshot()
         # Keep catalog edits queued until this scan has its own scope. Stop
         # wakes the indexer immediately even if directory enumeration is blocked.
+        next_report = started
         while not discovery.done():
             if stop.wait(0.04):
                 break
+            if monotonic() >= next_report:
+                position = self.catalog.tasks.discovery_progress()
+                if position:
+                    self.discovery_progress.emit(stop, *position)
+                next_report = monotonic() + 0.5
         if not stop.is_set():
             # Windows can enumerate the same path with different casing under a
             # different root. Keep the spelling used by the catalog's path key.
@@ -216,7 +229,7 @@ class Indexer(QObject):
                                   f"plan_ms={(monotonic()-planning)*1000:.1f}")
         if stop.is_set():
             self.total = len(self.paths)
-            if not self.paths:
+            if not self.paths and not same_view:
                 QTimer.singleShot(0, self, lambda: self.show_known(stop))
             return
         # Only a complete directory walk can confirm that a cached path is gone.
@@ -313,6 +326,7 @@ class Indexer(QObject):
         if library.raw_faces:
             self.grouped_count.emit(token, len(library.raw_faces), True)
         self.batch.emit(self.stop, library, self.roots)
+        self.published_scope = self.roots, self.distance
         self.completed.clear()
 
     def advance(self, stop, *, first=False):
@@ -588,6 +602,11 @@ class Worker(QObject):
         self.dirty = False
         self.timer = QTimer(self, singleShot=True, interval=3000)
         self.timer.timeout.connect(self.group)
+
+    @Slot(object)
+    def reuse_view(self, stop):
+        self.stop = stop
+        self.publish()
 
     @Slot(object, object, object)
     def receive(self, stop, batch, roots):

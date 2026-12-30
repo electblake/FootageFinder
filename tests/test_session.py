@@ -18,6 +18,7 @@ from PySide6.QtCore import (
     QMimeData,
     QPoint,
     QPointF,
+    QSettings,
     QSize,
     Qt,
     QTimer,
@@ -41,6 +42,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
     QTabBar,
     QToolButton,
+    QTreeWidget,
 )
 from pack_fixture import write_pack
 from test_library import raised_arm, standing_pose, write_clip
@@ -946,6 +948,8 @@ class SessionTest(unittest.TestCase):
         self.addCleanup(reopened.close)
         self.assertEqual([row.text(column) for row in reopened.sources.source_items()],
                          ["10", "2", "0", "0"])
+        self.assertEqual(sorted(row.text(panel.DISK) for row in reopened.sources.source_items()),
+                         ["0", "10", "2", "3"])
         self.assertEqual(reopened.grid.cards.rowCount(), 12)
 
     def test_source_images_checkbox(self):
@@ -965,7 +969,12 @@ class SessionTest(unittest.TestCase):
         photo.save(root / "skipped.png")
         photo.save(child / "included.png")
         write_clip(root / "clip.mp4")
-        parent.setCheckState(panel.IMAGES, Qt.Unchecked)
+        tree = panel.roots
+        index = tree.indexFromItem(parent, panel.IMAGES)
+        tree.scrollTo(index)
+        rect = tree.visualRect(index)
+        QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=rect.center())
+        self.assertEqual(parent.checkState(panel.IMAGES), Qt.Unchecked)
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
         self.assertEqual({Path(item["path"]).name for item in w.grid.cards.items},
                          {"indexed.png", "included.png", "clip.mp4"})
@@ -978,6 +987,54 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(nested.checkState(panel.IMAGES), Qt.Checked)
         parent.setCheckState(panel.IMAGES, Qt.Checked)
         self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 4)
+
+    def test_source_images_menu_applies_to_selected_rows(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        other = self.config / "empty"
+        other.mkdir()
+        w = self.open_window([str(source), str(other)])
+        self.wait_for(lambda: not w.scanning)
+        panel = w.sources
+        rows = list(panel.source_items())
+        for row in rows:
+            row.setSelected(True)
+        changed = QSignalSpy(panel.images_changed)
+        for action, state in (("Disable Images", Qt.Unchecked), ("Enable Images", Qt.Checked)):
+            panel.folder_menu(panel.roots.visualItemRect(rows[0]).center())
+            menu = self.app.activePopupWidget()
+            next(item for item in menu.actions() if item.text() == action).trigger()
+            menu.close()
+            self.assertEqual([item.checkState(panel.IMAGES) for item in rows], [state, state])
+            self.wait_for(lambda: not w.scanning)
+        self.assertEqual(changed.count(), 2)
+
+    def test_upgraded_source_header_scrolls_to_images_and_disk(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        old_tree = QTreeWidget()
+        old_tree.setColumnCount(6)
+        old_tree.header().setStretchLastSection(False)
+        old_tree.header().moveSection(5, 3)
+        old_tree.setColumnWidth(1, 337)
+        settings = QSettings(str(self.config / "settings.ini"), QSettings.IniFormat)
+        settings.setValue("sources/header", old_tree.header().saveState())
+        settings.sync()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        panel = w.sources
+        tree = panel.roots
+        tree.setFixedWidth(340)
+        self.app.processEvents()
+        row, = panel.source_items()
+        for column in (panel.DISK, panel.IMAGES):
+            index = tree.indexFromItem(row, column)
+            tree.scrollTo(index)
+            center = tree.visualRect(index).center()
+            self.assertTrue(tree.viewport().rect().contains(center))
+        QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=center)
+        self.assertEqual(row.checkState(panel.IMAGES), Qt.Unchecked)
+        self.wait_for(lambda: not w.scanning)
 
     def test_source_columns(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
@@ -1052,7 +1109,9 @@ class SessionTest(unittest.TestCase):
             point = w.sources.roots.visualItemRect(w.sources.roots.topLevelItem(1)).center()
             w.sources.roots.customContextMenuRequested.emit(point)
             menu = self.app.activePopupWidget()
-            add, enable, disable, action, copy, rescan, recursive, direct, remove, purge = menu.actions()
+            add, enable, disable, action, copy, rescan, recursive, direct, images, videos, remove, purge = menu.actions()
+            self.assertFalse(images.isEnabled())
+            self.assertTrue(videos.isEnabled())
             self.assertFalse(enable.isEnabled())
             self.assertTrue(disable.isEnabled())
             self.assertEqual(copy.text(), "Copy path")
@@ -1073,7 +1132,8 @@ class SessionTest(unittest.TestCase):
         menu = self.app.activePopupWidget()
         self.assertEqual(
             [a.text() for a in menu.actions()], ["Add folder...", "Enable All", "Disable All", "Rescan",
-                                                 "Enable Recursive", "Disable Recursive", "Remove from list", "Remove from database…"]
+                                                 "Enable Recursive", "Disable Recursive", "Enable Images",
+                                                 "Disable Images", "Remove from list", "Remove from database…"]
         )
         menu.actions()[-2].trigger()
         menu.close()
@@ -1791,7 +1851,7 @@ class SessionTest(unittest.TestCase):
 
         started, release = Event(), Event()
 
-        def blocked_read(roots, stop):
+        def blocked_read(roots, stop, report):
             started.set()
             release.wait(15)
             return discover_sources(roots, stop)
@@ -1838,7 +1898,7 @@ class SessionTest(unittest.TestCase):
         entered, release = Event(), Event()
         calls = []
 
-        def discover(roots, stop):
+        def discover(roots, stop, report):
             calls.append(dict(roots))
             entered.set()
             release.wait(15)
@@ -1879,7 +1939,8 @@ class SessionTest(unittest.TestCase):
         Image.new("RGB", (96, 96), "blue").save(source / "new.png")
         started, release = Event(), Event()
 
-        def blocked_read(roots, stop):
+        def blocked_read(roots, stop, report):
+            report(source, 1, 0)
             started.set()
             release.wait(15)
             return {}
@@ -1892,9 +1953,15 @@ class SessionTest(unittest.TestCase):
             self.assertTrue(w.scanning)
             w.grid.setCurrentIndex(w.grid.cards.index(0))
             self.assertTrue(w.sources.stop.isEnabled())
+            self.wait_for(lambda: "Folders 1 · Media files 0" in w.activity.status.text())
+            w.load_media(queue_refresh=True)
+            self.assertIsNotNone(w.pending_refresh)
+            started_stop = monotonic()
             w.sources.stop.click()
+            self.assertIsNone(w.pending_refresh)
             self.assertFalse(w.activity.cancel.isEnabled())
             self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+            self.assertLess(monotonic() - started_stop, 2)
             self.assertEqual(w.grid.current()["title"], "known.png")
             self.assertEqual(Path(w.grid.cards.items[0]["path"]), source / "known.png")
             self.assertIn("stopped during discovery", w.activity.status.text())
@@ -2606,8 +2673,15 @@ os._exit(9)
         self.assertEqual(w.grid.cards.rowCount(), 3)
         previous = next(i for i in w.sources.all_rows() if i.text(w.sources.FOLDER) == str(empty))
         self.assertIn("Previous source", previous.toolTip(w.sources.FOLDER))
+        tree = w.sources.roots
+        index = tree.indexFromItem(previous, w.sources.IMAGES)
+        tree.scrollTo(index)
+        QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=tree.visualRect(index).center())
+        self.assertEqual(previous.checkState(w.sources.IMAGES), Qt.Unchecked)
+        self.assertEqual(scans.count(), 0)
         previous.setCheckState(w.sources.ENABLED, Qt.Checked)
         self.wait_for(lambda: not w.scanning)
+        self.assertIn(empty, w.request.video_only)
         w.sources.show_all.click()
         self.assertCountEqual(w.sources.folders(), [str(source), str(empty), str(disabled)])
         self.assertEqual(w.sources.roots.topLevelItemCount(), 3)
