@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.59.0] - 2026-12-30
+
+### Added
+
+- Added Auto-Update beside Invert filters. Turn it off to defer grid updates and sorting during scans and detection. Results catch up when processing ends or Auto-Update is turned back on. The app remembers the setting.
+
 ## [0.58.0] - 2026-12-30
 
 ### Added

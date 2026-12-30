@@ -66,7 +66,7 @@ class Indexer(QObject):
     removed = Signal(object)
     packed = Signal(str)
 
-    def __init__(self, data, *, in_memory=False):
+    def __init__(self, data, *, in_memory=False, auto_update=True):
         super().__init__()
         self.data = data
         self.in_memory = in_memory
@@ -77,6 +77,9 @@ class Indexer(QObject):
         self.unindexed_count = 0
         self.paths = {}
 
+        self.auto_update = auto_update
+        self.processing = False
+        self.view_deferred = False
         self.published_scope = None
 
     def start_tasks(self, cleanup):
@@ -127,6 +130,7 @@ class Indexer(QObject):
 
     def begin(self, roots, stop, distance):
         self.open_catalog()
+        self.view_deferred = False
         self.stop = stop
         self.distance = distance
         self.roots = roots
@@ -157,6 +161,7 @@ class Indexer(QObject):
 
     @Slot(object, object, object)
     def scan(self, request, stop, job):
+        self.processing = True
         self.request = request
         self.job = job
         self.scan_threads = request.scan_threads
@@ -215,7 +220,7 @@ class Indexer(QObject):
         pool.shutdown(wait=False)
         same_view = self.request.missing_only and self.published_scope == (self.roots, self.distance)
         if same_view:
-            self.reuse_view.emit(stop)
+            self.reuse_scan_view(stop)
         if not stop.is_set():
             self.paths = self.known_paths(roots)
             self.scan_detail.emit(stop, f"catalog known_paths={len(self.paths)}")
@@ -368,10 +373,33 @@ class Indexer(QObject):
                  or self.orientation != "All" or self.kind != "All media"
                  else [*self.paths, *self.waiting])
         self.publish_paths(paths, self.distance)
-        self.published_scope = self.roots, self.distance
         self.completed.clear()
 
+    def reuse_scan_view(self, stop):
+        if self.auto_update:
+            self.reuse_view.emit(stop)
+        else:
+            self.view_deferred = True
+
+    @Slot(bool)
+    def set_auto_update(self, enabled):
+        self.auto_update = enabled
+        if enabled:
+            self.flush_deferred_view()
+
+    def flush_deferred_view(self):
+        if self.view_deferred:
+            self.view_deferred = False
+            if self.published_scope == (self.roots, self.distance):
+                self.reuse_view.emit(self.stop)
+            else:
+                self.publish_paths(self.known_paths(), self.distance)
+
     def publish_paths(self, paths, distance):
+        if self.processing and not self.auto_update:
+            self.view_deferred = True
+            self.published_scope = None
+            return
         # Persistent catalogs have an independent WAL reader on the view thread.
         # A private in-memory database instead passes its rows across by value.
         if self.in_memory:
@@ -382,12 +410,15 @@ class Indexer(QObject):
             update = ViewUpdate(self.data / "library.sqlite3", tuple(paths), self.catalog.face_confidence,
                                 self.segment_models)
         self.batch.emit(self.stop, update, distance)
+        if distance is not None:
+            self.published_scope = self.roots, distance
 
     def advance(self, stop, *, first=False):
         if stop is not self.stop:
             return
         def report_failure(exc_type, error, traceback):
             self.scan_detail.emit(stop, f"{exc_type.__name__}: {error}")
+            self.processing = False
             self.released.emit(stop)
 
         with ExitStack() as cleanup:
@@ -441,6 +472,8 @@ class Indexer(QObject):
                 self.scan_detail.emit(stop, "stopping scan workers")
             self.stop_tasks(complete=not stop.is_set())
             cleanup.pop_all()
+        self.processing = False
+        self.flush_deferred_view()
         self.finished.emit(stop)
 
     def report_stages(self, stop):
@@ -635,7 +668,7 @@ class Indexer(QObject):
     def plan_catalog_hair(self, stop):
         self.paths = self.known_paths()
         if self.published_scope == (self.roots, self.distance):
-            self.reuse_view.emit(stop)
+            self.reuse_scan_view(stop)
         else:
             self.snapshot()
         selected = map(Path, self.request.selected) if self.request.selected else self.paths

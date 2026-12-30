@@ -2438,6 +2438,49 @@ os._exit(9)
         self.assertEqual((activity.bar.value(), activity.bar.maximum()), (2, 8))
         activity.finish(queue)
 
+    def test_auto_update_defers_scan_publication_and_sort(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        Image.new("RGB", (64, 64), "blue").save(source / "extra.png")
+        w.auto_update.click()
+        entered, release = Event(), Event()
+
+        def discover(roots, stop, report, workers):
+            entered.set()
+            release.wait(15)
+            return discover_listing(roots, stop)
+
+        batches = QSignalSpy(w.indexer.batch)
+        queries = QSignalSpy(w.queryRequested)
+        with patch("footagefinder.catalog.discover_listing", discover):
+            w.sources.refresh_media.click()
+            self.wait_for(entered.is_set)
+            w.sort.setCurrentText("Hue")
+            w.sort.activated.emit(w.sort.currentIndex())
+            self.assertEqual(queries.count(), 0)
+            self.assertEqual(w.grid.cards.rowCount(), 3)
+            release.set()
+            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
+        self.assertEqual(w.last_query.order, "Hue")
+        self.assertEqual(batches.count(), 1)
+        self.assertEqual(queries.count(), 1)
+        w.close()
+        reopened = self.open_window([str(source)])
+        self.assertFalse(reopened.auto_update.isChecked())
+        self.assertEqual(reopened.grid.cards.rowCount(), 4)
+        Image.new("RGB", (64, 64), "green").save(source / "another.png")
+        reopened.sources.refresh_media.click()
+        reopened.scan_job.paused = True
+        reopened.sort.setCurrentText("Name")
+        reopened.sort.activated.emit(reopened.sort.currentIndex())
+        reopened.auto_update.click()
+        self.wait_for(lambda: reopened.last_query.order == "Name")
+        self.assertTrue(reopened.scanning)
+        reopened.scan_job.paused = False
+        self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 5)
+
     def test_scan_batches_display_pending_visual_sort_before_catching_up(self):
         w = self.open_window([str(self.sample_library())])
         self.wait_for(lambda: not w.scanning)
