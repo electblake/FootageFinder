@@ -224,6 +224,7 @@ class Window(QMainWindow):
         self.active = None
         self.scanning = False
         self.manual = {}
+        self.pending_refresh = None
         self.scan_job = None
         self.last_query = None
         self.sort_trace = None
@@ -294,6 +295,7 @@ class Window(QMainWindow):
         view.addAction(self.sources.toggleViewAction())
         self.add_source = file_menu.addAction("Add folder...", self.sources.add_folder)
         self.sources.changed.connect(self.sources_changed)
+        self.sources.recursive_changed.connect(lambda: self.load_media(queue_refresh=True))
         self.purgeRequested.connect(self.indexer.purge_folders)
         self.sources.purge_requested.connect(self.restore_sources)
         self.sources.auto_faces.setChecked(self.preference("autoDetectFaces", False))
@@ -1010,7 +1012,7 @@ class Window(QMainWindow):
         for key, panel in self.auto_panels.items():
             self.sources.auto_detectors[key].setEnabled(panel.run_all.isEnabled())
 
-    def load_media(self, *, refresh_roots=None):
+    def load_media(self, *, refresh_roots=None, queue_refresh=False):
         processors = {key for key, check in self.sources.auto_detectors.items()
                       if check.isEnabled() and check.isChecked()}
         if self.sources.auto_faces.isChecked():
@@ -1019,7 +1021,8 @@ class Window(QMainWindow):
             processors.add("objects")
         if self.poses.detector.count() and self.sources.auto_poses.isChecked():
             processors.add("poses")
-        self.scan("Media refresh", "Loading media", processors, missing_only=True, refresh_roots=refresh_roots)
+        self.scan("Media refresh", "Loading media", processors, missing_only=True,
+                  refresh_roots=refresh_roots, queue_refresh=queue_refresh)
 
     def run_faces(self):
         self.applied_confidence = self.face_confidence.value()
@@ -1072,7 +1075,8 @@ class Window(QMainWindow):
         self.overlays.set_processing(active)
         self.audio.manage.setEnabled(not active)
 
-    def scan(self, task, action, processors, *, missing_only=False, selected=(), segments=False, refresh_roots=None):
+    def scan(self, task, action, processors, *, missing_only=False, selected=(), segments=False,
+             refresh_roots=None, queue_refresh=False):
         panel = self.segments if segments else self.labels
         model = panel.detector.currentData() if "objects" in processors else None
         pose_model = self.poses.detector.currentData() if "poses" in processors else None
@@ -1105,6 +1109,18 @@ class Window(QMainWindow):
             self.dispatch()
             return
 
+        if queue_refresh:
+            if self.pending_refresh is None:
+                self.pending_refresh = ScanJob(request)
+                self.activity.begin(self.pending_refresh)
+            else:
+                self.pending_refresh.batches[0] = request
+            self.dispatch()
+            return
+
+        if self.pending_refresh is not None and refresh_roots is None:
+            self.activity.finish(self.pending_refresh, "Superseded")
+            self.pending_refresh = None
         # A source change invalidates requests captured under the previous scope.
         if self.scanning:
             self.scan_trace(f"superseded by={task!r}")
@@ -1126,6 +1142,10 @@ class Window(QMainWindow):
             if not job.paused:
                 self.start_scan(job)
                 return
+        if self.pending_refresh is not None and not self.pending_refresh.paused:
+            job, self.pending_refresh = self.pending_refresh, None
+            self.start_scan(job)
+            return
         self.update_pack_action()
 
     def start_scan(self, job):
@@ -1190,6 +1210,8 @@ class Window(QMainWindow):
             if isinstance(job, ScanJob):
                 if job.ending:
                     self.activity.finish(job)
+                    if job is self.pending_refresh:
+                        self.pending_refresh = None
                     self.manual = {k: v for k, v in self.manual.items() if v is not job}
                 self.dispatch()
             return

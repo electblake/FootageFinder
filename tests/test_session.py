@@ -734,8 +734,7 @@ class SessionTest(unittest.TestCase):
         self.wait_for(lambda: not w.scanning and titles() == {"red.png", "blue.png"})
         self.assertIn("2 reused", w.activity.status.text())
         item.setCheckState(2, Qt.Unchecked)
-        self.assertEqual(titles(), {"red.png"})
-        self.wait_for(lambda: not w.scanning and w.active is w.stop)
+        self.wait_for(lambda: not w.scanning and w.active is w.stop and titles() == {"red.png"})
         w.close()
 
         reopened = self.open_window([])
@@ -925,6 +924,7 @@ class SessionTest(unittest.TestCase):
         w.search.clear()
         self.wait_for(lambda: w.grid.cards.rowCount() == 15)
         changes = QSignalSpy(panel.changed)
+        recursion_changes = QSignalSpy(panel.recursive_changed)
         tree.sortItems(column, Qt.AscendingOrder)
         parent.setCheckState(panel.RECURSIVE, Qt.Unchecked)
         self.wait_for(lambda: not w.scanning and parent.text(column) == "2")
@@ -936,7 +936,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(parent.checkState(panel.RECURSIVE), Qt.Unchecked)
         self.assertEqual(child.checkState(panel.ENABLED), Qt.Unchecked)
         self.assertEqual(child.text(panel.TOTAL), "3")
-        self.assertEqual(changes.count(), 2)
+        self.assertEqual((changes.count(), recursion_changes.count()), (1, 1))
         w.close()
         reopened = self.open_window([])
         self.addCleanup(reopened.close)
@@ -1017,7 +1017,7 @@ class SessionTest(unittest.TestCase):
             point = w.sources.roots.visualItemRect(w.sources.roots.topLevelItem(1)).center()
             w.sources.roots.customContextMenuRequested.emit(point)
             menu = self.app.activePopupWidget()
-            add, enable, disable, action, copy, rescan, remove, purge = menu.actions()
+            add, enable, disable, action, copy, rescan, recursive, direct, remove, purge = menu.actions()
             self.assertFalse(enable.isEnabled())
             self.assertTrue(disable.isEnabled())
             self.assertEqual(copy.text(), "Copy path")
@@ -1037,7 +1037,8 @@ class SessionTest(unittest.TestCase):
         w.sources.roots.customContextMenuRequested.emit(point)
         menu = self.app.activePopupWidget()
         self.assertEqual(
-            [a.text() for a in menu.actions()], ["Add folder...", "Enable All", "Disable All", "Rescan", "Remove from list", "Remove from database…"]
+            [a.text() for a in menu.actions()], ["Add folder...", "Enable All", "Disable All", "Rescan",
+                                                 "Enable Recursive", "Disable Recursive", "Remove from list", "Remove from database…"]
         )
         menu.actions()[-2].trigger()
         menu.close()
@@ -1771,6 +1772,48 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(visible(), remaining | {second / "red.png"})
             release.set()
             self.wait_for(lambda: not w.scanning and visible() == remaining)
+
+    def test_bulk_recursive_changes_wait_for_running_scan(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        other = source.parent / "other"
+        child = other / "child"
+        child.mkdir(parents=True)
+        Image.new("RGB", (64, 64), "blue").save(child / "nested.png")
+        w = self.open_window([str(source), str(other)])
+        self.wait_for(lambda: not w.scanning)
+        panel = w.sources
+        rows = list(panel.source_items())
+        for row in rows:
+            row.setSelected(True)
+        entered, release = Event(), Event()
+        calls = []
+
+        def discover(roots, stop):
+            calls.append(dict(roots))
+            entered.set()
+            release.wait(15)
+            return discover_sources(roots, stop)
+
+        with patch("footagefinder.catalog.discover_sources", discover):
+            w.load_media()
+            self.wait_for(entered.is_set)
+            active = w.scan_job
+            panel.folder_menu(panel.roots.visualItemRect(rows[0]).center())
+            menu = self.app.activePopupWidget()
+            next(a for a in menu.actions() if a.text() == "Disable Recursive").trigger()
+            menu.close()
+            pending = w.pending_refresh
+            self.assertIsNotNone(pending)
+            self.assertTrue(all(row.checkState(panel.RECURSIVE) == Qt.Unchecked for row in rows))
+            rows[1].setCheckState(panel.RECURSIVE, Qt.Checked)
+            self.assertIs(w.pending_refresh, pending)
+            self.assertIs(w.scan_job, active)
+            self.assertFalse(w.stop.is_set())
+            release.set()
+            self.wait_for(lambda: len(calls) == 2 and not w.scanning)
+        self.assertEqual(calls[-1], {source: False, other: True})
+        self.assertIn("nested.png", {item["title"] for item in w.grid.cards.items})
 
     def test_stop_during_blocked_discovery(self):
         self.use_local_tasks()

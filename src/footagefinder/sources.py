@@ -94,6 +94,7 @@ class FolderItem(QTreeWidgetItem):
 class SourceFolders(QDockWidget):
     ENABLED, FOLDER, RECURSIVE, SUBDIRS, RESULTS, TOTAL = range(6)
     changed = Signal()
+    recursive_changed = Signal()
     subdirs_changed = Signal()
     purge_requested = Signal(object)
     rescan_requested = Signal(object)
@@ -266,7 +267,9 @@ class SourceFolders(QDockWidget):
             return
         if column == self.SUBDIRS:
             self.subdirs_changed.emit()
-        elif column in (self.ENABLED, self.RECURSIVE):
+        elif column == self.RECURSIVE:
+            self.recursive_changed.emit()
+        elif column == self.ENABLED:
             self.changed.emit()
 
     def insert_folder(self, path, recursive, enabled=True, subdirs=False):
@@ -409,6 +412,12 @@ class SourceFolders(QDockWidget):
                 item.setCheckState(self.ENABLED, state)
         self.changed.emit()
 
+    def set_recursive(self, rows, state):
+        with QSignalBlocker(self.roots):
+            for row in rows:
+                row.setCheckState(self.RECURSIVE, state)
+        self.recursive_changed.emit()
+
     def folder_menu(self, position):
         item = self.roots.itemAt(position)
         menu = QMenu(self.roots)
@@ -428,6 +437,11 @@ class SourceFolders(QDockWidget):
             add_folder_actions(menu, paths)
             rescan = menu.addAction("Rescan", lambda: self.rescan_requested.emit(roots))
             rescan.setEnabled(self.refresh_media.isEnabled())
+            rows = [row for row in self.roots.selectedItems() if not row.data(self.FOLDER, Qt.UserRole)]
+            if rows:
+                for title, state in (("Enable Recursive", Qt.Checked), ("Disable Recursive", Qt.Unchecked)):
+                    action = menu.addAction(title, lambda checked=False, state=state: self.set_recursive(rows, state))
+                    action.setEnabled(any(row.checkState(self.RECURSIVE) != state for row in rows))
             if not item.data(self.FOLDER, Qt.UserRole):
                 menu.addAction("Remove from list", self.remove_folder)
             purge = menu.addAction("Remove from database…", lambda: self.confirm_purge(paths))

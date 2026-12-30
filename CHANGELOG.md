@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Added Remove Nested Sources above Refresh Media to keep the highest configured parent folders and remove their descendants from the source list.
+- Added Enable Recursive and Disable Recursive to the context menu for selected source folders.
+
+### Changed
+
+- Kept active scans running when Recursive changed and combined pending edits into one follow-up refresh.
 
 ## [0.54.0] - 2026-12-29
 
