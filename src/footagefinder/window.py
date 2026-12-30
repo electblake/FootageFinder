@@ -607,6 +607,15 @@ class Window(QMainWindow):
         self.near_face = button("Find similar faces", self.find_face)
         self.rename = button("Name ID", self.name_person)
         row(cast, self.near_face, self.rename)
+        self.auto_face_device = "CUDA" if cuda else "CPU"
+        self.face_device = QComboBox()
+        self.face_device.setAccessibleName("Casting device")
+        self.face_device.addItem(f"Auto ({self.auto_face_device})", "Auto")
+        self.face_device.addItem("GPU (CUDA)", "CUDA")
+        self.face_device.addItem("CPU", "CPU")
+        self.face_device.model().item(1).setEnabled(cuda)
+        self.face_device.setCurrentIndex(self.face_device.findData(self.preference("casting/device", "Auto")))
+        row(cast, QLabel("Device"), self.face_device)
         self.face_threads = QSpinBox()
         self.face_threads.setRange(1, 64)
         self.face_threads.setValue(self.preference("casting/faceThreads", 1))
@@ -1097,6 +1106,8 @@ class Window(QMainWindow):
             censorship_run=self.censorships.yolo.run(self.censorships.detector.currentData()),
             label_confidence=self.labels.confidence.value() / 100,
             refresh_roots=refresh_roots,
+            face_device=(self.auto_face_device if self.face_device.currentData() == "Auto"
+                         else self.face_device.currentData()),
         )
         if not missing_only:
             processor = request.queue_key
@@ -1193,7 +1204,7 @@ class Window(QMainWindow):
             f"start sources={len(discovery_roots)} frames={request.frame_count} scan_threads={request.scan_threads} "
             f"device={request.yolo.device} processors={sorted(request.processors)} "
             f"model={request.yolo.model!r} pose_model={request.yolo.pose_model!r} "
-            f"face_confidence={request.face_confidence} face_threads={request.face_threads} "
+            f"face_confidence={request.face_confidence} face_threads={request.face_threads} face_device={request.face_device} "
             f"distance={request.distance} in_memory={self.indexer.in_memory}"
         )
         for root, recursive in discovery_roots.items():
@@ -2334,6 +2345,7 @@ class Window(QMainWindow):
         self.settings.setValue("interaction/select_mode", self.select_mode.isChecked())
         self.settings.setValue("cosine", self.threshold.value())
         self.settings.setValue("casting/faceThreads", self.face_threads.value())
+        self.settings.setValue("casting/device", self.face_device.currentData())
         self.settings.setValue("casting/faceConfidence", self.face_confidence.value())
         self.settings.setValue("faceDistance", self.distance.value())
         self.save_frame_preferences()

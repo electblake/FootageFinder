@@ -171,6 +171,9 @@ class ScanTasks:
                 if detector.device == "CUDA" and lock.acquire(blocking=False):
                     detector.release_detector("objects")
                     lock.release()
+            if "_models" in self.__dict__ and self._models.face_device == "CUDA" and self.face_lock.acquire(blocking=False):
+                self._models.__dict__.pop("faces", None)
+                self.face_lock.release()
             if not self.cuda:
                 return
             for processor in ("objects", "poses", "depth"):
@@ -285,6 +288,9 @@ class ScanTasks:
         self.cuda = run.device == "CUDA"
         self._models.configure_yolo(run)
 
+    def configure_faces(self, device):
+        self._models.configure_faces(device)
+
     @timed
     def hair(self, path, blob):
         from .skin_tones import SKIN_MODEL
@@ -347,5 +353,5 @@ ScanManager.register(
     exposed=("cancel", "clear_memory", "timings", "next_samples", "detect",
              "discover", "stat", "digest", "encoding", "preview", "image", "sample",
              "depth", "audio", "censorships", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces",
-             "skin_tones", "hair", "configure_detector", "set_label_threshold"),
+             "skin_tones", "hair", "configure_detector", "configure_faces", "set_label_threshold"),
 )

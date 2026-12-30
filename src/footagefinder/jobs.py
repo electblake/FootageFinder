@@ -145,6 +145,7 @@ class ScanRequest:
     censorship_run: object = None
     label_confidence: float = 0.35
     refresh_roots: dict | None = None
+    face_device: str = "CPU"
 
     @property
     def queue_key(self):

@@ -209,6 +209,8 @@ Click a group to include its files or Ctrl+click to exclude them. Files can matc
 
 In **Casting**, adjust **Face confidence** and click **Detect Faces**. Start at **0.55**. Lower values can pick up missed faces and more false positives. Higher values hide weaker detections. FootageFinder remembers the setting and only runs face detection again on frames that need a lower cutoff.
 
+Casting’s **Device** applies to face detection and recognition on the next manual or automatic scan. **Auto** uses CUDA when supported and CPU otherwise. Choose **GPU (CUDA)** or **CPU** to select a provider explicitly.
+
 **Face detection threads** sets how many images or sampled video frames can run at once. It defaults to **1** and takes effect on the next detection run. Each ONNX session also uses four internal CPU threads. Higher worker counts use more memory.
 
 **Face distance** controls which faces form an identity. **Min. cosine** controls how closely results must match a selected face.

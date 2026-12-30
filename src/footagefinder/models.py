@@ -91,6 +91,13 @@ def session(path, device="CPU", threads=4):
     )
 
 
+def device_session(data, path, device, threads=4):
+    if device == "CUDA":
+        with cuda_lock:
+            preload_cuda(data)
+    return session(path, device, threads)
+
+
 def infer(model, pixels):
     tensor = np.ascontiguousarray(pixels.transpose(2, 0, 1)[None])
     return model.run(None, {model.get_inputs()[0].name: tensor})
@@ -198,6 +205,7 @@ class Models:
         self.share_parsing = False
         self.previous_parse = None
         self.device = "CPU"
+        self.face_device = "CPU"
         self.threads = 4
 
     def configure_yolo(self, run):
@@ -217,8 +225,12 @@ class Models:
 
     @cached_property
     def faces(self):
-        # The scan worker shares these CPU sessions across face threads.
-        return FaceModels().detect
+        return FaceModels(self.data, self.face_device).detect
+
+    def configure_faces(self, device):
+        if device != self.face_device:
+            self.face_device = device
+            self.__dict__.pop("faces", None)
 
     def open_detector(self, model):
         path = self.data / model
@@ -227,10 +239,7 @@ class Models:
         return detector, detector_names(detector)
 
     def open_session(self, path):
-        if self.device == "CUDA":
-            with cuda_lock:
-                preload_cuda(self.data)
-        return session(path, self.device, self.threads)
+        return device_session(self.data, path, self.device, self.threads)
 
     def depth(self, rgb):
         from .depth import depth_model_path, infer_profile
@@ -392,9 +401,9 @@ def locate_faces(detector, rgb, threshold):
 
 
 class FaceModels:
-    def __init__(self):
-        self.detector = session(FACE_MODELS / "det_10g.onnx")
-        self.encoder = session(FACE_MODELS / "w600k_r50.onnx")
+    def __init__(self, data, device):
+        self.detector = device_session(data, FACE_MODELS / "det_10g.onnx", device)
+        self.encoder = device_session(data, FACE_MODELS / "w600k_r50.onnx", device)
 
     def detect(self, rgb, threshold, previous):
         results = []

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added an independent Casting device selector for Detect Faces and Auto Detect Faces. Auto uses CUDA when available and CPU otherwise.
+
 ## [0.55.0] - 2026-12-29
 
 ### Added

@@ -2840,6 +2840,33 @@ os._exit(9)
         reopened.poses.clear.click()
         self.wait_for(lambda: reopened.grid.cards.rowCount() == 3)
 
+    def test_casting_device_controls_manual_and_auto_detection(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        with patch("footagefinder.window.cuda_available", return_value=True):
+            w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        self.assertEqual(w.face_device.currentText(), "Auto (CUDA)")
+        with patch("footagefinder.catalog.Models") as factory:
+            models = factory.return_value
+            models.faces.return_value = []
+            w.run_casting.click()
+            self.wait_for(lambda: not w.scanning)
+            models.configure_faces.assert_called_with("CUDA")
+            w.face_device.setCurrentIndex(w.face_device.findData("CPU"))
+            w.sources.auto_faces.setChecked(True)
+            w.sources.refresh_media.click()
+            self.wait_for(lambda: not w.scanning)
+            models.configure_faces.assert_called_with("CPU")
+        self.assertEqual(w.labels.yolo.device.currentData(), "Auto")
+        w.close()
+        with patch("footagefinder.window.cuda_available", return_value=False):
+            reopened = self.open_window([])
+        self.assertEqual(reopened.face_device.currentText(), "CPU")
+        reopened.face_device.setCurrentIndex(0)
+        self.assertEqual(reopened.face_device.currentText(), "Auto (CPU)")
+        self.assertFalse(reopened.face_device.model().item(reopened.face_device.findData("CUDA")).isEnabled())
+
     def test_shared_yolo_controls(self):
         self.use_local_tasks()
         source = self.sample_library()

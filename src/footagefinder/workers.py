@@ -279,6 +279,8 @@ class Indexer(QObject):
                 self.next_report = monotonic() + 5
                 self.drained = set()
                 self.plan_scan(stop)
+                if not stop.is_set() and "faces" in self.request.processors:
+                    self.catalog.tasks.configure_faces(self.request.face_device)
                 if not stop.is_set() and "overlays" in self.catalog.processors:
                     self.catalog.tasks.configure_overlays(self.overlays)
                 if not stop.is_set() and self.catalog.processors & {"objects", "poses", "segments", "censorships", "skin_tones", "hair", "depth"}:
