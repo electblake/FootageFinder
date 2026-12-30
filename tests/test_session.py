@@ -1075,6 +1075,31 @@ class SessionTest(unittest.TestCase):
         self.assertNotIn(original / "unscanned.png", indexed)
         self.assertEqual({Path(item["path"]) for item in w.grid.cards.items}, indexed - {hidden / "new.png"})
 
+    def test_remove_nested_sources(self):
+        self.use_local_tasks()
+        parent = self.sample_library()
+        child = parent / "child"
+        grandchild = child / "leaf"
+        sibling = parent.with_name(parent.name + "-old")
+        grandchild.mkdir(parents=True)
+        sibling.mkdir()
+        w = self.open_window(list(map(str, (grandchild, sibling, child, parent))))
+        panel = w.sources
+        row = next(item for item in panel.source_items() if item.text(panel.FOLDER) == str(parent))
+        row.setCheckState(panel.RECURSIVE, Qt.Unchecked)
+        self.wait_for(lambda: not w.scanning)
+        panel.search.setText("leaf")
+        changes = QSignalSpy(panel.changed)
+        panel.remove_nested.click()
+        self.assertEqual(set(map(Path, panel.folders())), {parent, sibling})
+        self.assertFalse(panel.enabled_roots()[parent])
+        panel.remove_nested.click()
+        self.assertEqual(changes.count(), 1)
+        self.wait_for(lambda: not w.scanning)
+        w.close()
+        reopened = self.open_window([])
+        self.assertEqual(set(map(Path, reopened.sources.folders())), {parent, sibling})
+
     def test_light_icon(self):
         original = Path(__file__).resolve().parents[1] / "assets" / APP_ICON.name
         self.assertEqual(APP_ICON.read_bytes(), original.read_bytes())
@@ -2663,9 +2688,10 @@ os._exit(9)
             ]
             self.assertEqual(w.sources.refresh_media.text(), "Refresh Media")
             self.assertEqual(w.dockWidgetArea(w.sources), Qt.LeftDockWidgetArea)
-            self.assertEqual(w.sources.findChildren(QPushButton), [w.sources.refresh_media, w.sources.stop])
+            self.assertEqual(w.sources.findChildren(QPushButton), [w.sources.remove_nested, w.sources.refresh_media, w.sources.stop])
             self.assertFalse(w.sources.stop.isEnabled())
             source_layout = w.sources.widget().layout()
+            self.assertIs(source_layout.itemAt(source_layout.count() - 3).widget(), w.sources.remove_nested)
             self.assertIs(source_layout.itemAt(source_layout.count() - 2).widget(), w.sources.refresh_media)
             for panel, action in (
                 (w.sources.widget(), w.sources.stop),

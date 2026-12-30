@@ -197,6 +197,10 @@ class SourceFolders(QDockWidget):
             checkbox.setChecked(parent.preference(f"sources/auto/{key}", False))
             self.auto_detectors[key] = checkbox
             layout.addWidget(checkbox)
+        self.remove_nested = QPushButton("Remove Nested Sources")
+        self.remove_nested.setToolTip("Remove configured folders that have a parent in the source list. Parent settings are preserved.")
+        self.remove_nested.clicked.connect(self.remove_nested_sources)
+        dock_layout.addWidget(self.remove_nested)
         self.refresh_media = QPushButton("Refresh Media")
         self.refresh_media.setToolTip(
             "Load photos and videos, previews, colors and visual similarity data. "
@@ -367,6 +371,17 @@ class SourceFolders(QDockWidget):
         for item in selected:
             self.roots.takeTopLevelItem(self.roots.indexOfTopLevelItem(item))
         if selected:
+            self.refresh_history()
+            self.changed.emit()
+
+    def remove_nested_sources(self):
+        rows = [(Path(item.text(self.FOLDER)).absolute(), item) for item in self.source_items()]
+        folders = {path for path, _ in rows}
+        nested = [item for path, item in rows if any(parent in folders for parent in path.parents)]
+        if nested:
+            with QSignalBlocker(self.roots):
+                for item in nested:
+                    self.roots.takeTopLevelItem(self.roots.indexOfTopLevelItem(item))
             self.refresh_history()
             self.changed.emit()
 
