@@ -2,6 +2,7 @@
 
 import re
 from contextlib import closing
+from pathlib import Path
 
 import apsw
 from platformdirs import user_cache_path
@@ -28,6 +29,7 @@ TABLES = {
     "Overlay detections": ("overlay_runs",),
 }
 UPDATES = "Update downloads"
+MAINTENANCE = {"Check Integrity": "PRAGMA integrity_check", "Optimize": "PRAGMA optimize", "Compact": "VACUUM"}
 INSTALLER = re.compile(r"FootageFinder-Windows-x64-Setup-\d+\.\d+\.\d+\.(exe|part)")
 
 
@@ -40,7 +42,7 @@ def update_files():
                     yield path
 
 
-def cache_sizes(catalog):
+def cache_sizes(catalog, downloads=None):
     # Include each table's indexes and overflow pages. Empty tree roots
     # belong to the schema and remain allocated even after a VACUUM.
     with closing(apsw.Connection(
@@ -53,7 +55,7 @@ def cache_sizes(catalog):
             GROUP BY s.tbl_name
         """))
     result = {name: sum(sizes[table] for table in tables) for name, tables in TABLES.items()}
-    result[UPDATES] = sum(path.stat().st_size for path in update_files())
+    result[UPDATES] = sum(path.stat().st_size for path in (update_files() if downloads is None else downloads))
     return result
 
 
@@ -77,5 +79,27 @@ def clear_cache(catalog, name):
             # run so a later scan cannot duplicate faces in the same frame.
             condition = UNNAMED if name == FACES else ""
             db.execute(f"DELETE FROM {table}{condition}")
-    db.execute("VACUUM")
-    db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+
+
+def storage(catalog):
+    db = catalog.db
+    path = Path(db.execute("PRAGMA database_list").fetchone()[2])
+    wal = path.with_name(path.name + "-wal")
+    free = db.execute("PRAGMA freelist_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
+    downloads = list(update_files())
+    sizes = cache_sizes(catalog, downloads)
+    removable = {name for name, size in sizes.items() if size}
+    if not has_unnamed_runs(catalog):
+        removable.discard(FACES)
+    if downloads:
+        removable.add(UPDATES)
+    return path, (path.stat().st_size, wal.stat().st_size if wal.exists() else 0, free), sizes, removable
+
+
+def maintain(catalog, action):
+    rows = catalog.db.execute(MAINTENANCE[action]).fetchall()
+    if action == "Compact":
+        catalog.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    if action == "Check Integrity":
+        return "\n".join(str(row[0]) for row in rows)
+    return f"{action} completed"

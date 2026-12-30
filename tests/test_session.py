@@ -283,9 +283,6 @@ class SessionTest(unittest.TestCase):
         self.assertIsInstance(dialog, ApplicationSettings)
         dialog.reset_drag.click()
         self.assertFalse(w.settings.contains(DECISION))
-        self.wait_for(lambda: not dialog.status.text())
-        self.assertEqual(set(dialog.sizes), {*TABLES, UPDATES})
-        self.assertFalse(any(button.isEnabled() for button in dialog.clear_buttons.values()))
         dialog.frames.setValue(7)
         dialog.quality.setCurrentText("Medium")
         dialog.accept()
@@ -293,7 +290,6 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(w.sources.frame_quality.currentText(), "Medium")
         action.trigger()
         dialog = self.app.activeModalWidget()
-        self.wait_for(lambda: not dialog.status.text())
         dialog.frames.setValue(3)
         dialog.quality.setCurrentText("Low")
         dialog.reject()
@@ -304,7 +300,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(reopened.sources.frame_count.value(), 7)
         self.assertEqual(reopened.sources.frame_quality.currentText(), "Medium")
 
-    def test_application_settings_clear_isolated_caches(self):
+    def test_manage_database_clear_isolated_caches(self):
         self.use_local_tasks()
         source = self.sample_library()
         photo = source / "1.jpg"
@@ -326,7 +322,8 @@ class SessionTest(unittest.TestCase):
         self.addCleanup(w.close)
         self.wait_for(lambda: not w.scanning and "Tree" in w.labels.index)
         w.settings.setValue("test/preserved", "yes")
-        w.settings_action.trigger()
+        help_menu = next(action.menu() for action in w.menuBar().actions() if action.text() == "&Help")
+        next(action for action in help_menu.actions() if action.text() == "Manage Database…").trigger()
         dialog = self.app.activeModalWidget()
         self.wait_for(lambda: not dialog.status.text())
         labels = "Label and segment detections"
@@ -334,16 +331,21 @@ class SessionTest(unittest.TestCase):
         before = dialog.sizes[poses].text()
         self.assertTrue(dialog.clear_buttons[poses].isEnabled())
         self.assertTrue(dialog.clear_buttons[labels].isEnabled())
+        self.assertEqual(set(dialog.sizes), {*TABLES, UPDATES})
         self.assertEqual(dialog.sizes[UPDATES].toolTip(), "2,048 bytes")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            dialog.clear_buttons[labels].click()
+            self.assertTrue(dialog.clear_buttons[labels].isEnabled())
+            self.assertIn("Tree", w.labels.index)
         with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
             dialog.clear_buttons[labels].click()
-            self.wait_for(lambda: not dialog.clearing and "Tree" not in w.labels.index)
+            self.wait_for(lambda: not dialog.busy and "Tree" not in w.labels.index)
             self.assertEqual(dialog.sizes[labels].toolTip(), "0 bytes")
             self.assertFalse(dialog.clear_buttons[labels].isEnabled())
             self.assertEqual(dialog.sizes[poses].text(), before)
             self.assertTrue(installer.exists())
             dialog.clear_buttons[UPDATES].click()
-            self.wait_for(lambda: not dialog.clearing)
+            self.wait_for(lambda: not dialog.busy)
             self.assertFalse(installer.exists())
             self.assertEqual(other.read_bytes(), original)
             self.assertEqual(dialog.sizes[UPDATES].toolTip(), "0 bytes")
@@ -358,6 +360,56 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(c.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
         self.assertEqual(c.db.execute("SELECT people FROM pose_frames").fetchone()[0], "[]")
         self.assertEqual(c.db.execute("SELECT count(*) FROM files").fetchone()[0], 3)
+
+    def test_manage_database_maintenance_on_populated_catalog(self):
+        source = self.sample_library()
+        self.enterContext(patch("footagefinder.cache.user_cache_path", return_value=self.config))
+        photo = source / "1.jpg"
+        original = photo.read_bytes()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        w.database_action.trigger()
+        dialog = self.app.activeModalWidget()
+        self.wait_for(lambda: not dialog.busy)
+        path = self.config / "library.sqlite3"
+        self.assertEqual(Path(dialog.path.text()), path)
+        c = Catalog(self.config)
+        self.addCleanup(c.db.close)
+        db = c.db
+        media = db.execute("SELECT id FROM media LIMIT 1").fetchone()[0]
+        with db:
+            db.execute("INSERT INTO people(id,name) VALUES(99,'Keep')")
+            db.execute("INSERT INTO faces(media,seconds,person) VALUES(?,0,99)", (media,))
+            db.execute("INSERT INTO pose_frames VALUES(?,'pose',0,'[]')", (media,))
+            db.execute("CREATE TABLE compact_fixture (payload BLOB)")
+            db.execute("INSERT INTO compact_fixture VALUES(zeroblob(1048576))")
+            db.execute("DROP TABLE compact_fixture")
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        initial_size = path.stat().st_size
+        dialog.refresh.click()
+        self.wait_for(lambda: not dialog.busy)
+        self.assertNotEqual(dialog.measurements[2].toolTip(), "0 bytes")
+        self.assertFalse(dialog.clear_buttons["Face detections"].isEnabled())
+        for action, expected in (("Check Integrity", "ok"), ("Optimize", "Optimize completed"),
+                                 ("Compact", "Compact completed")):
+            dialog.actions[action].click()
+            self.assertFalse(any(button.isEnabled() for button in dialog.actions.values()))
+            self.assertFalse(dialog.refresh.isEnabled())
+            self.wait_for(lambda: not dialog.busy)
+            self.assertEqual(dialog.status.text(), expected)
+        self.assertLess(path.stat().st_size, initial_size)
+        self.assertEqual(dialog.measurements[2].toolTip(), "0 bytes")
+        self.assertEqual(dialog.measurements[0].toolTip(), f"{path.stat().st_size:,} bytes")
+        dialog.reject()
+        w.database_action.trigger()
+        reopened = self.app.activeModalWidget()
+        self.wait_for(lambda: not reopened.busy)
+        self.assertEqual(reopened.measurements[2].toolTip(), "0 bytes")
+        self.assertEqual(db.execute("SELECT count(*) FROM files").fetchone()[0], 3)
+        self.assertEqual(db.execute("SELECT name FROM people JOIN faces ON people.id=faces.person").fetchone()[0], "Keep")
+        self.assertEqual(db.execute("SELECT people FROM pose_frames").fetchone()[0], "[]")
+        self.assertEqual(photo.read_bytes(), original)
+        reopened.reject()
 
     def test_cache_protects_names_and_rebuilds_video(self):
         root = Path(self.enterContext(TemporaryDirectory()))

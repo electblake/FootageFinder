@@ -55,7 +55,7 @@ class Indexer(QObject):
     metadata_progress = Signal(object, int, int)
     discovery_progress = Signal(object, str, int, int)
     sample_ready = Signal(object, object)
-    cache_sizes_ready = Signal(object, bool)
+    cache_sizes_ready = Signal(object, str)
     memory_cleared = Signal(str)
     restored = Signal(object, object)
     grouping = Signal(object, object, int)
@@ -127,7 +127,12 @@ class Indexer(QObject):
     @Slot()
     def inspect_caches(self):
         self.open_catalog()
-        self.cache_sizes_ready.emit(cache.cache_sizes(self.catalog), cache.has_unnamed_runs(self.catalog))
+        self.cache_sizes_ready.emit(cache.storage(self.catalog), "")
+
+    @Slot(str)
+    def maintain_database(self, action):
+        result = cache.maintain(self.catalog, action)
+        self.cache_sizes_ready.emit(cache.storage(self.catalog), result)
 
     @Slot(str)
     def clear_cache(self, name):

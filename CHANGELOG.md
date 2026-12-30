@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.60.0] - 2026-12-30
+
+### Added
+
+- Added database file, write-ahead log, and reusable space measurements to Help → Manage Database.
+- Added Check Integrity, Optimize, and Compact actions for the active catalog.
+
+### Changed
+
+- Moved cache usage and individual Clear buttons from Application Settings to Manage Database. Clearing a cache now leaves freed pages available for reuse until compaction.
+
 ## [0.59.3] - 2026-12-30
 
 ### Changed

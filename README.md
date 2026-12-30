@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.59.3.exe](https://github.com/electblake/FootageFinder/releases/download/v0.59.3/FootageFinder-Windows-x64-Setup-0.59.3.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
+[Download FootageFinder-Windows-x64-Setup-0.60.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.60.0/FootageFinder-Windows-x64-Setup-0.60.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -47,13 +47,15 @@ The chart above the filter tabs refreshes once a second while visible. **RAM** s
 
 Both buttons act only on FootageFinder. Active jobs, grid results and on-disk caches stay intact. The readings include other applications, so they may change little after clearing. The chart uses Windows DXGI and GPU Adapter Memory performance counters.
 
-## Manage caches
+## Manage database and caches
 
-Open **File → Application Settings… → Cache** when scanning and packing are idle. **Frames per video** and **Saved analysis frame quality** match the controls in **Source folders**. **Save** updates both places and remembers your choices. **Cancel** discards preference edits. Refresh Media applies the sample count. Quality affects newly saved frames.
+Open **Help → Manage Database…** when scanning and packing are idle. It shows the active catalog path, database file size, write-ahead log size, and space available for reuse inside the database. **Refresh** measures them again.
 
 Each row shows the current disk usage. Hover over a size for the exact byte count. Catalog sizes include the pages and indexes used by populated tables. They exclude shared database overhead. **Update downloads** counts FootageFinder installers and partial downloads in the application cache.
 
-Choose **Clear** beside a cache and confirm to remove that data across all folders, including folders currently disabled. The size refreshes in the dialog. Clearing takes effect immediately and cannot be undone with **Cancel**. Compacting a large catalog can take time and requires temporary free disk space.
+Choose **Clear** beside a cache and confirm to remove that data across all folders, including disabled folders. The measurements refresh after each operation. **Check Integrity** displays SQLite’s findings. **Optimize** updates query planner statistics as needed. **Compact** reclaims reusable space on disk and requires temporary free disk space.
+
+**File → Application Settings…** retains **Frames per video** and **Saved analysis frame quality**. Save applies the preferences to Source folders. Cancel discards edits.
 
 - **Video analysis frames** removes saved samples. Choose **Refresh Media** to rebuild them and display retained video detections again.
 - **Video keyframe positions** and **Video quality measurements** can be cleared separately. Scans rebuild these when needed.

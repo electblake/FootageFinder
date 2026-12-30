@@ -53,6 +53,7 @@ from . import explorer
 from .jobs import ItemQueue, ScanJob, ScanRequest, WorkItem, WorkQueue
 from .activity import Activity, LoadRate, Trace, log_name
 from .app_settings import ApplicationSettings
+from .database_dialog import ManageDatabase
 from .audio_panel import Audio
 from .overlay_panel import Overlays
 from .catalog import DATA, DEFAULT_FRAME_QUALITY, in_sources
@@ -218,6 +219,8 @@ class Window(QMainWindow):
         self.resizeDocks([self.activity], [190], Qt.Vertical)
         view.addAction(self.activity.toggleViewAction())
         help_menu = self.menuBar().addMenu("&Help")
+        if self.settings is not None:
+            self.database_action = help_menu.addAction("Manage Database…", lambda: ManageDatabase(self).open())
         self.update_dialog = None
         help_menu.addAction("Check for updates…", self.show_updates)
         self.gpu_action = help_menu.addAction("Install GPU support…", self.install_gpu)
@@ -1108,6 +1111,7 @@ class Window(QMainWindow):
         self.gpu_action.setEnabled(not active)
         if self.settings is not None:
             self.settings_action.setEnabled(not active)
+            self.database_action.setEnabled(not active)
         self.sources.stop.setEnabled(active)
         self.activity.cancel.setEnabled(active)
         self.activity.cancel.setVisible(active)
