@@ -4,6 +4,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSpinBox
 
 from .labels import FilterList, FilterModel, YoloFilters
 from .skin_tones import OPTION_COLORS, SECTIONS, SKIN_MODEL
+from .thumbnail_controls import ThumbnailControls
 
 
 class SkinTones(YoloFilters):
@@ -15,6 +16,7 @@ class SkinTones(YoloFilters):
         labels.models_changed.connect(self.refresh_models)
         self.sections = {}
         layout = self.layout()
+        views = []
         for title in SECTIONS:
             if title == "Category":
                 view, model = self.list, self.model
@@ -26,7 +28,8 @@ class SkinTones(YoloFilters):
                 view.toggled.connect(self.toggle)
                 layout.insertWidget(layout.indexOf(self.run_all) - 1, view, 1)
             view.setAccessibleName(title)
-            view.setIconSize(QSize(14, 14))
+            view.setIconSize(QSize(24, 24))
+            views.append(view)
             heading = QHBoxLayout()
             heading.addWidget(QLabel(title))
             heading.addStretch()
@@ -36,6 +39,9 @@ class SkinTones(YoloFilters):
             heading.addWidget(button)
             layout.insertLayout(layout.indexOf(view), heading)
             self.sections[title] = model, button
+        self.thumbnails = ThumbnailControls(views)
+        layout.insertLayout(layout.indexOf(self.list) - 1, self.thumbnails)
+        self.thumbnails.sort.currentIndexChanged.connect(self.populate)
         self.refresh_models()
         row = QHBoxLayout()
         row.addWidget(QLabel("Minimum confidence"))
@@ -66,6 +72,8 @@ class SkinTones(YoloFilters):
             model.beginResetModel()
             model.keys = [key for key in SECTIONS[section]
                           if key in active or (self.index.get(key, 0) and term in key.casefold())]
+            if self.thumbnails.sort.currentText() == "Matches":
+                model.keys.sort(key=lambda key: -self.index.get(key, 0))
             model.endResetModel()
             button.setEnabled(not active.isdisjoint(SECTIONS[section]))
             total += len(model.keys)

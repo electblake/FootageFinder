@@ -3,7 +3,7 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from threading import Lock
+from threading import Event, Lock
 from time import monotonic
 
 from .skin_tones import Sampling
@@ -75,6 +75,51 @@ class ItemQueue(Job):
     def stop(self):
         super().stop()
         self.waiting.clear()
+
+
+@dataclass(eq=False)
+class WorkItem:
+    stage: str
+    scope: Event
+    total: int = 0
+    done: int = 0
+    query: object = None
+    ready: Event = field(default_factory=Event)
+    canceled: Event = field(default_factory=Event)
+
+    def cancel(self):
+        self.canceled.set()
+        self.ready.set()
+
+    def start(self):
+        while not self.ready.wait(0.05):
+            if self.scope.is_set():
+                return False
+        return not self.stopped()
+
+    def stopped(self):
+        return self.canceled.is_set() or self.scope.is_set()
+
+
+class WorkQueue(ItemQueue):
+    def dispatch(self):
+        if self.current is None and self.waiting and not self.paused and not self.ending:
+            item = self.take()
+            self.task.stage = item.stage
+            item.ready.set()
+            return item
+
+    def clear(self):
+        for item in self.waiting:
+            item.cancel()
+        super().clear()
+
+    def stop(self):
+        if self.current is not None:
+            self.current.cancel()
+        for item in self.waiting:
+            item.cancel()
+        super().stop()
 
 
 @dataclass(frozen=True)

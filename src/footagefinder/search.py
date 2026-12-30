@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
+from scipy.spatial.distance import cdist
 from sklearn.cluster import DBSCAN
 
 from .depth import DEFAULT_DEPTH_DISTANCE, MODEL as DEPTH_MODEL, PROFILE_VERSION, DepthTree
@@ -80,6 +81,7 @@ class Query:
     skin_threshold: float = 0.0
     included_skin_tones: frozenset[str] = frozenset()
     excluded_skin_tones: frozenset[str] = frozenset()
+    work: object = field(default=None, compare=False, repr=False)
 
     def matches_subdirs(self, path):
         if not self.included_subdirs and not self.excluded_subdirs:
@@ -90,10 +92,12 @@ class Query:
         ) and self.excluded_subdirs.isdisjoint(parents)
 
 
-def walk(matrix):
+def walk(matrix, work=None):
     remaining = np.ones(len(matrix), dtype=bool)
     current = 0
     for _ in range(len(matrix)):
+        if work is not None and work.stopped():
+            return
         yield current
         remaining[current] = False
         if remaining.any():
@@ -117,9 +121,11 @@ def clusters(matrix, query):
     members = list(groups.values())
     centers = np.array([matrix[group].mean(axis=0) for group in members])
     last = None
-    for number, group in enumerate(walk(centers), 1):
+    for number, group in enumerate(walk(centers, query.work), 1):
         indices = members[group]
-        order = [indices[i] for i in walk(matrix[indices])]
+        order = [indices[i] for i in walk(matrix[indices], query.work)]
+        if query.work is not None and query.work.stopped():
+            return
         if last is not None and np.linalg.norm(
             last - matrix[order[-1]]
         ) < np.linalg.norm(last - matrix[order[0]]):
@@ -409,10 +415,31 @@ class Batch:
             entry.update(score=score, thumb=thumb)
 
 
-def face_tree(faces):
+def face_tree(faces, work=None):
+    if work is not None and not work.start():
+        return
     if len(faces) > 1:
         vectors = np.stack([np.frombuffer(f["embedding"], "f") for f in faces])
-        return linkage(vectors, method="average", metric="cosine")
+        if work is None:
+            return linkage(vectors, method="average", metric="cosine")
+        # Build SciPy's condensed distance matrix in blocks so a
+        # canceled run releases its memory without computing the remaining pairs.
+        n = len(vectors)
+        distances = np.empty(n * (n - 1) // 2)
+        offset = 0
+        vectors = vectors.astype(np.float64)
+        for first in range(0, n - 1, 32):
+            if work.stopped():
+                return
+            block = cdist(vectors[first:first+32], vectors[first+1:], metric="cosine")
+            for row, values in enumerate(block):
+                tail = values[row:]
+                distances[offset:offset+len(tail)] = tail
+                offset += len(tail)
+            work.done = first + len(block)
+        tree = linkage(distances, method="average")
+        if not work.stopped():
+            return tree
 
 
 class PoseTree:
@@ -502,9 +529,8 @@ class Library(Batch):
         self.group_params = None
         self.group_index = None
         self.pose_tree = self.pose_groups = None
-        if self.raw_faces and grouping_started is not None:
-            grouping_started(len(self.raw_faces))
-        self.tree = face_tree(self.raw_faces)
+        work = grouping_started(len(self.raw_faces)) if self.raw_faces and grouping_started else None
+        self.tree = face_tree(self.raw_faces, work)
         self.by_path = {item["path"]: item for item in self.items}
         self.regroup(distance)
 
@@ -567,7 +593,7 @@ class Library(Batch):
         self.distance = distance
         labels = (
             fcluster(self.tree, distance / 100, criterion="distance")
-            if len(self.raw_faces) > 1
+            if self.tree is not None
             else range(len(self.raw_faces))
         )
         groups = defaultdict(list)
@@ -648,7 +674,10 @@ class Library(Batch):
         if grouped:
             params = (len(self.items), q.weights, q.eps, q.minimum)
             if params != self.group_params:
-                self.groups = VisualGroups(self.items, self.features, q, weights)
+                groups = VisualGroups(self.items, self.features, q, weights)
+                if q.work is not None and q.work.stopped():
+                    return []
+                self.groups = groups
                 self.group_params = params
             self.group_index = self.groups.named(q.group_names)
             excluded_groups = self.groups.resolve(q.excluded_groups)
@@ -680,6 +709,10 @@ class Library(Batch):
         candidates = []
         for item in self.items:
             media = item["media"]
+            if q.work is not None:
+                if q.work.stopped():
+                    return []
+                q.work.done += 1
             if media in excluded_media or (require_included and media not in included_media):
                 continue
             if q.has_faces is not None and item["has_faces"] != q.has_faces:

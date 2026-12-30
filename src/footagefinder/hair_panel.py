@@ -2,11 +2,12 @@
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QComboBox, QFormLayout, QListView
+from PySide6.QtWidgets import QListView
 
 from .hair import SHADES
 from .labels import YoloFilters
 from .skin_tones import SKIN_MODEL
+from .thumbnail_controls import ThumbnailControls
 
 
 class HairColors(YoloFilters):
@@ -21,30 +22,14 @@ class HairColors(YoloFilters):
         self.list.setWordWrap(True)
         self.list.setToolTip("Click a shade to include it. Ctrl-click to exclude it.")
         self.search.setPlaceholderText("Find a shade by name or code…")
-        controls = QFormLayout()
-        self.thumbnail_size = QComboBox()
-        for name, icon, cell in (
-            ("Detail", (36, 32), (96, 90)),
-            ("Small", (72, 64), (112, 120)),
-            ("Medium", (112, 100), (150, 155)),
-            ("Large", (168, 150), (206, 205)),
-        ):
-            self.thumbnail_size.addItem(name, (icon, cell))
-        self.thumbnail_size.setCurrentText("Medium")
-        controls.addRow("Thumbnail Size", self.thumbnail_size)
-        self.sort = QComboBox()
-        self.sort.addItems(["Default", "Matches"])
-        controls.addRow("Sort", self.sort)
+        self.list.setIconSize(QSize(112, 100))
+        self.list.setGridSize(QSize(150, 155))
+        controls = ThumbnailControls([self.list])
+        self.thumbnail_size = controls.thumbnail_size
+        self.sort = controls.sort
         self.layout().insertLayout(self.layout().indexOf(self.list), controls)
-        self.thumbnail_size.currentIndexChanged.connect(self.resize_tiles)
         self.sort.currentIndexChanged.connect(self.populate)
-        self.resize_tiles()
         self.refresh_models()
-
-    def resize_tiles(self):
-        icon, cell = self.thumbnail_size.currentData()
-        self.list.setIconSize(QSize(*icon))
-        self.list.setGridSize(QSize(*cell))
 
     def visible_keys(self):
         keys = super().visible_keys()

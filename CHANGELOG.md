@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-12-29
+
+### Added
+
+- Added Pause, Resume, Clear and Stop to the Sort and Face grouping queues in Activity.
+- Added thumbnail size and sort selectors to Labels, Skin Tones and Casting. Matches lists the highest counts first.
+
+### Changed
+
+- Replaced Results in Source folders with Show for visible grid items and Tot for indexed items.
+- Simplified Hair Color thumbnail sizes to Small, Medium and Large.
+
 ## [0.53.0] - 2026-12-29
 
 ### Added

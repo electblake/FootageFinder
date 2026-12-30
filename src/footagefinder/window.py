@@ -1,4 +1,6 @@
 from contextlib import ExitStack
+from collections import Counter
+from os.path import dirname
 from pathlib import Path
 from subprocess import Popen
 from threading import Event
@@ -47,7 +49,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import explorer
-from .jobs import ItemQueue, ScanJob, ScanRequest
+from .jobs import ItemQueue, ScanJob, ScanRequest, WorkItem, WorkQueue
 from .activity import Activity, LoadRate, Trace
 from .app_settings import ApplicationSettings
 from .audio_panel import Audio
@@ -73,6 +75,7 @@ from .skin_tones import MATCH_OPTIONS, SKIN_MODEL
 from .sources import SourceFolders
 from .subdirs import Subdirs
 from .themes import ThemeDialog
+from .thumbnail_controls import ThumbnailControls
 from .updates import UpdateDialog
 from .workers import Grouper, Indexer, Worker
 from .yolo import YoloControls
@@ -224,7 +227,9 @@ class Window(QMainWindow):
         self.scan_job = None
         self.last_query = None
         self.sort_trace = None
-        self.sort_query = None
+        self.sort_job = None
+        self.group_queue = None
+        self.closing_work = Event()
         self.restore_job = None
         self.regroup_job = None
         self.group_jobs = {}
@@ -271,6 +276,8 @@ class Window(QMainWindow):
         self.worker.scan_published.connect(self.dispatch)
         self.worker.loaded.connect(self.loaded)
         self.worker.results.connect(self.show_results)
+        self.worker.sort_finished.connect(self.sort_finished)
+        self.activity.controlled.connect(self.control_work)
         self.split = QSplitter()
         self.setCentralWidget(self.split)
         saved_folders = self.preference("folders", [])
@@ -293,6 +300,7 @@ class Window(QMainWindow):
         self.sources.auto_labels.setChecked(self.preference("autoDetectLabels", False))
         self.sources.auto_poses.setChecked(self.preference("autoDetectPoses", False))
         self.sources.refresh_media.clicked.connect(self.load_media)
+        self.indexer.folder_totals.connect(self.sources.set_totals)
         self.sources.rescan_requested.connect(lambda roots: self.load_media(refresh_roots=roots))
         self.activity.cancel.clicked.connect(self.stop_scan)
         self.activity.controlled.connect(self.control_scan)
@@ -560,6 +568,9 @@ class Window(QMainWindow):
         self.group_timer.timeout.connect(self.regroup_faces)
         self.distance.valueChanged.connect(self.distance_changed)
         self.cast = CastingGrid(108, 152)
+        self.cast_thumbnails = ThumbnailControls([self.cast])
+        self.cast_thumbnails.sort.currentIndexChanged.connect(self.show_cast)
+        cast.addLayout(self.cast_thumbnails)
         self.cast.setSelectionMode(CastingGrid.NoSelection)
         self.included_faces = set()
         self.excluded_faces = set()
@@ -935,18 +946,52 @@ class Window(QMainWindow):
         self.regroupRequested.emit(distance, self.regroup_job)
 
     def group_started(self, stop, token, count):
-        if stop is self.stop:
-            job = self.activity.observe("Face grouping", "Clustering", background=True)
-            self.group_jobs[token] = job
-            self.activity.update_task(job, 0, count)
+        if stop is not self.stop or self.closing_work.is_set():
+            token.cancel()
+            return
+        if self.group_queue is None or self.group_queue.ending:
+            self.group_queue = WorkQueue("Face grouping")
+            self.group_queue.task.background = True
+            self.activity.begin(self.group_queue)
+        job = self.group_queue
+        self.group_jobs[token] = job
+        job.append([token])
+        job.dispatch()
+        self.activity.display()
 
     def group_finished(self, token, count, current):
         if token in self.group_jobs:
             job = self.group_jobs.pop(token)
-            if current:
-                self.activity.complete(job, count)
+            if job.current is token:
+                job.complete()
+                self.advance_work(job)
+            elif token in job.waiting:
+                job.waiting.remove(token)
+                self.advance_work(job)
+
+    def control_work(self, job):
+        if not isinstance(job, WorkQueue) or job not in self.activity.active:
+            return
+        if job is self.sort_job and job.ending:
+            active = job.current
+            keep = active.query if active and not active.stopped() else self.last_query
+            self.latest_query = keep
+            if keep:
+                self.sort.setCurrentText(keep.order)
+        self.advance_work(job)
+
+    def advance_work(self, job):
+        item = job.dispatch()
+        if item is not None and item.query is not None:
+            self.queryRequested.emit(self.active, item.query)
+        if job.current is None and not job.waiting and (job.ending or not job.paused):
+            if job is self.sort_job:
+                self.finish_sort(job.ending or "complete")
             else:
-                self.activity.finish(job, "Superseded")
+                self.activity.finish(job, report_status=bool(job.ending))
+                if job is self.group_queue:
+                    self.group_queue = None
+        self.activity.display()
 
     def update_subdirs(self):
         self.subdirs.scan(self.sources.subdir_roots())
@@ -1090,9 +1135,12 @@ class Window(QMainWindow):
         if self.regroup_job is not None:
             self.activity.finish(self.regroup_job, "Superseded")
             self.regroup_job = None
-        for grouping in self.group_jobs.values():
-            self.activity.finish(grouping, "Superseded")
+        for grouping in set(self.group_jobs.values()) | ({self.group_queue} if self.group_queue else set()):
+            grouping.stop()
+            if grouping in self.activity.active:
+                self.activity.finish(grouping, "Superseded")
         self.group_jobs.clear()
+        self.group_queue = None
         if self.sort_trace:
             self.finish_sort("superseded")
         request = self.request = job.batches.popleft()
@@ -1279,7 +1327,7 @@ class Window(QMainWindow):
 
     def loaded(
         self, stop, identities, faces, objects, colors, quality_counts, media_ids,
-        audio_scores, no_identity_count, overlay_scores, request, face_count, source_counts,
+        audio_scores, no_identity_count, overlay_scores, request, face_count,
     ):
         if stop is not self.stop:
             return
@@ -1297,7 +1345,6 @@ class Window(QMainWindow):
             if not self.activity.active:
                 self.activity.status.setText(message)
         self.active = stop
-        self.sources.set_results(source_counts)
         labels, segments, censorships = objects
         self.censorships.set_indexes(censorships)
         self.labels.set_indexes(labels)
@@ -1397,15 +1444,18 @@ class Window(QMainWindow):
                 reverse_match=self.reverse_match,
                 orientation=self.orientation.currentData(),
             )
-            if self.sort_trace and self.active is self.stop:
-                self.sort_query = query
             if self.pack_query is not None:
                 self.pack_query = query
             self.latest_query = query
-            self.queryRequested.emit(self.active, query)
+            if self.sort_trace and not self.sort_job.ending and self.active is self.stop:
+                query.work = WorkItem(query.order, self.closing_work, query=query)
+                self.sort_job.append([query.work])
+                self.advance_work(self.sort_job)
+            else:
+                self.queryRequested.emit(self.active, query)
             return query
 
-    def show_results(self, stop, query, items, group_index, groups, pose_groups, skin_summary, hair_index, depth_groups):
+    def show_results(self, stop, query, items, group_index, groups, pose_groups, skin_summary, hair_index, depth_groups, shown_counts):
         if stop is not self.stop:
             return
         if query is not self.latest_query:
@@ -1434,14 +1484,20 @@ class Window(QMainWindow):
             self.update_filter_tabs()
         preserve = self.last_query == query
         self.last_query = query
-        self.display_items(items, preserve, moved)
+        self.display_items(items, preserve, moved, shown_counts)
         if moved is not None and self.packing:
             self.dispatch_pack()
-        if query is self.sort_query:
-            self.activity.update_task(self.sort_job, len(items), len(items))
-            self.finish_sort("complete")
 
-    def display_items(self, items, preserve, moved=None):
+    def sort_finished(self, work):
+        if self.sort_trace and self.sort_job.current is work:
+            self.sort_job.complete()
+            self.activity.display()
+            self.advance_work(self.sort_job)
+
+    def display_items(self, items, preserve, moved=None, shown_counts=None):
+        if shown_counts is None:
+            shown_counts = Counter(dirname(item["path"]) for item in items)
+        self.sources.set_counts(self.sources.RESULTS, shown_counts)
         offset = self.grid.verticalScrollBar().value()
         previous = self.grid.current()
         self.count.setText(str(len(items)))
@@ -1555,7 +1611,10 @@ class Window(QMainWindow):
         )
 
     def show_cast(self):
-        cards = self.identities
+        if self.cast_thumbnails.sort.currentText() == "Matches":
+            cards = sorted(self.identities, key=lambda card: (-card["count"], card["person"]))
+        else:
+            cards = sorted(self.identities, key=lambda card: card["person"])
         if NO_IDENTITY in self.face_by_id:
             empty = self.face_by_id[NO_IDENTITY]
             if empty["count"] or NO_IDENTITY in self.included_faces | self.excluded_faces:
@@ -2099,10 +2158,11 @@ class Window(QMainWindow):
 
     def change_order(self):
         self.reference = None
-        if self.sort_trace:
-            self.finish_sort("superseded")
-        if self.ready or self.scanning:
-            self.sort_job = self.activity.observe("Sort", self.sort.currentText())
+        if self.sort_trace and self.sort_job.ending:
+            self.finish_sort(self.sort_job.ending)
+        if not self.sort_trace and (self.ready or self.scanning):
+            self.sort_job = WorkQueue("Sort")
+            self.activity.begin(self.sort_job)
             self.sort_trace = Trace(self.activity, "Sort")
             self.sort_trace("start")
             self.sort.setCursor(Qt.BusyCursor)
@@ -2112,10 +2172,11 @@ class Window(QMainWindow):
         self.refresh()
 
     def finish_sort(self, result):
+        if result == "superseded":
+            self.sort_job.stop()
         self.activity.finish(self.sort_job, result)
         self.sort_trace(f"result={result}")
         self.sort_trace = None
-        self.sort_query = None
         self.sort.unsetCursor()
         self.grid.viewport().unsetCursor()
         if not self.activity.active and result == "complete":
@@ -2154,6 +2215,10 @@ class Window(QMainWindow):
         self.raise_()
         self.activateWindow()
         self.tray.hide()
+        self.closing_work.set()
+        for job in list(self.activity.active):
+            if isinstance(job, WorkQueue):
+                job.stop()
 
     def quit_from_tray(self):
         if self.close():
@@ -2231,6 +2296,7 @@ class Window(QMainWindow):
         self.settings.setValue("folders", self.sources.folders())
         self.settings.setValue("sources/split", self.sources.split.saveState())
         self.settings.setValue("sources/header", self.sources.roots.header().saveState())
+        self.settings.setValue("sources/headerWithTotals", True)
         self.settings.setValue(
             "sources/subdirs", self.sources.folders_with_state(SourceFolders.SUBDIRS, Qt.Checked),
         )

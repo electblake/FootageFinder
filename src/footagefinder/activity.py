@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .jobs import Job
+from .jobs import Job, WorkQueue
 
 
 class LoadRate:
@@ -151,7 +151,7 @@ class Activity(QDockWidget):
         task.done, task.total, task.step = done, total, step
         self.display()
 
-    def finish(self, job, outcome="Completed"):
+    def finish(self, job, outcome="Completed", *, report_status=True):
         controllable, locked = self.active.pop(job)
         if locked is not None and all(other is not locked for _, other in self.active.values()):
             locked.setEnabled(True)
@@ -164,7 +164,7 @@ class Activity(QDockWidget):
         self.log(summary)
         if not self.active:
             self.clock.stop()
-            if not task.log_only and (controllable or not task.background):
+            if report_status and not task.log_only and (controllable or not task.background):
                 self.status.setText(summary)
         self.display()
 
@@ -187,6 +187,9 @@ class Activity(QDockWidget):
         rows = []
         for job in jobs:
             task = job.task
+            if isinstance(job, WorkQueue) and job.current is not None:
+                work = job.current
+                task.step = ("Faces" if work.query is None else "Items", work.done, work.total)
             elapsed = int(monotonic() - task.start)
             state = job.ending or ("Paused" if job.paused else task.stage)
             name = f"{task.name} {state}  {elapsed // 60:02}:{elapsed % 60:02}"

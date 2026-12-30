@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from scipy.spatial import cKDTree
 
 from .grid import exclusion_brush, thumbnail
+from .thumbnail_controls import ThumbnailControls
 from .models import BUILTINS, POSE_MODELS
 from .yolo import ManageYolo, detectors, model_details
 
@@ -424,6 +425,9 @@ class Labels(YoloFilters):
 
     def __init__(self, data, enabled, current, settings):
         super().__init__("label", data, settings)
+        self.thumbnails = ThumbnailControls([self.list])
+        self.layout().insertLayout(self.layout().indexOf(self.list), self.thumbnails)
+        self.thumbnails.sort.currentIndexChanged.connect(self.populate)
         self.indexes = {}
         self.confidence = QSlider(Qt.Horizontal)
         self.confidence.setRange(1, 100)
@@ -449,6 +453,12 @@ class Labels(YoloFilters):
             else:
                 self.segment_models.discard(name)
         self.set_models(enabled, current)
+
+    def visible_keys(self):
+        keys = super().visible_keys()
+        if self.thumbnails.sort.currentText() == "Matches":
+            return keys
+        return sorted(keys, key=str.casefold)
 
     def set_indexes(self, indexes):
         self.indexes = indexes

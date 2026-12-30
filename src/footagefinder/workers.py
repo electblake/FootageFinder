@@ -1,6 +1,7 @@
 """The indexer owns SQLite. Queries and face clustering have independent event loops."""
 
 import json
+from os.path import dirname
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -12,14 +13,15 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from send2trash import send2trash
 
 from . import cache
-from .catalog import Catalog, Detections, ScanFile, VIDEOS, in_sources, matching_sources
-from .jobs import NAMES, QueueJob
+from .catalog import Catalog, Detections, ScanFile, VIDEOS, in_sources
+from .jobs import NAMES, QueueJob, WorkItem
 from .pack import pack_file
 from .scan_process import ScanManager
 from .search import NO_IDENTITY, Batch, Library, face_tree
 
 
 class Indexer(QObject):
+    folder_totals = Signal(object)
     sample_ready = Signal(object, object)
     cache_sizes_ready = Signal(object, bool)
     memory_cleared = Signal(str)
@@ -239,13 +241,20 @@ class Indexer(QObject):
         self.snapshot()
 
     def snapshot(self):
+        self.indexed_paths = {name for (name,) in self.catalog.db.execute("SELECT path FROM files")}
+        self.directory_counts = Counter(map(dirname, self.indexed_paths))
+        self.folder_totals.emit(self.directory_counts.copy())
         paths = [*self.paths, *self.waiting] if self.refresh_roots is None else self.known_paths()
         self.catalog.set_scope(paths)
-        token = object()
+        token = WorkItem("Clustering", self.stop)
+        def start_grouping(count):
+            token.total = count
+            self.grouping.emit(self.stop, token, count)
+            return token
         library = Library(
             self.catalog.db, self.distance,
             segment_models=self.segment_models,
-            grouping_started=lambda count: self.grouping.emit(self.stop, token, count),
+            grouping_started=start_grouping,
         )
         if library.raw_faces:
             self.grouped_count.emit(token, len(library.raw_faces), True)
@@ -391,6 +400,11 @@ class Indexer(QObject):
             self.pending.clear()
         if self.completed:
             started = monotonic()
+            added = {str(path) for path in self.completed} - self.indexed_paths
+            if added:
+                self.indexed_paths.update(added)
+                self.directory_counts.update(map(dirname, added))
+                self.folder_totals.emit(self.directory_counts.copy())
             visible = self.completed if self.refresh_roots is None else [
                 path for path in self.completed if in_sources(path, self.roots)
             ]
@@ -496,16 +510,17 @@ class Indexer(QObject):
 class Grouper(QObject):
     grouped = Signal(object, object, object)
 
-    @Slot(object, object)
-    def group(self, library, faces):
-        self.grouped.emit(library, faces, face_tree(faces))
+    @Slot(object, object, object)
+    def group(self, library, faces, work):
+        self.grouped.emit(library, faces, face_tree(faces, work))
 
 
 class Worker(QObject):
     scan_published = Signal(object)
-    loaded = Signal(object, object, object, object, object, object, object, object, int, object, object, int, object)
-    results = Signal(object, object, object, object, object, object, object, object, object)
-    cluster = Signal(object, object)
+    loaded = Signal(object, object, object, object, object, object, object, object, int, object, object, int)
+    results = Signal(object, object, object, object, object, object, object, object, object, object)
+    cluster = Signal(object, object, object)
+    sort_finished = Signal(object)
     grouping = Signal(object, object, int)
     grouped_count = Signal(object, int, bool)
 
@@ -521,8 +536,6 @@ class Worker(QObject):
     @Slot(object, object, object)
     def receive(self, stop, batch, roots):
         if isinstance(batch, Library):
-            self.source_counts = Counter()
-            self.count_sources(batch.by_path, roots)
             self.timer.stop()
             self.stop = stop
             self.library = batch
@@ -532,10 +545,6 @@ class Worker(QObject):
                 batch.regroup(self.distance)
         else:
             # Reprocessing an existing path replaces its grid item.
-            self.count_sources(
-                (item["path"] for item in batch.items if item["path"] not in self.library.by_path),
-                roots,
-            )
             self.library.merge(batch)
             incoming = {face["id"]: face for face in batch.raw_faces}
             obsolete = [
@@ -552,10 +561,6 @@ class Worker(QObject):
                     self.timer.start()
         self.publish()
 
-    def count_sources(self, paths, roots):
-        for path in paths:
-            self.source_counts.update(matching_sources(Path(path), roots))
-
     @Slot(object)
     def finish(self, stop):
         if self.library is not None and self.stop is stop:
@@ -571,14 +576,14 @@ class Worker(QObject):
             self.timer.stop()
             self.busy = True
             self.dirty = False
-            self.group_token = object()
+            self.group_token = WorkItem("Clustering", self.stop, len(self.raw))
             self.grouping.emit(self.stop, self.group_token, len(self.raw))
-            self.cluster.emit(self.library, [self.raw[i] for i in sorted(self.raw)])
+            self.cluster.emit(self.library, [self.raw[i] for i in sorted(self.raw)], self.group_token)
 
     @Slot(object, object, object)
     def grouped(self, library, faces, tree):
         self.busy = False
-        current = self.library is library and not self.dirty
+        current = self.library is library and not self.dirty and not self.group_token.stopped()
         if current:
             library.raw_faces = faces
             library.tree = tree
@@ -609,18 +614,25 @@ class Worker(QObject):
             [(i["media"], i["audio"]) for i in self.library.items if i["audio"]],
             len(self.library.people[NO_IDENTITY]),
             [(i["media"], i["overlays"]) for i in self.library.items if i["overlays"]],
-            request, len(self.library.raw_faces), self.source_counts.copy(),
+            request, len(self.library.raw_faces),
         )
 
     @Slot(object, object)
     def search(self, stop, query):
-        if stop is self.stop:
+        work = query.work
+        if stop is self.stop and (work is None or work.start()):
+            if work is not None:
+                work.total = len(self.library.items)
             items = self.library.search(query)
-            index = self.library.group_index
-            self.results.emit(
-                stop, query, items, index, self.library.groups if index is not None else None,
-                self.library.pose_groups, self.library.skin_summary, self.library.hair_index, self.library.depth_groups,
-            )
+            if work is None or not work.stopped():
+                index = self.library.group_index
+                self.results.emit(
+                    stop, query, items, index, self.library.groups if index is not None else None,
+                    self.library.pose_groups, self.library.skin_summary, self.library.hair_index, self.library.depth_groups,
+                    Counter(dirname(item["path"]) for item in items),
+                )
+        if work is not None:
+            self.sort_finished.emit(work)
 
     @Slot()
     def close(self):

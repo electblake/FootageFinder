@@ -49,7 +49,7 @@ from footagefinder import APP_ICON
 from footagefinder.activity import LoadRate
 from footagefinder.app_settings import ApplicationSettings
 from footagefinder.cache import TABLES, UPDATES, cache_sizes, clear_cache, has_unnamed_runs
-from footagefinder.jobs import Job, ScanJob, ScanRequest
+from footagefinder.jobs import Job, ScanJob, ScanRequest, WorkItem
 from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview, jpeg, segment_frame
 from footagefinder.gpu import GpuDialog
 from footagefinder.grid import MediaGrid, exclusion_brush, thumbnail
@@ -716,7 +716,7 @@ class SessionTest(unittest.TestCase):
         w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
         w.sources.remove_folder()
         self.assertEqual(titles(), {"blue.png", "green.png"})
-        w.show_results(old_stop, old_query, old_items, None, None, None, ({}, {}), {}, None)
+        w.show_results(old_stop, old_query, old_items, None, None, None, ({}, {}), {}, None, {})
         self.assertEqual(titles(), {"blue.png", "green.png"})
         w.sources.roots.setCurrentItem(w.sources.roots.topLevelItem(0))
         w.sources.remove_folder()
@@ -913,14 +913,17 @@ class SessionTest(unittest.TestCase):
         panel = w.sources
         tree = panel.roots
         column = panel.RESULTS
-        self.assertEqual(tree.headerItem().text(column), "Results")
-        self.assertIn("before filters", tree.headerItem().toolTip(column))
+        self.assertEqual(tree.headerItem().text(column), "Show")
+        self.assertEqual(tree.headerItem().text(panel.TOTAL), "Tot")
         parent, child, unused, large = panel.source_items()
         self.assertFalse(parent.flags() & Qt.ItemIsEditable)
         self.assertEqual([row.text(column) for row in panel.source_items()], ["5", "3", "0", "10"])
         w.search.setText("no-such-title")
         self.wait_for(lambda: not w.grid.cards.rowCount())
-        self.assertEqual((parent.text(column), child.text(column)), ("5", "3"))
+        self.assertEqual((parent.text(column), child.text(column)), ("0", "0"))
+        self.assertEqual((parent.text(panel.TOTAL), child.text(panel.TOTAL)), ("5", "3"))
+        w.search.clear()
+        self.wait_for(lambda: w.grid.cards.rowCount() == 15)
         changes = QSignalSpy(panel.changed)
         tree.sortItems(column, Qt.AscendingOrder)
         parent.setCheckState(panel.RECURSIVE, Qt.Unchecked)
@@ -932,13 +935,14 @@ class SessionTest(unittest.TestCase):
         self.wait_for(lambda: not w.scanning and child.text(column) == "0")
         self.assertEqual(parent.checkState(panel.RECURSIVE), Qt.Unchecked)
         self.assertEqual(child.checkState(panel.ENABLED), Qt.Unchecked)
+        self.assertEqual(child.text(panel.TOTAL), "3")
         self.assertEqual(changes.count(), 2)
         w.close()
         reopened = self.open_window([])
         self.addCleanup(reopened.close)
         self.assertEqual([row.text(column) for row in reopened.sources.source_items()],
                          ["10", "2", "0", "0"])
-        self.assertFalse(reopened.grid.cards.rowCount())
+        self.assertEqual(reopened.grid.cards.rowCount(), 12)
 
     def test_source_columns(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
@@ -1683,7 +1687,8 @@ class SessionTest(unittest.TestCase):
             menu.actions()[0].trigger()
             menu.close()
             self.wait_for(lambda: not grid.cards.items)
-        self.assertEqual(w.sources.roots.topLevelItem(0).text(w.sources.RESULTS), "1")
+        self.assertEqual(w.sources.roots.topLevelItem(0).text(w.sources.RESULTS), "0")
+        self.assertEqual(w.sources.roots.topLevelItem(0).text(w.sources.TOTAL), "1")
         self.assertEqual(list(source.iterdir()), [source / "video.mp4"])
         self.assertIn("recycled=2 remaining=1 run_ms=", w.activity.output.toPlainText())
         w.search.clear()
@@ -2106,7 +2111,7 @@ os._exit(9)
             self.wait_for(started.is_set)
             self.app.processEvents()
             self.assertEqual(w.activity.status.text(), "Sorting")
-            self.assertEqual(w.activity.bar.maximum(), 0)
+            self.assertEqual(w.sort_job.task.total, 2)
             self.assertEqual(w.grid.viewport().cursor().shape(), Qt.BusyCursor)
             self.assertEqual(w.last_query.order, "Name")
             release.set()
@@ -2117,9 +2122,74 @@ os._exit(9)
         self.assertNotEqual(w.sort.cursor().shape(), Qt.BusyCursor)
         self.assertNotEqual(w.grid.viewport().cursor().shape(), Qt.BusyCursor)
         output = w.activity.output.toPlainText()
-        self.assertIn(f"Sort id={first} result=superseded", output)
+        self.assertEqual(first, latest)
         self.assertIn(f"Sort id={latest} start", output)
         self.assertIn(f"Sort id={latest} result=complete run_ms=", output)
+
+    def test_sort_queue_buttons(self):
+        w = self.open_window([str(self.sample_library())])
+        entered, release = Event(), Event()
+        self.addCleanup(release.set)
+        search = Library.search
+        orders = []
+
+        def run(library, query):
+            if query.work:
+                orders.append(query.order)
+                entered.set()
+                release.wait(10)
+            return search(library, query)
+
+        def select(order):
+            w.sort.setCurrentText(order)
+            w.sort.activated.emit(w.sort.currentIndex())
+
+        with patch.object(Library, "search", run):
+            select("Newest")
+            self.wait_for(entered.is_set)
+            controls = next(c for c in w.activity.controls if c.job is w.sort_job)
+            controls.pause.click()
+            select("Hue")
+            release.set()
+            self.wait_for(lambda: w.sort_job.current is None)
+            self.assertEqual(orders, ["Newest"])
+            controls.pause.click()
+            self.wait_for(lambda: w.sort_trace is None)
+            self.assertEqual(orders, ["Newest", "Hue"])
+            for button in ("clear", "stop"):
+                entered.clear()
+                release.clear()
+                select("Brightness")
+                self.wait_for(entered.is_set)
+                controls = next(c for c in w.activity.controls if c.job is w.sort_job)
+                select("Largest")
+                getattr(controls, button).click()
+                release.set()
+                self.wait_for(lambda: w.sort_trace is None)
+                self.assertEqual(w.last_query.order, "Brightness")
+                self.assertNotIn("Largest", orders)
+
+    def test_clustering_queue_buttons(self):
+        w = self.open_window([str(self.sample_library())])
+        first, second, third = [WorkItem("Clustering", w.stop, 2) for _ in range(3)]
+        w.group_started(w.stop, first, 2)
+        controls = next(c for c in w.activity.controls if c.job is w.group_queue)
+        controls.pause.click()
+        w.group_started(w.stop, second, 2)
+        w.group_finished(first, 2, True)
+        self.assertFalse(second.ready.is_set())
+        controls.pause.click()
+        self.assertTrue(second.start())
+        w.group_started(w.stop, third, 2)
+        controls.clear.click()
+        self.assertFalse(third.start())
+        self.assertFalse(second.stopped())
+        controls.stop.click()
+        self.assertTrue(second.stopped())
+        w.group_finished(second, 2, False)
+        w.group_finished(third, 2, False)
+        self.assertIsNone(w.group_queue)
+        self.assertFalse(w.group_jobs)
 
     def test_activity_dock(self):
         w = self.open_window([str(self.sample_library())])
@@ -3226,6 +3296,38 @@ os._exit(9)
         self.addCleanup(migrated.db.close)
         self.assertEqual(stored, migrated.db.execute("SELECT shade FROM hair_samples ORDER BY media,ordinal").fetchall())
 
+    def test_thumbnail_and_sort_controls_across_filters(self):
+        from footagefinder.skin_tones import SECTIONS
+
+        w = self.open_window([str(self.sample_library())])
+        for controls, views in (
+            (w.labels.thumbnails, [w.labels.list]),
+            (w.skin_tones.thumbnails, [v[0] for v in w.skin_tones.thumbnails.views]),
+            (w.cast_thumbnails, [w.cast]),
+        ):
+            combo = controls.thumbnail_size
+            self.assertEqual([combo.itemText(i) for i in range(combo.count())], ["Small", "Medium", "Large"])
+            self.assertEqual(combo.currentText(), "Medium")
+            medium = [v.iconSize().width() for v in views]
+            combo.setCurrentText("Small")
+            self.assertTrue(all(v.iconSize().width() < n for v, n in zip(views, medium)))
+            combo.setCurrentText("Large")
+            self.assertTrue(all(v.iconSize().width() > n for v, n in zip(views, medium)))
+        w.labels.set_index({"Zebra": {"count": 3, "thumb": None}, "Bird": {"count": 1, "thumb": None}})
+        self.assertEqual(w.labels.model.keys, ["Bird", "Zebra"])
+        w.labels.thumbnails.sort.setCurrentText("Matches")
+        self.assertEqual(w.labels.model.keys, ["Zebra", "Bird"])
+        a, b = list(SECTIONS["Category"])[:2]
+        w.skin_tones.set_index({a: 1, b: 3})
+        self.assertEqual(w.skin_tones.model.keys, [a, b])
+        w.skin_tones.thumbnails.sort.setCurrentText("Matches")
+        self.assertEqual(w.skin_tones.model.keys, [b, a])
+        w.identities = [dict(id=i, person=i, title=str(i), count=n) for i, n in ((20, 4), (10, 1))]
+        w.show_cast()
+        self.assertEqual([c["id"] for c in w.cast.cards.items[:2]], [10, 20])
+        w.cast_thumbnails.sort.setCurrentText("Matches")
+        self.assertEqual([c["id"] for c in w.cast.cards.items[:2]], [20, 10])
+
     def test_hair_grid_sizes_and_sort(self):
         source = self.sample_library()
         panel = self.open_window([str(source)]).hair
@@ -3241,7 +3343,8 @@ os._exit(9)
         panel.sort.setCurrentText("Matches")
         self.assertEqual(panel.model.keys, ["1.80", "1"])
         widths = []
-        for name in ("Detail", "Small", "Medium", "Large"):
+        self.assertEqual(panel.thumbnail_size.count(), 3)
+        for name in ("Small", "Medium", "Large"):
             panel.thumbnail_size.setCurrentText(name)
             widths.append(panel.list.gridSize().width())
             self.assertEqual(panel.decoration("1").availableSizes(), [panel.list.iconSize()])
@@ -3829,7 +3932,7 @@ os._exit(9)
             self.wait_for(lambda: not w.scanning and len(w.faces) == 2)
             self.assertEqual(len(workers), 2)
             self.wait_for(lambda: not w.group_jobs)
-            self.assertIn("Face grouping Completed 2/2", w.activity.output.toPlainText())
+            self.assertIn("Face grouping Completed 1/1", w.activity.output.toPlainText())
             w.run_casting.click()
             self.wait_for(lambda: not w.scanning)
             self.assertEqual(models.return_value.faces.call_count, 2)
@@ -4151,7 +4254,9 @@ os._exit(9)
         w.close()
         w = self.open_window([])
         self.addCleanup(w.close)
-        for panel in (w.casting_panel, w.color_filters, w.groups, w.quality):
+        self.assertEqual(w.cast_thumbnails.thumbnail_size.currentText(), "Medium")
+        self.assertEqual(w.cast_thumbnails.sort.currentText(), "Default")
+        for panel in (w.color_filters, w.groups, w.quality):
             self.assertEqual(panel.findChildren(type(w.labels.detector)), [])
         self.assertEqual(w.color_filters.model.keys, ["#FF0000", "#0000FF"])
         w.tabs.setCurrentWidget(w.groups)
@@ -4599,7 +4704,8 @@ os._exit(9)
             self.assertEqual(w.search.text(), "red")
             w.invert_all.click()
             self.assertCountEqual(
-                w.labels.findChildren(type(w.labels.detector)), [w.labels.detector, w.labels.yolo.device]
+                w.labels.findChildren(type(w.labels.detector)),
+                [w.labels.detector, w.labels.yolo.device, w.labels.thumbnails.thumbnail_size, w.labels.thumbnails.sort]
             )
             w.labels.search.setText("re")
             w.tabs.setCurrentIndex(1)

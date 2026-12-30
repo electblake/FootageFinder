@@ -1,8 +1,10 @@
 import sqlite3
+from collections import Counter
+from os.path import dirname
 from contextlib import closing
 from pathlib import Path
 
-from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, QUrl, Signal
+from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -82,7 +84,7 @@ class FolderList(QTreeWidget):
 class FolderItem(QTreeWidgetItem):
     def __lt__(self, other):
         column = self.treeWidget().sortColumn()
-        if column == SourceFolders.RESULTS:
+        if column in (SourceFolders.RESULTS, SourceFolders.TOTAL):
             return self.data(column, Qt.DisplayRole) < other.data(column, Qt.DisplayRole)
         if column == SourceFolders.FOLDER:
             return self.text(column).casefold() < other.text(column).casefold()
@@ -90,7 +92,7 @@ class FolderItem(QTreeWidgetItem):
 
 
 class SourceFolders(QDockWidget):
-    ENABLED, FOLDER, RECURSIVE, SUBDIRS, RESULTS = range(5)
+    ENABLED, FOLDER, RECURSIVE, SUBDIRS, RESULTS, TOTAL = range(6)
     changed = Signal()
     subdirs_changed = Signal()
     purge_requested = Signal(object)
@@ -116,8 +118,10 @@ class SourceFolders(QDockWidget):
         self.roots.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.roots.foldersDropped.connect(self.add_folders)
         self.roots.setRootIsDecorated(False)
-        self.roots.setHeaderLabels(["Use", "Folder", "Recursive", "Subdirs", "Results"])
-        self.roots.headerItem().setToolTip(self.RESULTS, "Grid items in this folder before filters")
+        self.roots.setHeaderLabels(["Use", "Folder", "Recursive", "Subdirs", "Show", "Tot"])
+        self.roots.headerItem().setToolTip(self.RESULTS, "Items shown in the grid")
+        self.roots.headerItem().setToolTip(self.TOTAL, "Items indexed in the database")
+        self.counts = {}
         header = self.roots.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(QHeaderView.Interactive)
@@ -125,10 +129,12 @@ class SourceFolders(QDockWidget):
         header.setFirstSectionMovable(True)
         header.setSortIndicator(-1, Qt.AscendingOrder)
         self.roots.setSortingEnabled(True)
-        for column in (self.ENABLED, self.RECURSIVE, self.SUBDIRS, self.RESULTS):
+        for column in (self.ENABLED, self.RECURSIVE, self.SUBDIRS, self.RESULTS, self.TOTAL):
             header.resizeSection(column, header.sectionSizeHint(column))
         if parent.settings is not None and parent.settings.contains("sources/header"):
             header.restoreState(parent.settings.value("sources/header"))
+            if not parent.settings.contains("sources/headerWithTotals"):
+                header.moveSection(header.visualIndex(self.TOTAL), header.visualIndex(self.RESULTS) + 1)
             self.roots.fit_columns = False
         self.roots.setTextElideMode(Qt.ElideLeft)
         self.roots.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -222,7 +228,9 @@ class SourceFolders(QDockWidget):
             historical = self.history.copy()
             if self.catalog_path is not None and self.catalog_path.exists():
                 with closing(sqlite3.connect(self.catalog_path.as_uri() + "?mode=ro", uri=True)) as db:
-                    historical.update(Path(path).parent for (path,) in db.execute("SELECT path FROM files"))
+                    counts = Counter(dirname(path) for (path,) in db.execute("SELECT path FROM files"))
+                    self.set_totals(counts)
+                    historical.update(map(Path, counts))
             for path in sorted(historical - set(map(Path, self.folders()))):
                 item = self.insert_folder(str(path), False, False)
                 item.setData(self.FOLDER, Qt.UserRole, True)
@@ -254,13 +262,14 @@ class SourceFolders(QDockWidget):
             return
         if column == self.SUBDIRS:
             self.subdirs_changed.emit()
-        else:
+        elif column in (self.ENABLED, self.RECURSIVE):
             self.changed.emit()
 
     def insert_folder(self, path, recursive, enabled=True, subdirs=False):
         item = FolderItem(["", path, "", ""])
-        item.setData(self.RESULTS, Qt.DisplayRole, 0)
-        item.setTextAlignment(self.RESULTS, Qt.AlignRight | Qt.AlignVCenter)
+        for column in (self.RESULTS, self.TOTAL):
+            self.set_count(item, column, Path(path).absolute(), recursive)
+            item.setTextAlignment(column, Qt.AlignRight | Qt.AlignVCenter)
         item.setToolTip(self.ENABLED, "Include this source in the grid and scans")
         item.setCheckState(self.ENABLED, Qt.Checked if enabled else Qt.Unchecked)
         item.setToolTip(self.FOLDER, path)
@@ -283,12 +292,32 @@ class SourceFolders(QDockWidget):
     def visible_sources(self):
         return (item for item in self.source_items() if not item.isHidden())
 
-    def set_results(self, counts):
+    def set_count(self, item, column, folder, recursive):
+        count = 0
+        if column in self.counts:
+            direct, tree = self.counts[column]
+            count = (tree if recursive else direct)[folder]
+        item.setData(column, Qt.DisplayRole, count)
+
+    @Slot(object)
+    def set_totals(self, counts):
+        self.set_counts(self.TOTAL, counts)
+
+    def set_counts(self, column, counts):
+        direct = Counter()
+        tree = Counter()
+        for directory, n in counts.items():
+            path = Path(directory)
+            direct[path] += n
+            tree[path] += n
+            for parent in path.parents:
+                tree[parent] += n
+        self.counts[column] = direct, tree
         with QSignalBlocker(self.roots):
             # Updating a sorted column can move rows while we iterate.
-            for item in list(self.source_items()):
+            for item in list(self.all_rows()):
                 folder = Path(item.text(self.FOLDER)).absolute()
-                item.setData(self.RESULTS, Qt.DisplayRole, counts[folder])
+                self.set_count(item, column, folder, item.checkState(self.RECURSIVE) == Qt.Checked)
 
     def source_items(self):
         return (item for item in self.all_rows() if not item.data(self.FOLDER, Qt.UserRole))
