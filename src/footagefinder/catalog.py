@@ -270,6 +270,42 @@ def scan_result(job, stop):
     return job.result()
 
 
+def frame_image(frame):
+    if frame.colorspace != 10:  # AVCOL_SPC_BT2020_CL
+        return frame.to_image()
+
+    # Keep the components in YUV while expanding the chroma planes. Identical
+    # source/destination matrices avoid asking swscale to do the CL-to-RGB step.
+    planes = frame.reformat(format="yuv444p16le", src_colorspace="BT2020", dst_colorspace="BT2020",
+                            src_color_range=frame.color_range, dst_color_range=frame.color_range)
+    y, cb, cr = (np.frombuffer(p, "<u2").reshape(p.height, p.line_size // 2)[:, :p.width].astype("f")
+                 for p in planes.planes)
+    if frame.color_range == 2:  # AVCOL_RANGE_JPEG (full range)
+        y /= 65535
+        chroma_scale = 65535
+    else:
+        y = (y - 16 * 256) / (219 * 256)
+        chroma_scale = 224 * 256
+    cb = (cb - 32768) / chroma_scale
+    cr = (cr - 32768) / chroma_scale
+
+    # ITU-R BT.2020 constant luminance defines blue and red differences
+    # in signal space, but the green component must be recovered in linear light.
+    def linear(signal):
+        signal = signal.clip(0, 1)
+        return np.where(signal < .08145, signal / 4.5, ((signal + .0993) / 1.0993) ** (1 / .45))
+
+    r = linear(y + np.where(cr <= 0, cr * 1.7184, cr * .9936))
+    b = linear(y + np.where(cb <= 0, cb * 1.9404, cb * 1.5816))
+    g = (linear(y) - .2627 * r - .0593 * b) / .6780
+    # Linear BT.2020 to linear sRGB (both D65), followed by the sRGB transfer.
+    rgb = np.stack((1.660491*r - .587641*g - .072850*b,
+                    -.124550*r + 1.132900*g - .008349*b,
+                    -.018151*r - .100579*g + 1.118730*b), axis=-1).clip(0, 1)
+    encoded = np.where(rgb <= .0031308, 12.92 * rgb, 1.055 * rgb ** (1 / 2.4) - .055)
+    return Image.fromarray(np.rint(encoded * 255).astype(np.uint8))
+
+
 def video_samples(path, count, keyframes, frame_quality):
     edge, quality = FRAME_QUALITY[frame_quality]
     with av.open(str(path)) as video:
@@ -279,7 +315,7 @@ def video_samples(path, count, keyframes, frame_quality):
         duration = float(duration_ticks(video, stream) * stream.time_base)
         for index in range(count):
             frame, seconds = segment_frame(video, stream, index, count, keyframes)
-            image = frame.to_image()
+            image = frame_image(frame)
             image.thumbnail((edge, edge))
             yield (frame.width, frame.height), seconds, jpeg(image, quality=quality), duration
 

@@ -12,7 +12,7 @@ import av
 import numpy as np
 from PIL import Image
 
-from footagefinder.catalog import DATA, Catalog, InvalidMedia, censorship_preview, discover, discover_listing, discover_sources, features, segment_frame, video_encoding
+from footagefinder.catalog import DATA, Catalog, InvalidMedia, censorship_preview, discover, discover_listing, discover_sources, features, frame_image, segment_frame, video_encoding
 from footagefinder.depth import depth_profile
 from footagefinder.models import Models, OBJECT_MODEL, YoloRun, export_detector
 from footagefinder.search import Batch, Library, PoseTree, Query, VisualNeighborCache, clusters, neighborhoods, squared_distances, walk
@@ -49,6 +49,23 @@ def write_clip(path, sticker=None, size=(160, 120)):
 
 
 class LibraryTest(unittest.TestCase):
+    def test_bt2020_constant_luminance_video_frame(self):
+        for color_range, samples, rgb in (
+            (1, (16, 128, 128), (0, 0, 0)),
+            (1, (235, 128, 128), (255, 255, 255)),
+            (2, (0, 128, 128), (0, 0, 0)),
+            (2, (255, 128, 128), (255, 255, 255)),
+            (1, (126, 70, 240), (255, 0, 0)),
+        ):
+            frame = av.VideoFrame(32, 24, "yuv420p")
+            frame.colorspace = 10
+            frame.color_range = color_range
+            for plane, sample in zip(frame.planes, samples, strict=True):
+                plane.update(bytes([sample]) * plane.buffer_size)
+            image = frame_image(frame)
+            self.assertEqual(image.size, (32, 24))
+            np.testing.assert_allclose(image.getpixel((16, 12)), rgb, atol=2)
+
     def test_depth_profile_retains_metric_scale_and_spatial_layout(self):
         flat = np.full((9, 12), 2, dtype=np.float32)
         np.testing.assert_equal(depth_profile(flat), np.full(18, 2))

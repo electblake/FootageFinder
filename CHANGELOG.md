@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.59.2] - 2026-12-30
+
 ### Changed
 
 - Activity logs now show filenames and available catalog media IDs for scan, pack, and Recycle Bin operations. Folder messages use the folder name.
+
+### Fixed
+
+- Media refresh can now sample BT.2020 constant-luminance video without stopping the scan during RGB conversion.
 
 ## [0.59.1] - 2026-12-30
 
