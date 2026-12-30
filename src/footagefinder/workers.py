@@ -786,6 +786,8 @@ class Worker(QObject):
 
             self.timer.stop()
             self.stop = stop
+            if self.library is not None:
+                batch.visual_neighbors = self.library.visual_neighbors
             self.library = batch
             self.raw = {f["id"]: f for f in batch.raw_faces}
             self.dirty = False

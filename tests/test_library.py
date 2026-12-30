@@ -15,7 +15,7 @@ from PIL import Image
 from footagefinder.catalog import DATA, Catalog, InvalidMedia, censorship_preview, discover, discover_listing, discover_sources, features, segment_frame, video_encoding
 from footagefinder.depth import depth_profile
 from footagefinder.models import Models, OBJECT_MODEL, YoloRun, export_detector
-from footagefinder.search import Batch, Library, PoseTree, Query, neighborhoods, walk
+from footagefinder.search import Batch, Library, PoseTree, Query, VisualNeighborCache, clusters, neighborhoods, squared_distances, walk
 
 
 def standing_pose():
@@ -349,6 +349,35 @@ class LibraryTest(unittest.TestCase):
         reference = DBSCAN(eps=q.eps, min_samples=q.minimum, algorithm="kd_tree").fit_predict(points)
         np.testing.assert_array_equal(labels, reference)
         self.assertEqual(list(walk(points, neighbors=nearest)), list(walk(points)))
+
+    def test_incremental_visual_clusters_match_full_rebuild(self):
+        rng = np.random.default_rng(645)
+        matrix = np.vstack((rng.normal(0, .04, (80, 5)), rng.normal(1, .04, (80, 5)),
+                            np.zeros((20, 5)), [[3, 0, 0, 0, 0]] * 3)).astype("f")
+        cache = VisualNeighborCache()
+        query = Query(eps=.14, minimum=3)
+        rows = rng.permutation(len(matrix)).tolist()
+        for count in (2, 150, 180, 183):
+            paths = sorted(rows[:count])
+            old = len(cache.paths)
+            with patch("footagefinder.search.squared_distances", wraps=squared_distances) as distances:
+                actual = list(clusters(matrix[paths], query, cache, paths))
+            comparisons = sum(len(call.args[0]) * len(call.args[1]) for call in distances.call_args_list)
+            self.assertEqual(comparisons, count**2 - old**2)
+            self.assertEqual(actual, list(clusters(matrix[paths], query)))
+
+        # A changed density threshold can use the same radius edges. Changed
+        # vectors, a different radius and deleted paths must still match a fresh sort.
+        query.minimum = 5
+        with patch("footagefinder.search.squared_distances") as distances:
+            actual = list(clusters(matrix, query, cache, paths))
+            distances.assert_not_called()
+        self.assertEqual(actual, list(clusters(matrix, query)))
+        matrix[34] = matrix[-1]
+        self.assertEqual(list(clusters(matrix, query, cache, paths)), list(clusters(matrix, query)))
+        query.eps = .09
+        self.assertEqual(list(clusters(matrix, query, cache, paths)), list(clusters(matrix, query)))
+        self.assertEqual(list(clusters(matrix[1:], query, cache, paths[1:])), list(clusters(matrix[1:], query)))
 
     def test_visual_groups_refresh_after_features_change_at_same_sample_times(self):
         root = Path(self.enterContext(TemporaryDirectory()))

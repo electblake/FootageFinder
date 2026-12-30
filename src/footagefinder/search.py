@@ -131,49 +131,133 @@ def walk(matrix, work=None, neighbors=None):
             current = choices[np.linalg.norm(matrix[choices] - matrix[current], axis=1).argmin()]
 
 
-def neighborhoods(matrix, query):
-    """Exact Euclidean DBSCAN, with bounded distance blocks and input-order border assignment."""
-    points = np.asarray(matrix, dtype=np.float64)
-    n = len(points)
-    radius = query.eps ** 2
-    norms = np.einsum("ij,ij->i", points, points)
-    adjacency = [None] * n
-    core = np.zeros(n, dtype=bool)
+def extend_radius_row(previous, added, size):
+    width = (size + 7) // 8
+    if previous.dtype == np.uint8:
+        packed = np.zeros(width, dtype=np.uint8)
+        packed[:len(previous)] = previous
+    else:
+        indices = np.concatenate((previous, added)).astype(np.int32)
+        if indices.size * indices.itemsize < width:
+            return indices
+        packed = np.zeros(width, dtype=np.uint8)
+        added = indices
+    np.bitwise_or.at(packed, added // 8, (128 >> (added % 8)).astype(np.uint8))
+    return packed
+
+
+def squared_distances(rows, columns, row_norms, column_norms):
+    distances = rows @ columns.T
+    distances *= -2
+    distances += column_norms
+    distances += row_norms[:, None]
+    return distances
+
+
+class VisualNeighborCache:
+    """Keep radius edges and nearest candidates for the current visual feature matrix."""
+
+    def __init__(self):
+        self.paths = ()
+        self.radius = None
+        self.walks = {}
+
+    def update(self, matrix, paths, query):
+        # Physical rows stay stable across inserts. DBSCAN still visits seeds and
+        # the greedy walk still breaks ties in the catalog's current title order.
+        positions = {path: i for i, path in enumerate(paths)}
+        old = len(self.paths)
+        if old and self.radius == query.eps and all(path in positions for path in self.paths):
+            retained = [positions[path] for path in self.paths]
+            if not np.array_equal(self.matrix, matrix[retained]):
+                old = 0
+        else:
+            old = 0
+        if old:
+            retained_set = set(self.paths)
+            order = retained + [i for i, path in enumerate(paths) if path not in retained_set]
+        else:
+            order = list(range(len(paths)))
+        order = np.asarray(order, dtype=np.intp)
+        n = len(order)
+        work = query.work
+        if old < n:
+            arranged = matrix[order]
+            points = np.asarray(arranged, dtype=np.float64)
+            norms = np.einsum("ij,ij->i", points, points)
+            radius = query.eps ** 2
+            k = min(64, n)
+            nearest = np.empty((n, k), dtype=np.int32)
+            values = np.empty((n, k), dtype=np.float64)
+            adjacency = self.adjacency.copy() if old else []
+            counts = np.empty(n, dtype=np.intp)
+            if old:
+                counts[:old] = self.counts
+            if work:
+                work.begin_phase("Finding neighbors", n)
+            for first, end, offset in ((0, old, old), (old, n, 0)):
+                block = max(1, min(128, 2_000_000 // (n-offset)))
+                for start in range(first, end, block):
+                    if work and work.stopped():
+                        return
+                    stop = min(start + block, end)
+                    distances = squared_distances(
+                        points[start:stop], points[offset:], norms[start:stop], norms[offset:]
+                    )
+                    for row, distance in enumerate(distances, start):
+                        inside = distance <= radius
+                        if row >= old:
+                            counts[row] = np.count_nonzero(inside)
+                            adjacency.append(np.flatnonzero(inside).astype(np.int32)
+                                             if counts[row] * 4 < (n+7)//8 else np.packbits(inside))
+                        elif inside.any():
+                            edges = np.flatnonzero(inside) + offset
+                            adjacency[row] = extend_radius_row(adjacency[row], edges, n)
+                            counts[row] += len(edges)
+                    # Merge the old top-k with the new columns. No old pair's
+                    # distance needs to be measured again.
+                    if offset:
+                        distances = np.concatenate((self.values[start:stop], distances), axis=1)
+                    best = np.argpartition(distances, k-1, axis=1)[:, :k]
+                    values[start:stop] = np.take_along_axis(distances, best, axis=1)
+                    if offset:
+                        width = self.nearest.shape[1]
+                        previous = np.take_along_axis(self.nearest[start:stop], best.clip(max=width-1), axis=1)
+                        nearest[start:stop] = np.where(best < width, previous, best - width + offset)
+                    else:
+                        nearest[start:stop] = best
+                    if work:
+                        work.done = stop
+            # Publish only a complete update. Cancellation leaves the prior cache usable.
+            self.paths = tuple(paths[i] for i in order)
+            self.radius = query.eps
+            self.matrix = arranged
+            self.adjacency, self.counts = adjacency, counts
+            self.nearest, self.values = nearest, values
+            if not old:
+                self.walks.clear()
+        return order
+
+
+def neighborhoods(matrix, query, cache=None, paths=None):
+    cache = VisualNeighborCache() if cache is None else cache
+    n = len(matrix)
+    order = cache.update(matrix, range(n) if paths is None else paths, query)
     labels = np.full(n, -1, dtype=np.intp)
-    # Retain nearby candidates for the later nearest-unvisited ordering.
-    k = min(64, n)
-    nearest = np.full((n, k), -1, dtype=np.intp)
-    block = max(1, min(128, 2_000_000 // n))
     work = query.work
-    if work:
-        work.begin_phase("Finding neighbors", n)
-    for start in range(0, n, block):
-        if work and work.stopped():
-            return labels, nearest
-        end = min(start + block, n)
-        distances = points[start:end] @ points.T
-        distances *= -2
-        distances += norms
-        distances += norms[start:end, None]
-        inside = distances <= radius
-        counts = np.count_nonzero(inside, axis=1)
-        core[start:end] = counts >= query.minimum
-        for i in np.flatnonzero(core[start:end]):
-            # Store sparse rows as indexes and dense rows as bits, avoiding a second distance pass.
-            adjacency[start+i] = (np.flatnonzero(inside[i]).astype(np.int32)
-                                  if counts[i] * 4 < (n+7)//8 else np.packbits(inside[i]))
-        indices = np.argpartition(distances, k-1, axis=1)[:, :k]
-        values = np.take_along_axis(distances, indices, axis=1)
-        cutoff = values.max(axis=1, keepdims=True)
-        # Exclude the boundary so ties spanning the shortlist use the full ordered candidate set.
-        indices[values >= cutoff - (1e-12 + 1e-5 * cutoff)] = -1
-        nearest[start:end] = np.sort(indices, axis=1)
-        if work:
-            work.done = end
+    if order is None:
+        return labels, None
+    core = cache.counts >= query.minimum
+    adjacency = cache.adjacency
+    block = 128
+    physical = np.argsort(order)
+    cutoff = cache.values.max(axis=1, keepdims=True)
+    nearest = np.where(cache.values >= cutoff - (1e-12 + 1e-5 * cutoff), -1, order[cache.nearest])
+    nearest = np.sort(nearest[physical], axis=1)
     if work:
         work.begin_phase("Grouping neighbors", int(core.sum()))
     group = 0
-    for seed in np.flatnonzero(core):
+    for seed in physical[core[physical]]:
         if labels[seed] != -1:
             continue
         labels[seed] = group
@@ -185,7 +269,9 @@ def neighborhoods(matrix, query):
             dense = [adjacency[i] for i in rows if adjacency[i].dtype == np.uint8]
             sparse = [adjacency[i] for i in rows if adjacency[i].dtype == np.int32]
             if dense:
-                mask = np.bitwise_or.reduce(dense)
+                mask = np.zeros((n+7)//8, dtype=np.uint8)
+                for bits in dense:
+                    mask[:len(bits)] |= bits
                 sparse.append(np.flatnonzero(np.unpackbits(mask, count=n)))
             for neighbors in sparse:
                 new = neighbors[labels[neighbors] == -1]
@@ -194,11 +280,11 @@ def neighborhoods(matrix, query):
             if work:
                 work.done += len(rows)
         group += 1
-    return labels, nearest
+    return labels[physical], nearest
 
 
-def clusters(matrix, query):
-    labels, nearest = neighborhoods(matrix, query)
+def clusters(matrix, query, cache=None, paths=None):
+    labels, nearest = neighborhoods(matrix, query, cache, paths)
     if query.work and query.work.stopped():
         return
     if query.work:
@@ -210,20 +296,29 @@ def clusters(matrix, query):
     members = list(groups.values())
     centers = np.array([matrix[group].mean(axis=0) for group in members])
     local = np.full(len(matrix), -1, dtype=np.intp)
+    walks = {}
     last = None
     for number, group in enumerate(walk(centers, query.work), 1):
         indices = members[group]
-        local[indices] = np.arange(len(indices))
-        near = nearest[indices]
-        choices = np.where(near >= 0, local[near], -1)
-        order = []
-        for i in walk(matrix[indices], query.work, choices):
-            order.append(indices[i])
+        key = tuple(paths[i] for i in indices) if cache is not None else ()
+        if cache is not None and key in cache.walks:
+            steps = cache.walks[key]
             if query.work:
-                query.work.done += 1
-        local[indices] = -1
+                query.work.done += len(steps)
+        else:
+            local[indices] = np.arange(len(indices))
+            near = nearest[indices]
+            choices = np.where(near >= 0, local[near], -1)
+            steps = []
+            for i in walk(matrix[indices], query.work, choices):
+                steps.append(i)
+                if query.work:
+                    query.work.done += 1
+            local[indices] = -1
         if query.work is not None and query.work.stopped():
             return
+        walks[key] = steps
+        order = [indices[i] for i in steps]
         if last is not None and np.linalg.norm(
             last - matrix[order[-1]]
         ) < np.linalg.norm(last - matrix[order[0]]):
@@ -235,6 +330,8 @@ def clusters(matrix, query):
         if query.work:
             query.work.done += 1
         yield i, "Ungrouped"
+    if cache is not None:
+        cache.walks = walks
 
 
 DEFAULT_DISTANCE = 65
@@ -243,7 +340,7 @@ DEFAULT_DISTANCE = 65
 class VisualGroups:
     """Cluster the full scope once per set of weights and DBSCAN parameters."""
 
-    def __init__(self, items, features, query, weights):
+    def __init__(self, items, features, query, weights, cache):
         self.by_media = {}
         self.rank = {}
         self.entries = {}
@@ -252,7 +349,7 @@ class VisualGroups:
         matrix = np.array([features[item["media"]] for item in items]) * weights
         matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)
         members = defaultdict(list)
-        for row, caption in clusters(matrix, query):
+        for row, caption in clusters(matrix, query, cache, [item["path"] for item in items]):
             members[caption].append(items[row])
         for caption, files in members.items():
             noise = caption == "Ungrouped"
@@ -629,6 +726,7 @@ class Library(Batch):
 
     def initialize_groups(self, distance, grouping_started):
         self.depth_tree = self.depth_groups = self.depth_distance = None
+        self.visual_neighbors = VisualNeighborCache()
         self.group_params = None
         self.group_index = None
         self.pose_tree = self.pose_groups = None
@@ -801,7 +899,7 @@ class Library(Batch):
             params = (len(self.items), q.weights, q.eps, q.minimum)
             if params != self.group_params:
                 ordered = sorted(self.items, key=lambda item: item["title"].casefold())
-                groups = VisualGroups(ordered, self.features, q, weights)
+                groups = VisualGroups(ordered, self.features, q, weights, self.visual_neighbors)
                 if q.work is not None and q.work.stopped():
                     return []
                 self.groups = groups

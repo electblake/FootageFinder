@@ -62,7 +62,7 @@ from footagefinder.models import DETECTORS, OBJECT_MODEL, YoloRun
 from footagefinder.pack import PACK_MERGE, PackToFolderDialog, pack_file, pack_files, pack_groups
 from footagefinder.preview import PreviewDetails
 from footagefinder.scan_process import ScanManager, ScanTasks
-from footagefinder.search import Library
+from footagefinder.search import Library, squared_distances
 from footagefinder.file_drag import COPY, DECISION, LINK, MOVE, DragBadge, choose_transfer
 from footagefinder.skin_tones import SKIN_MODEL, SkinSample
 from footagefinder.subdirs import Subdirs
@@ -2480,6 +2480,25 @@ os._exit(9)
         self.assertTrue(reopened.scanning)
         reopened.scan_job.paused = False
         self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 5)
+
+    def test_rescan_reuses_visual_neighbors_across_view_replacement(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        w.sort.setCurrentText("Visual clusters")
+        w.sort.activated.emit(w.sort.currentIndex())
+        self.wait_for(lambda: w.last_query.order == "Visual clusters")
+        original = w.worker.library
+        w.auto_update.click()
+        Image.new("RGB", (64, 64), "blue").save(source / "0.png")
+        with patch("footagefinder.search.squared_distances", wraps=squared_distances) as distances:
+            w.sources.refresh_media.click()
+            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
+        self.assertIsNot(w.worker.library, original)
+        self.assertIs(w.worker.library.visual_neighbors, original.visual_neighbors)
+        comparisons = sum(len(call.args[0]) * len(call.args[1]) for call in distances.call_args_list)
+        self.assertEqual(comparisons, 4**2 - 3**2)
 
     def test_scan_batches_display_pending_visual_sort_before_catching_up(self):
         w = self.open_window([str(self.sample_library())])

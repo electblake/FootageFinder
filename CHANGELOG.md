@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Visual clusters reuses cached neighbor comparisons and ordering within unchanged groups when a rescan adds files. The cache lasts for the current app session.
+
 ## [0.59.0] - 2026-12-30
 
 ### Added
