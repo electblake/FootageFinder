@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -495,7 +496,7 @@ class SessionTest(unittest.TestCase):
             install.assert_called_once_with()
             confirmation.assert_called_once()
             self.assertIn("Open in FootageFinder", w.activity.output.toPlainText())
-            self.assertIn("registered key=Drive command=test-command", w.activity.output.toPlainText())
+            self.assertIn("registered key=Drive", w.activity.output.toPlainText())
 
     def test_overlay_filters(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
@@ -1743,8 +1744,8 @@ class SessionTest(unittest.TestCase):
         dialog.suggest("")
         log = w.activity.output.toPlainText()
         self.assertIn(f"Pack to Folder find id={dialog.trace.id} start", log)
-        self.assertIn(f"group files=2 parent={day}", log)
-        self.assertIn(f"scandir parent={day} entries=2 directories=2 new_names=2", log)
+        self.assertIn(f"group files=2 parent={day.name}", log)
+        self.assertIn(f"scandir parent={day.name} entries=2 directories=2 new_names=2", log)
         self.assertIn("parents_scanned=2/2 limit_reached=False unique=2", log)
         self.assertIn("query='a' scan_pending=True candidates=0 matches=0", log)
         self.assertIn("query='a' scan_pending=False candidates=2 matches=1 names=['A']", log)
@@ -1775,7 +1776,8 @@ class SessionTest(unittest.TestCase):
         self.assertEqual([row.text(w.sources.RESULTS) for row in w.sources.source_items()], ["2", "1"])
         self.assertIn("Moved 3 of 3", w.activity.status.text())
         self.assertIn("accepted=True name='B-Roll' copy=False parents=2", w.activity.output.toPlainText())
-        self.assertIn(str(root / "B-Roll" / "A.png"), w.activity.output.toPlainText())
+        self.assertIn("folder=B-Roll target=A.png media_id=", w.activity.output.toPlainText())
+        self.assertNotIn(str(root), w.activity.output.toPlainText())
         self.assertEqual(w.preview.source[0], w.grid.current()["path"])
         self.wait_for(lambda: not w.preview.image.source.isNull())
         w.grid.selectAll()
@@ -1893,6 +1895,7 @@ class SessionTest(unittest.TestCase):
             )
         self.assertEqual(len(grid.selectedIndexes()), 2)
 
+        recycled_items = [(Path(item["path"]).name, item["media"]) for item in grid.cards.items]
         def trash(paths):
             for path in paths:
                 Path(path).rename(self.config / Path(path).name)
@@ -1908,6 +1911,8 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(w.sources.roots.topLevelItem(0).text(w.sources.TOTAL), "1")
         self.assertEqual(list(source.iterdir()), [source / "video.mp4"])
         self.assertIn("recycled=2 remaining=1 run_ms=", w.activity.output.toPlainText())
+        for filename, media_id in recycled_items:
+            self.assertIn(f"recycled {filename} media_id={media_id}", w.activity.output.toPlainText())
         w.search.clear()
         self.wait_for(lambda: len(grid.cards.items) == 1)
         w.sources.frame_count.setValue(3)
@@ -3145,7 +3150,15 @@ os._exit(9)
             self.assertIn(f"processors=['objects'] model={OBJECT_MODEL!r}", log)
             self.assertIn("result=updated index_ms=", log)
             detection_log = log.split(f"Label detection id={w.scan_trace.id} start", 1)[1]
-            self.assertIn(f"ext=.png dimensions=96x96 path={source / 'red.png'}", detection_log)
+            catalog_ids = {Path(item["path"]).name: item["media"] for item in w.grid.cards.items}
+            starts = [line for line in detection_log.splitlines() if "index start files=" in line]
+            self.assertTrue(starts)
+            for line in starts:
+                for entry in json.loads(line.split("media=", 1)[1].rsplit(" run_ms=", 1)[0]):
+                    self.assertEqual(entry["media_id"], catalog_ids[entry["filename"]])
+                    self.assertNotIn("path", entry)
+            self.assertRegex(detection_log, r"ext=\.png dimensions=96x96 media_id=\d+ filename=red\.png")
+            self.assertNotIn(str(source), detection_log)
             dimension_probe.assert_not_called()
             models.return_value.faces.assert_not_called()
             w.run_casting.click()
@@ -4293,7 +4306,7 @@ os._exit(9)
         self.assertEqual([call.args[1] for call in sample.call_args_list], [portrait])
         self.assertEqual([call.args[1] for call in digest.call_args_list], [portrait])
         self.assertEqual(w.scan_counts, (2, 2, 1))
-        self.assertIn(f"Failed {invalid}", w.activity.output.toPlainText())
+        self.assertIn(f"Failed {invalid.name}", w.activity.output.toPlainText())
         invalid.unlink()
         probe.reset_mock()
         w.orientation.setCurrentText("Landscape")
@@ -4341,13 +4354,15 @@ os._exit(9)
         detector.return_value = [("Phone", 0.9, None)]
         w.scan("Selected", "Detecting", {"objects"}, selected=[str(bad), str(good)])
         self.wait_for(lambda: not w.scanning and "Phone" in w.labels.index)
-        self.assertIn(f"Skipped objects at 0s for {bad}", w.activity.output.toPlainText())
+        bad_id = next(item["media"] for item in w.grid.cards.items if item["path"] == str(bad))
+        self.assertIn(f"Skipped objects at 0s for {bad.name} media_id={bad_id}", w.activity.output.toPlainText())
         detector.assert_called_once()
         (source / "broken.png").write_bytes(b"not an image")
         w.orientation.setCurrentText("Portrait")
         w.load_media()
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
         self.assertEqual(w.scan_failures, 2)
+        self.assertNotIn(str(source), w.activity.output.toPlainText())
         self.assertEqual(Path(w.grid.cards.items[0]["path"]), good)
 
     def test_refresh_skips_audio_only_mp4_and_indexes_new_video(self):
@@ -4373,17 +4388,18 @@ os._exit(9)
             self.wait_for(lambda: not w.scanning)
             self.assertIn("1 skipped", w.activity.status.text())
             self.assertEqual(w.scan_failures, 0)
-            self.assertIn(f"Skipped {audio} (no video stream)", w.activity.output.toPlainText())
+            self.assertIn(f"Skipped {audio.name} (no video stream)", w.activity.output.toPlainText())
             trace = w.activity.output.toPlainText().split(f"Media refresh id={w.scan_trace.id} start")[-1]
-            skipped = next(line for line in trace.splitlines() if f"Skipped {audio} " in line)
+            skipped = next(line for line in trace.splitlines() if f"Skipped {audio.name} " in line)
             self.assertIn(f"size_bytes={audio.stat().st_size} ext=.mp4", skipped)
             self.assertNotIn("dimensions=", skipped)
             if i == 1:
                 start = next(line for line in trace.splitlines() if "index start files=" in line)
                 batch = json.loads(start.split("media=", 1)[1].rsplit(" run_ms=", 1)[0])
-                self.assertEqual(batch, [dict(path=str(clip), size_bytes=clip.stat().st_size,
+                self.assertEqual(batch, [dict(filename=clip.name, size_bytes=clip.stat().st_size,
                                               ext=".mp4", dimensions="96x128")])
-                self.assertIn(f"ext=.mp4 dimensions=96x128 path={clip}", trace)
+                self.assertRegex(trace, r"ext=\.mp4 dimensions=96x128 media_id=\d+ filename=" + re.escape(clip.name))
+                self.assertNotIn(str(source), trace)
             expected = int(i > 0 and orientation != "Landscape")
             self.wait_for(lambda: w.grid.cards.rowCount() == expected)
             self.assertEqual(next(w.sources.source_items()).text(w.sources.TOTAL), str(int(i > 0)))
@@ -4401,11 +4417,12 @@ os._exit(9)
         window.sources.scan_threads.setValue(3)
         window.sources.add_folders([str(source)])
         self.wait_for(lambda: not window.scanning and window.grid.cards.rowCount() == 2)
-        self.assertIn(f"Failed {invalid}", window.activity.output.toPlainText())
+        self.assertIn(f"Failed {invalid.name}", window.activity.output.toPlainText())
         log = window.activity.output.toPlainText()
         image = source / "a.png"
-        self.assertIn(f"size_bytes={image.stat().st_size} ext=.png dimensions=96x96 path={image}", log)
-        failed = next(line for line in log.splitlines() if f"Failed {invalid}" in line)
+        self.assertRegex(log, rf"size_bytes={image.stat().st_size} ext=\.png dimensions=96x96 media_id=\d+ filename=" + re.escape(image.name))
+        self.assertNotIn(str(source), log)
+        failed = next(line for line in log.splitlines() if f"Failed {invalid.name}" in line)
         self.assertIn(f"size_bytes={invalid.stat().st_size} ext=.mp4", failed)
         self.assertNotIn("dimensions=", failed)
         self.assertIn("2 updated, 0 reused, 1 failed", window.activity.status.text())

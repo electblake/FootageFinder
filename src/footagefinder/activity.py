@@ -4,6 +4,7 @@ from collections import deque
 from datetime import datetime, timedelta
 from itertools import count
 from math import ceil
+from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -20,6 +21,11 @@ from PySide6.QtWidgets import (
 )
 
 from .jobs import Job, WorkQueue
+
+
+def log_name(value):
+    path = Path(value)
+    return path.name or path.drive.rsplit("\\", 1)[-1]
 
 
 class LoadRate:

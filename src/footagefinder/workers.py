@@ -21,11 +21,19 @@ from .scan_process import ScanManager
 from .search import NO_IDENTITY, Batch, Library, face_tree
 
 
-def file_metadata(path, size_bytes, dimensions):
+def file_metadata(path, size_bytes, dimensions, media_id=None):
     fields = {"size_bytes": size_bytes, "ext": path.suffix.lower()}
     if dimensions is not None:
         fields["dimensions"] = f"{dimensions[0]}x{dimensions[1]}"
+    if media_id is not None:
+        fields["media_id"] = media_id
     return fields
+
+
+def compact_reason(reason, path):
+    for name in (str(path), path.as_posix()):
+        reason = reason.replace(repr(name), repr(path.name)).replace(name, path.name)
+    return reason
 
 
 def log_fields(fields):
@@ -62,9 +70,9 @@ class Indexer(QObject):
     file_failed = Signal(object, object, str, str)
     no_video = Signal(object, object, str)
     scan_detail = Signal(object, str)
-    deleted = Signal(str, int)
+    deleted = Signal(str, int, object)
     removed = Signal(object)
-    packed = Signal(str)
+    packed = Signal(str, object)
 
     def __init__(self, data, *, in_memory=False, auto_update=True):
         super().__init__()
@@ -138,6 +146,7 @@ class Indexer(QObject):
         self.video_only_scan = False
         self.orientation = "All"
         self.kind = "All media"
+        self.scan_media = {}
         self.refresh_done = 0
         self.updated = set()
         self.completed = []
@@ -223,7 +232,7 @@ class Indexer(QObject):
         if same_view:
             self.reuse_scan_view(stop)
         if not stop.is_set():
-            self.paths = self.known_paths(roots)
+            self.paths = self.scan_media = self.known_paths(roots)
             self.scan_detail.emit(stop, f"catalog known_paths={len(self.paths)}")
             if self.paths and not same_view and not stop.is_set():
                 self.snapshot()
@@ -270,7 +279,8 @@ class Indexer(QObject):
                     "DELETE FROM files WHERE path=?", ((str(path),) for path in missing)
                 )
             for path in missing:
-                self.scan_detail.emit(stop, f"catalog removed reason=missing path={path}")
+                self.scan_detail.emit(stop, f"catalog removed reason=missing filename={path.name} "
+                                            f"media_id={self.scan_media[path]}")
         # Pending analysis doesn't invalidate a file's existing preview.
         self.waiting = set(self.paths).intersection(pending)
         reuse_snapshot = bool(self.paths) and not missing
@@ -313,12 +323,13 @@ class Indexer(QObject):
         self.metadata_progress.emit(stop, 0, total)
         last_report = monotonic()
         for done, (path, size, error) in enumerate(self.catalog.dimensions(paths, self.pool, stop), 1):
-            if error:
+            if error or size is None:
                 self.unindexed_count += 1
-                self.file_failed.emit(stop, path, error, log_fields(file_metadata(path, paths[path].st_size, size)))
-            elif size is None:
-                self.unindexed_count += 1
-                self.no_video.emit(stop, path, log_fields(file_metadata(path, paths[path].st_size, size)))
+                metadata = log_fields(file_metadata(path, paths[path].st_size, size, self.scan_media.get(path)))
+                if error:
+                    self.file_failed.emit(stop, path, error, metadata)
+                else:
+                    self.no_video.emit(stop, path, metadata)
             elif (size[0] < size[1]) == (self.orientation == "Portrait"):
                 matches[path] = paths[path]
                 dimensions[path] = size
@@ -351,12 +362,12 @@ class Indexer(QObject):
             roots = self.roots
         folders = {}
         paths = {}
-        for (name,) in self.catalog.db.execute("SELECT path FROM files"):
+        for name, media in self.catalog.db.execute("SELECT path,media FROM files ORDER BY path"):
             directory = dirname(name)
             if directory not in folders:
                 folders[directory] = in_sources(Path(name), roots)
             if folders[directory]:
-                paths[Path(name)] = None
+                paths[Path(name)] = media
         return paths
 
     def show_known(self, stop):
@@ -418,7 +429,12 @@ class Indexer(QObject):
         if stop is not self.stop:
             return
         def report_failure(exc_type, error, traceback):
-            self.scan_detail.emit(stop, f"{exc_type.__name__}: {error}")
+            reason = str(error)
+            if isinstance(error, OSError):
+                for name in (error.filename, error.filename2):
+                    if name:
+                        reason = compact_reason(reason, Path(name))
+            self.scan_detail.emit(stop, f"{exc_type.__name__}: {reason}")
             self.processing = False
             self.released.emit(stop)
 
@@ -497,7 +513,8 @@ class Indexer(QObject):
                 queue.ending = self.job.ending
         self.detections.pump()
         for name, item, reason in self.detections.skipped:
-            self.scan_detail.emit(stop, f"Skipped {name} at {item.seconds:g}s for {item.path}: {reason}")
+            self.scan_detail.emit(stop, f"Skipped {name} at {item.seconds:g}s for {item.path.name} "
+                                        f"media_id={item.media}: {compact_reason(reason, item.path)}")
         self.detections.skipped.clear()
         for queue in self.queues.values():
             counts = queue.offset, queue.total
@@ -518,7 +535,8 @@ class Indexer(QObject):
             batch = []
             for path in paths:
                 stamp, dimensions = self.pending[path]
-                batch.append(dict(path=str(path), **file_metadata(path, stamp.st_size, dimensions)))
+                fields = file_metadata(path, stamp.st_size, dimensions, self.scan_media.get(path))
+                batch.append(dict(filename=path.name, **fields))
             self.scan_detail.emit(stop, f"index start files={first}-{first + len(paths) - 1}/{self.total} "
                                         f"media={json.dumps(batch, ensure_ascii=False)}")
             files = self.catalog.prefetch(paths, pool, stop)
@@ -536,7 +554,8 @@ class Indexer(QObject):
                 dimensions = file.dimensions
                 if dimensions is None and file.key[1:] == (stamp.st_size, stamp.st_mtime_ns):
                     dimensions = planned_dimensions
-                metadata = log_fields(file_metadata(file.path, file.key[1], dimensions))
+                media_id = file.media_id if file.media_id is not None else self.scan_media.get(file.path)
+                metadata = log_fields(file_metadata(file.path, file.key[1], dimensions, media_id))
                 if file.error or file.no_video:
                     del self.pending[file.path]
                     self.unindexed_count += 1
@@ -544,7 +563,8 @@ class Indexer(QObject):
                         self.no_video.emit(stop, file.path, metadata)
                     else:
                         self.refresh_done += 1
-                        self.file_failed.emit(stop, file.path, file.error, metadata)
+                        reason = compact_reason(file.error, file.duplicate.path) if file.duplicate else file.error
+                        self.file_failed.emit(stop, file.path, reason, metadata)
                     if file.path in self.waiting:
                         self.waiting.remove(file.path)
                         self.snapshot()
@@ -552,7 +572,7 @@ class Indexer(QObject):
                 result = "updated" if changed else "interrupted" if stop.is_set() else "reused"
                 self.scan_detail.emit(
                     stop, f"index file={position}/{self.total} result={result} "
-                    f"index_ms={index_ms:.2f} {metadata} path={file.path}"
+                    f"index_ms={index_ms:.2f} {metadata} filename={file.path.name}"
                 )
                 if stop.is_set() and not changed:
                     break
@@ -607,6 +627,7 @@ class Indexer(QObject):
     @Slot(object, object, object)
     def pack(self, item, ask, preview_pool):
         preview_pool.waitForDone()
+        row = self.catalog.db.execute("SELECT media FROM files WHERE path=?", (str(item.source),)).fetchone()
         outcome = pack_file(item, ask)
         if outcome in ("Copied", "Moved"):
             source = item.source
@@ -625,7 +646,7 @@ class Indexer(QObject):
                 self.updated.add(target)
             if not item.copy:
                 self.updated.discard(source)
-        self.packed.emit(outcome)
+        self.packed.emit(outcome, row[0] if row else None)
 
     @Slot()
     def publish_pack(self):
@@ -638,7 +659,7 @@ class Indexer(QObject):
         preview_pool.waitForDone()
         send2trash([name])
         with self.catalog.db:
-            self.catalog.db.execute("DELETE FROM files WHERE path=?", (name,))
+            row = self.catalog.db.execute("DELETE FROM files WHERE path=? RETURNING media", (name,)).fetchone()
         path = Path(name)
         self.waiting.discard(path)
         self.paths.pop(path, None)
@@ -648,7 +669,7 @@ class Indexer(QObject):
             self.indexed_paths.remove(name)
             self.directory_counts[dirname(name)] -= 1
         self.total = len(self.paths) + self.unindexed_count + len(self.pending)
-        self.deleted.emit(name, self.total)
+        self.deleted.emit(name, self.total, row[0] if row else None)
 
     @Slot(object)
     def publish_deletes(self, paths):
@@ -706,7 +727,7 @@ class Indexer(QObject):
 
     def detect_selected(self, stop):
         # Use saved samples and the same detector queue as full-folder requests.
-        self.paths = self.known_paths()
+        self.paths = self.scan_media = self.known_paths()
         self.snapshot()
         self.total = self.last_processed = len(self.paths)
         self.last_updated = 0

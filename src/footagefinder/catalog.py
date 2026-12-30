@@ -407,6 +407,7 @@ class ScanFile:
     indexed: bool = False
     error: str | None = None
     no_video: bool = False
+    media_id: int | None = None
     duplicate: "ScanFile | None" = None
     dimensions: tuple[int, int] | None = None
 
@@ -1055,6 +1056,8 @@ class Catalog(CatalogView):
                 "SELECT id FROM media WHERE digest=?", (file.digest,)
             ).fetchone()
         identity = known[0] if known else file.digest
+        if known:
+            file.media_id = known[0]
         if identity in scheduled:
             file.encoding = None
             file.duplicate = scheduled[identity]
@@ -1149,6 +1152,7 @@ class Catalog(CatalogView):
                 self.db.execute(
                     "INSERT OR REPLACE INTO files VALUES(?,?,?,?)", (*file.key, media)
                 )
+        file.media_id = media
         file.indexed = bool(changed)
         if not stop.is_set():
             changed |= detections.enqueue(media, file, video)

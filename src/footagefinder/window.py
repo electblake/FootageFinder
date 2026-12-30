@@ -51,7 +51,7 @@ from PySide6.QtWidgets import (
 
 from . import explorer
 from .jobs import ItemQueue, ScanJob, ScanRequest, WorkItem, WorkQueue
-from .activity import Activity, LoadRate, Trace
+from .activity import Activity, LoadRate, Trace, log_name
 from .app_settings import ApplicationSettings
 from .audio_panel import Audio
 from .overlay_panel import Overlays
@@ -78,7 +78,7 @@ from .subdirs import Subdirs
 from .themes import ThemeDialog
 from .thumbnail_controls import ThumbnailControls
 from .updates import UpdateDialog
-from .workers import Grouper, Indexer, Worker
+from .workers import compact_reason, Grouper, Indexer, Worker
 from .yolo import YoloControls
 
 CONFIG = user_config_path("FootageFinder", appauthor=False)
@@ -1237,12 +1237,13 @@ class Window(QMainWindow):
         self.scan_trace(
             f"start sources={len(discovery_roots)} frames={request.frame_count} scan_threads={request.scan_threads} "
             f"device={request.yolo.device} processors={sorted(request.processors)} "
-            f"model={request.yolo.model!r} pose_model={request.yolo.pose_model!r} "
+            f"model={log_name(request.yolo.model) if request.yolo.model else None!r} "
+            f"pose_model={log_name(request.yolo.pose_model) if request.yolo.pose_model else None!r} "
             f"face_confidence={request.face_confidence} face_threads={request.face_threads} face_device={request.face_device} "
             f"distance={request.distance} in_memory={self.indexer.in_memory}"
         )
         for root, recursive in discovery_roots.items():
-            self.scan_trace(f"source recursive={recursive} path={root}")
+            self.scan_trace(f"source recursive={recursive} folder={log_name(root)}")
         self.scanRequested.emit(request, self.stop, job)
 
     def stop_scan(self):
@@ -1303,12 +1304,12 @@ class Window(QMainWindow):
     def no_video(self, stop, path, metadata):
         if stop is self.stop:
             self.scan_skips += 1
-            self.scan_trace(f"Skipped {path} (no video stream) {metadata}")
+            self.scan_trace(f"Skipped {path.name} (no video stream) {metadata}")
 
     def file_failed(self, stop, path, reason, metadata):
         if stop is self.stop:
             self.scan_failures += 1
-            self.scan_trace(f"Failed {path}: {reason} {metadata}")
+            self.scan_trace(f"Failed {path.name}: {compact_reason(reason, path)} {metadata}")
 
     def scan_detail(self, stop, message):
         if stop is self.stop:
@@ -1350,7 +1351,7 @@ class Window(QMainWindow):
 
     def discovery_progress(self, stop, directory, folders, files):
         if stop is self.stop and not stop.is_set() and self.scanning:
-            message = f"Scanning {directory} · Folders {folders} · Media files {files}"
+            message = f"Scanning {log_name(directory)} · Folders {folders} · Media files {files}"
             self.activity.status.setText(message)
             if self.discovery_report is None or monotonic() - self.discovery_report >= 5:
                 self.scan_trace(message)
@@ -1923,8 +1924,8 @@ class Window(QMainWindow):
             trace = Trace(self.activity, "File Explorer install")
             trace("start menu='Open in FootageFinder' hive=HKEY_CURRENT_USER")
             commands = explorer.install()
-            for key, command in commands.items():
-                trace(f"registered key={key} command={command}")
+            for key in commands:
+                trace(f"registered key={key}")
             trace(f"registered_commands={len(commands)} shell_notified=True")
             QMessageBox.information(
                 self, title, "Installed. On Windows 11, look under Show more options."
@@ -2032,7 +2033,7 @@ class Window(QMainWindow):
         self.activity.status.setText(f"{action} {item.source} to {target}")
         self.packRequested.emit(item, self.folder_merge.ask_pack, self.preview.image.pool)
 
-    def pack_finished(self, outcome):
+    def pack_finished(self, outcome, media_id):
         job = self.pack_job
         item = job.current
         target = item.target
@@ -2047,7 +2048,9 @@ class Window(QMainWindow):
             if outcome == "skip":
                 self.pack_skipped += 1
             job.complete()
-        self.pack_trace(f"file={job.task.done}/{job.task.total} {outcome} source={item.source} target={target}")
+        reference = f" media_id={media_id}" if media_id is not None else ""
+        self.pack_trace(f"file={job.task.done}/{job.task.total} {outcome} source={item.source.name} "
+                        f"folder={item.destination.name} target={target.name}{reference}")
         self.activity.display()
         if item.last_in_batch or not job.waiting or job.paused:
             self.publishing_pack = True
@@ -2166,12 +2169,13 @@ class Window(QMainWindow):
             self.activity.display()
             self.deleteRequested.emit(path, self.preview.image.pool)
 
-    def delete_finished(self, path, remaining):
+    def delete_finished(self, path, remaining, media_id):
         self.recycled_visible.add(path)
         self.delete_changes.append(path)
         self.delete_remaining = remaining
         self.delete_job.complete()
-        self.delete_trace(f"recycled {path}")
+        reference = f" media_id={media_id}" if media_id is not None else ""
+        self.delete_trace(f"recycled {Path(path).name}{reference}")
         self.control_delete(self.delete_job)
 
     def deleted(self, trace, count, total):

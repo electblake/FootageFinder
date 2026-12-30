@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .activity import Trace
+from .activity import Trace, log_name
 
 
 def pack_groups(paths, roots, mode):
@@ -140,7 +140,7 @@ def pack_subfolders(parents, limit):
                     if len(names) == limit:
                         break
         scans.append(
-            f"scandir parent={parent} entries={entries_seen} directories={directories} "
+            f"scandir parent={log_name(parent)} entries={entries_seen} directories={directories} "
             f"new_names={len(names) - before} elapsed_ms={(perf_counter() - started) * 1000:.2f}"
         )
         if len(names) == limit:
@@ -286,7 +286,7 @@ class PackToFolderDialog(QDialog):
         started = perf_counter()
         self.trace(
             f"start mode={self.mode.currentText()!r} selected={len(self.paths)} "
-            f"roots={[str(root) for root in self.roots]} recent_limit={self.recent_limit} "
+            f"roots={[log_name(root) for root in self.roots]} recent_limit={self.recent_limit} "
             f"recent={self.recent!r} subfolder_limit={self.limit}"
         )
         self.groups = pack_groups(self.paths, self.roots, self.mode.currentIndex())
@@ -294,7 +294,7 @@ class PackToFolderDialog(QDialog):
             f"grouped parents={len(self.groups)} elapsed_ms={(perf_counter() - started) * 1000:.2f}"
         )
         for parent, files in self.groups.items():
-            self.trace(f"group files={len(files)} parent={parent}")
+            self.trace(f"group files={len(files)} parent={log_name(parent)}")
         self.update_preview()
         self.names.setStringList(self.recent)
         self.started = False
@@ -431,14 +431,14 @@ class FolderMerge(QObject):
     def show_question(self, question):
         trace = self.parent().pack_trace
         trace(
-            f"conflict folder={question.folder} source={question.source} "
-            f"target={question.destination}"
+            f"conflict folder={question.folder} source={question.source.name} "
+            f"target={question.destination.name}"
         )
         if question.folder:
             settings = self.parent().settings
             if settings is not None and settings.contains(PACK_MERGE):
                 question.answer = settings.value(PACK_MERGE)
-                trace(f"decision={question.answer} origin=settings target={question.destination}")
+                trace(f"decision={question.answer} origin=settings target={question.destination.name}")
                 question.answered.set()
                 return
             dialog = PackMergeDialog(self.parent())
@@ -473,7 +473,7 @@ class FolderMerge(QObject):
                     and dialog.checkBox().isChecked()
                 ):
                     settings.setValue(PACK_MERGE, question.answer)
-                trace(f"decision={question.answer} origin=prompt target={question.destination}")
+                trace(f"decision={question.answer} origin=prompt target={question.destination.name}")
                 question.answered.set()
         else:
             dialog.setWindowTitle("Replace or Skip File")
@@ -499,7 +499,7 @@ class FolderMerge(QObject):
                     if clicked is skip
                     else "cancel"
                 )
-                trace(f"decision={question.answer} target={question.destination}")
+                trace(f"decision={question.answer} target={question.destination.name}")
                 question.answered.set()
 
         dialog.finished.connect(answered)

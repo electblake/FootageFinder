@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Activity logs now show filenames and available catalog media IDs for scan, pack, and Recycle Bin operations. Folder messages use the folder name.
+
 ## [0.59.1] - 2026-12-30
 
 ### Changed
