@@ -247,8 +247,9 @@ class Activity(QDockWidget):
     def log(self, message):
         self.output.appendPlainText(f"{datetime.now().isoformat(timespec='milliseconds')}  {message}")
 
-    def progress(self, done, total):
+    def progress(self, done, total, format_text="%v / %m  (%p%)"):
         if self.active:
             return
         self.bar.setRange(0, max(1, total))
+        self.bar.setFormat(format_text)
         self.bar.setValue(done)

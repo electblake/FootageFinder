@@ -1314,18 +1314,20 @@ class Window(QMainWindow):
         if stop is self.stop:
             self.scan_trace(message)
 
-    def progress(self, stop, i, total, new, timestamp):
+    def progress(self, stop, i, total, new, refresh_done, timestamp):
         if stop is not self.stop or not self.scanning:
             return
         if self.scan_counts is None:
             self.scan_trace(f"plan total={total} cached={i} pending={total - i}")
         elif self.scan_counts != (i, total, new):
             self.scan_trace(f"progress processed={i}/{total} updated={new} pending={total - i}")
-        advanced = self.scan_counts is None or self.scan_counts[0] != i
+        advanced = self.scan_counts is None or self.scan_counts[:2] != (i, total)
         self.scan_counts = i, total, new
         task = self.scan_job.task
         task.stage = "Running"
         if self.request.missing_only:
+            remaining = total - i
+            i, total = refresh_done, refresh_done + remaining
             self.activity.update_task(self.scan_job, i, total)
         else:
             if task.step is None or task.step[0] == "Files":
@@ -1396,6 +1398,7 @@ class Window(QMainWindow):
         self.dispatch()
 
     def finish_scan(self, stop):
+        task = self.scan_job.task
         cleared = self.scan_job.ending == "Clearing"
         suspended = self.scan_job.suspended
         self.scan_released(stop, "Completed")
@@ -1417,8 +1420,8 @@ class Window(QMainWindow):
             return
         done, total, updated = self.scan_counts
         state = f"{self.task} stopped" if stop.is_set() else f"{self.task} complete"
-        if not total and self.request.missing_only and not stop.is_set():
-            self.activity.progress(1, 1)
+        if self.request.missing_only and not task.total and not stop.is_set():
+            self.activity.progress(1, 1, "0 / 0")
         failed = self.scan_failures
         reused = done - updated - failed - self.scan_skips
         skipped = f", {self.scan_skips} skipped" if self.scan_skips else ""

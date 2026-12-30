@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.59.1] - 2026-12-30
+
 ### Changed
 
 - Visual clusters reuses cached neighbor comparisons and ordering within unchanged groups when a rescan adds files. The cache lasts for the current app session.
+- Media refresh progress now counts files that need work in the current run. Cached and skipped files stay out of the progress bar and time estimate.
 
 ## [0.59.0] - 2026-12-30
 

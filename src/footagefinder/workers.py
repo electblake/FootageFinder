@@ -53,7 +53,7 @@ class Indexer(QObject):
     grouping = Signal(object, object, int)
     grouped_count = Signal(object, int, bool)
     released = Signal(object)
-    progress = Signal(object, int, int, int, float)
+    progress = Signal(object, int, int, int, int, float)
     batch = Signal(object, object, object)
     finished = Signal(object)
     queues_started = Signal(object, object)
@@ -138,6 +138,7 @@ class Indexer(QObject):
         self.video_only_scan = False
         self.orientation = "All"
         self.kind = "All media"
+        self.refresh_done = 0
         self.updated = set()
         self.completed = []
         self.pending = OrderedDict()
@@ -278,7 +279,7 @@ class Indexer(QObject):
         self.pending = OrderedDict((path, (eligible[path], dimensions.get(path))) for path in pending)
         self.last_updated = 0
         self.last_processed = len(cached) + self.unindexed_count
-        self.progress.emit(stop, self.last_processed, self.total, 0, monotonic())
+        self.progress.emit(stop, self.last_processed, self.total, 0, self.refresh_done, monotonic())
         if not reuse_snapshot:
             self.snapshot()
         self.published = monotonic()
@@ -542,6 +543,7 @@ class Indexer(QObject):
                     if file.no_video:
                         self.no_video.emit(stop, file.path, metadata)
                     else:
+                        self.refresh_done += 1
                         self.file_failed.emit(stop, file.path, file.error, metadata)
                     if file.path in self.waiting:
                         self.waiting.remove(file.path)
@@ -557,6 +559,7 @@ class Indexer(QObject):
                 del self.pending[file.path]
                 self.waiting.discard(file.path)
                 self.paths[file.path] = None
+                self.refresh_done += int(bool(changed))
                 self.completed.append(file.path)
                 if file.indexed:
                     self.updated.add(file.path)
@@ -597,7 +600,7 @@ class Indexer(QObject):
         if not stop.is_set() and monotonic() >= self.next_report and (self.pending or self.detections.busy()):
             self.report_stages(stop)
         if processed != self.last_processed or len(self.updated) != self.last_updated or stop.is_set():
-            self.progress.emit(stop, processed, self.total, len(self.updated), monotonic())
+            self.progress.emit(stop, processed, self.total, len(self.updated), self.refresh_done, monotonic())
             self.last_processed = processed
             self.last_updated = len(self.updated)
 
@@ -651,7 +654,7 @@ class Indexer(QObject):
     def publish_deletes(self, paths):
         self.folder_totals.emit(self.directory_counts.copy())
         self.removed.emit(paths)
-        self.progress.emit(self.stop, len(self.paths) + self.unindexed_count, self.total, len(self.updated), monotonic())
+        self.progress.emit(self.stop, len(self.paths) + self.unindexed_count, self.total, len(self.updated), self.refresh_done, monotonic())
 
     @Slot(object, str)
     def name_group(self, face_ids, name):
@@ -699,7 +702,7 @@ class Indexer(QObject):
         self.last_updated = 0
         self.published = monotonic()
         self.scan_detail.emit(stop, f"catalog hair samples={queue.total} workers={queue.limit}")
-        self.progress.emit(stop, self.total, self.total, 0, monotonic())
+        self.progress.emit(stop, self.total, self.total, 0, self.refresh_done, monotonic())
 
     def detect_selected(self, stop):
         # Use saved samples and the same detector queue as full-folder requests.
@@ -716,7 +719,7 @@ class Indexer(QObject):
                     "SELECT media FROM files WHERE path=?", (str(path),)
                 ).fetchone()
                 self.detections.enqueue(media, ScanFile(path, (), None), path.suffix.lower() in VIDEOS)
-        self.progress.emit(stop, self.total, self.total, 0, monotonic())
+        self.progress.emit(stop, self.total, self.total, 0, self.refresh_done, monotonic())
 
     @Slot()
     def close(self):
