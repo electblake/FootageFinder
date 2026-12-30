@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.4] - 2026-12-30
+
+### Fixed
+
+- Refresh Media skips audio-only MP4 files, reports their paths in Activity, and continues indexing other media.
+- Damaged image data and videos without usable sample timestamps are reported per file. Detection queues continue processing valid samples in the same batch.
+
 ## [0.56.3] - 2026-12-29
 
 ### Changed

@@ -267,6 +267,7 @@ class Window(QMainWindow):
         self.grouper.grouped.connect(self.worker.grouped)
         self.indexer.progress.connect(self.progress)
         self.indexer.file_failed.connect(self.file_failed)
+        self.indexer.no_video.connect(self.no_video)
         self.indexer.metadata_progress.connect(self.metadata_progress)
         self.indexer.discovery_progress.connect(self.discovery_progress)
         self.indexer.scan_detail.connect(self.scan_detail)
@@ -1205,6 +1206,7 @@ class Window(QMainWindow):
         self.activity.status.setText(f"{self.task} ({job.task.stage.lower()})")
         self.scan_counts = None
         self.scan_failures = 0
+        self.scan_skips = 0
         self.load_rate = LoadRate() if request.missing_only else None
         self.pack_action.setEnabled(False)
         self.scan_roots = request.roots
@@ -1273,6 +1275,11 @@ class Window(QMainWindow):
             if queue in self.activity.active:
                 self.activity.finish(queue, result)
         self.activity.finish(self.scan_job, result)
+
+    def no_video(self, stop, path):
+        if stop is self.stop:
+            self.scan_skips += 1
+            self.scan_trace(f"Skipped {path} (no video stream)")
 
     def file_failed(self, stop, path, reason):
         if stop is self.stop:
@@ -1374,15 +1381,17 @@ class Window(QMainWindow):
         if not total and self.request.missing_only and not stop.is_set():
             self.activity.progress(1, 1)
         failed = self.scan_failures
-        reused = done - updated - failed
+        reused = done - updated - failed - self.scan_skips
+        skipped = f", {self.scan_skips} skipped" if self.scan_skips else ""
+        skip_detail = f" skipped={self.scan_skips}" if self.scan_skips else ""
         failures = f", {failed} failed" if failed else ""
         failed_detail = f" failed={failed}" if failed else ""
         self.scan_trace(
             f"result={'stopped' if stop.is_set() else 'complete'} processed={done}/{total} "
-            f"updated={updated} reused={reused}{failed_detail} unprocessed={total - done}"
+            f"updated={updated} reused={reused}{failed_detail}{skip_detail} unprocessed={total - done}"
         )
         self.activity.status.setText(
-            f"{state} ({updated} updated, {reused} reused{failures})"
+            f"{state} ({updated} updated, {reused} reused{failures}{skipped})"
         )
 
     def loaded(

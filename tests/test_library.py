@@ -12,7 +12,7 @@ import av
 import numpy as np
 from PIL import Image
 
-from footagefinder.catalog import DATA, Catalog, censorship_preview, discover, discover_sources, features, segment_frame, video_encoding
+from footagefinder.catalog import DATA, Catalog, InvalidMedia, censorship_preview, discover, discover_sources, features, segment_frame, video_encoding
 from footagefinder.depth import depth_profile
 from footagefinder.models import Models, OBJECT_MODEL, YoloRun, export_detector
 from footagefinder.search import Library, PoseTree, Query
@@ -500,6 +500,20 @@ class LibraryTest(unittest.TestCase):
         frame, seconds = segment_frame(video, stream, 0, 1, [(0, -2), (80, 76), (102, 98)])
         video.seek.assert_called_once_with(76, stream=stream, backward=True)
         self.assertEqual((frame.pts, seconds), (99, 0.99))
+
+    def test_unusable_video_timeline_is_a_media_read_failure(self):
+        video = Mock()
+        video.decode.return_value = []
+        for duration, start, keys, reason in (
+            (None, 0, [], "duration"), (0, 0, [], "duration"),
+            (10, None, [], "start timestamp"),
+            (10, 0, [(None, 0), (0, None)], "keyframe"),
+            (10, 0, [(0, 0)], "decodable frame"),
+        ):
+            with self.subTest(reason=reason):
+                stream = Mock(start_time=start, duration=duration, time_base=.01)
+                with self.assertRaisesRegex(InvalidMedia, reason):
+                    segment_frame(video, stream, 0, 1, keys)
 
     def test_matroska_scan_uses_segment_duration(self):
         with TemporaryDirectory() as folder:

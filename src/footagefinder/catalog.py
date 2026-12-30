@@ -201,28 +201,51 @@ def palette(image):
     )
 
 
+class InvalidMedia(ValueError):
+    """The input cannot supply the image or timestamp required by the scan."""
+
+
+MEDIA_ERRORS = (InvalidMedia, av.InvalidDataError, av.error.EOFError, av.error.DecoderNotFoundError)
+
+
 def duration_ticks(video, stream):
     if video.format.name == "matroska,webm":
         # Matroska stores duration on the Segment, in container time units.
-        return round(video.duration * stream.time_base.denominator /
-                     (av.time_base * stream.time_base.numerator))
-    return stream.duration
+        ticks = (round(video.duration / (av.time_base * stream.time_base))
+                 if video.duration is not None else None)
+    else:
+        ticks = stream.duration
+    if ticks is None or ticks <= 0:
+        raise InvalidMedia("Video has no usable duration")
+    return ticks
 
 
 def segment_frame(video, stream, index, count, keyframes):
     """Read the frame displayed at the center of zero-based segment index."""
+    if stream.start_time is None:
+        raise InvalidMedia("Video has no start timestamp")
     target = stream.start_time + duration_ticks(video, stream) * (2 * index + 1) // (2 * count)
     # Fragmented MP4 seeks can land on a non-key packet. Choose the keyframe
     # by presentation time, then seek by decode time to account for B-frames.
-    pts, dts = max((pts, dts) for pts, dts in keyframes if pts <= target)
-    start = pts if video.format.name == "matroska,webm" else dts
+    matroska = video.format.name == "matroska,webm"
+    seek_points = ((pts, pts if matroska else dts) for pts, dts in keyframes
+                   if pts is not None and pts <= target and (matroska or dts is not None))
+    point = max(seek_points, default=None)
+    if point is None:
+        raise InvalidMedia("Video has no seekable keyframe before the sample")
+    _, start = point
     video.seek(start, stream=stream, backward=True)
+    selected = None
     for frame in video.decode(stream):
+        if frame.pts is None:
+            continue
         if frame.pts > target:
             break
         selected = frame
         if frame.pts == target:
             break
+    if selected is None:
+        raise InvalidMedia("Video has no decodable frame at the sample time")
     seconds = float((selected.pts - stream.start_time) * stream.time_base)
     return selected, seconds
 
@@ -239,6 +262,8 @@ def scan_result(job, stop):
 def video_samples(path, count, keyframes, frame_quality):
     edge, quality = FRAME_QUALITY[frame_quality]
     with av.open(str(path)) as video:
+        if not video.streams.video:
+            raise InvalidMedia("No video stream to sample")
         stream = video.streams.video[0]
         duration = float(duration_ticks(video, stream) * stream.time_base)
         for index in range(count):
@@ -248,17 +273,33 @@ def video_samples(path, count, keyframes, frame_quality):
             yield (frame.width, frame.height), seconds, jpeg(image, quality=quality), duration
 
 
+@contextmanager
+def open_image(source):
+    try:
+        with Image.open(source) as image:
+            yield image
+    except (Image.DecompressionBombError, SyntaxError, EOFError) as error:
+        raise InvalidMedia(str(error)) from error
+    except OSError as error:
+        if error.errno is not None:
+            raise
+        # Pillow reports unrecognized and truncated image data as OSError without errno.
+        raise InvalidMedia(str(error)) from error
+
+
 def still_image(path):
-    with Image.open(path) as source:
+    with open_image(path) as source:
         return ImageOps.exif_transpose(source).convert("RGB")
 
 
 def media_dimensions(path):
     if path.suffix.lower() in VIDEOS:
         with av.open(str(path)) as video:
+            if not video.streams.video:
+                return None
             stream = video.streams.video[0]
             return stream.cctx.width, stream.cctx.height
-    with Image.open(path) as image:
+    with open_image(path) as image:
         if image.getexif().get(274) in (5, 6, 7, 8):
             return image.height, image.width
         return image.size
@@ -325,6 +366,8 @@ class HashingReader:
 
 def video_encoding(path, stop):
     with av.open(str(path) if isinstance(path, Path) else path) as video:
+        if not video.streams.video:
+            return None
         stream = video.streams.video[0]
         size = 0
         keyframes = []
@@ -335,6 +378,8 @@ def video_encoding(path, stop):
             if packet.is_keyframe:
                 keyframes.append((packet.pts, packet.dts))
         duration = float(duration_ticks(video, stream) * stream.time_base)
+        if stream.average_rate is None:
+            raise InvalidMedia("Video has no frame rate")
         return (stream.name, float(stream.average_rate), size * 8 / duration), keyframes
 
 
@@ -350,13 +395,14 @@ class ScanFile:
     new_sizes: dict = field(default_factory=dict)
     indexed: bool = False
     error: str | None = None
+    no_video: bool = False
     duplicate: "ScanFile | None" = None
 
     @contextmanager
     def read_media(self):
         try:
             yield
-        except (av.InvalidDataError, av.error.EOFError) as error:
+        except MEDIA_ERRORS as error:
             self.error = str(error)
 
 
@@ -425,6 +471,7 @@ class Detections:
         self.catalog = catalog
         self.queues = queues
         self.completed = {}
+        self.skipped = []
         self.write_seconds = 0.0
         self.replaced_skin = set()
 
@@ -475,10 +522,17 @@ class Detections:
         catalog = self.catalog
         tasks = catalog.tasks
         name = queue.processor
+        def submit_single(operation, *args):
+            def run():
+                try:
+                    return operation(*args)
+                except MEDIA_ERRORS as error:
+                    return InvalidMedia(str(error))
+            return queue.pool.submit(run)
         if name == "depth":
-            return queue.pool.submit(tasks.depth, items[0].path)
+            return submit_single(tasks.depth, items[0].path)
         if name == "audio":
-            return queue.pool.submit(tasks.audio, items[0].path, catalog.audio_prompts)
+            return submit_single(tasks.audio, items[0].path, catalog.audio_prompts)
         inputs = []
         for item in items:
             blob = None
@@ -489,13 +543,13 @@ class Detections:
                 ).fetchone()
             inputs.append((item.path, blob, item.extra))
         if name == "censorships":
-            return queue.pool.submit(tasks.censorships, items[0].path, inputs[0][1], catalog.censorship_model)
+            return submit_single(tasks.censorships, items[0].path, inputs[0][1], catalog.censorship_model)
         if name == "overlays":
-            return queue.pool.submit(tasks.overlays, *inputs[0])
+            return submit_single(tasks.overlays, *inputs[0])
         if name == "hair":
-            return queue.pool.submit(tasks.hair, *inputs[0][:2])
+            return submit_single(tasks.hair, *inputs[0][:2])
         if name == "skin_tones":
-            return queue.pool.submit(tasks.skin_tones, *inputs[0][:2], catalog.sampling)
+            return submit_single(tasks.skin_tones, *inputs[0][:2], catalog.sampling)
         model = catalog.pose_model if name == "poses" else catalog.object_model
         if name == "segments":
             model = catalog.segment_model
@@ -504,6 +558,9 @@ class Detections:
     def apply(self, name, items, results):
         catalog = self.catalog
         db = catalog.db
+        if isinstance(results, InvalidMedia):
+            self.skipped.append((name, items[0], str(results)))
+            return
         if name == "audio":
             db.execute(
                 "INSERT OR REPLACE INTO audio_runs VALUES(?,?,?)",
@@ -534,7 +591,13 @@ class Detections:
                 self.replaced_skin.add(item.media)
             catalog.save_skin_tones(item, *results)
         else:
-            for item, ((h, w), values) in zip(items, results, strict=True):
+            successful = []
+            for item, result in zip(items, results, strict=True):
+                if isinstance(result, InvalidMedia):
+                    self.skipped.append((name, item, str(result)))
+                    continue
+                successful.append(item)
+                (h, w), values = result
                 media, seconds = item.media, item.seconds
                 if item.size is None:
                     width, height = db.execute(
@@ -553,6 +616,7 @@ class Detections:
                     if name == "objects" and catalog.scan_labels:
                         db.execute("INSERT OR REPLACE INTO label_scan_thresholds VALUES(?,?,?,?)",
                                    (media, model, seconds, min(.35, catalog.label_confidence)))
+            items = successful
         self.completed.update((item.path, item.media) for item in items)
 
     def pump(self):
@@ -807,7 +871,7 @@ class Catalog:
                 else:
                     file.new_sizes[seconds] = frame_size
                     started = perf_counter()
-                    with Image.open(BytesIO(blob)) as saved:
+                    with open_image(BytesIO(blob)) as saved:
                         vector = features(saved)
                     self.feature_seconds += perf_counter() - started
                     self.db.execute(
@@ -826,7 +890,7 @@ class Catalog:
             "SELECT image FROM video_frames WHERE media=? AND seconds=?",
             (media, preview_time),
         ).fetchone()
-        with Image.open(BytesIO(blob)) as preview:
+        with open_image(BytesIO(blob)) as preview:
             self.update_preview(
                 media, preview, size, duration, np.mean(vectors, axis=0)
             )
@@ -915,6 +979,9 @@ class Catalog:
             result = scan_result(file.analysis, stop)
             if stop.is_set():
                 return
+            if result is None:
+                file.no_video = True
+                return
             file.digest, file.encoding, file.keyframes = result
             file.analysis = None
             known = self.db.execute(
@@ -945,6 +1012,9 @@ class Catalog:
                     result = scan_result(pool.submit(self.tasks.encoding, file.path), stop)
                     if stop.is_set():
                         return
+                    if result is None:
+                        file.no_video = True
+                        return
                     file.encoding, file.keyframes = result
             if sample:
                 file.analysis = pool.submit(
@@ -957,11 +1027,9 @@ class Catalog:
     def index(self, file, frame_count, stop, detections, pool):
         if file.duplicate is not None:
             file.error = file.duplicate.error
-        if not file.error:
-            try:
+        if not file.error and not file.no_video:
+            with file.read_media():
                 return self.index_prepared(file, frame_count, stop, detections, pool)
-            except (av.InvalidDataError, av.error.EOFError) as error:
-                file.error = str(error)
         with self.db:
             self.db.execute("DELETE FROM files WHERE path=?", (str(file.path),))
         return False
@@ -1127,7 +1195,7 @@ class Catalog:
                     file = ScanFile(path, key, None)
                     probes.append((file, pool.submit(self.tasks.dimensions, path)))
                 else:
-                    yield path, size, None
+                    yield path, size if size[0] is not None else None, None
             with self.db:
                 for file, future in probes:
                     with file.read_media():
@@ -1138,7 +1206,7 @@ class Catalog:
                         yield file.path, None, file.error
                     else:
                         self.db.execute("INSERT OR REPLACE INTO source_dimensions VALUES(?,?,?,?,?)",
-                                        (*file.key, *size))
+                                        (*file.key, *(size if size is not None else (None, None))))
                         yield file.path, size, None
 
     def plan(self, paths, stop, frame_count):
@@ -1222,7 +1290,7 @@ class Catalog:
             detections.pump()
             if stop.is_set():
                 break
-            if not files[0].error:
+            if not files[0].error and not files[0].no_video:
                 cached.append(path)
             progress(processed, total, new)
         pool.shutdown(wait=False, cancel_futures=True)

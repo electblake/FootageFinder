@@ -11,6 +11,7 @@ from threading import Barrier, Event, get_ident
 from time import monotonic
 from unittest.mock import patch
 
+import av
 import numpy as np
 from PIL import Image
 from PySide6.QtCore import (
@@ -3997,6 +3998,58 @@ os._exit(9)
         self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 1)
         self.assertEqual(reopened.scan_counts, (1, 1, 1))
         self.assertEqual(reopened.orientation.currentText(), "Portrait")
+
+    def test_damaged_images_do_not_stop_refresh_or_detection_batch(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "photos"
+        source.mkdir()
+        bad, good = source / "bad.jpg", source / "good.jpg"
+        for path, color in ((bad, "red"), (good, "blue")):
+            Image.new("RGB", (128, 192), color).save(path)
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
+        bad.write_bytes(bad.read_bytes()[:-16])
+        detector = self.enterContext(patch("footagefinder.catalog.Models")).return_value.objects
+        detector.return_value = [("Phone", 0.9, None)]
+        w.scan("Selected", "Detecting", {"objects"}, selected=[str(bad), str(good)])
+        self.wait_for(lambda: not w.scanning and "Phone" in w.labels.index)
+        self.assertIn(f"Skipped objects at 0s for {bad}", w.activity.output.toPlainText())
+        detector.assert_called_once()
+        (source / "broken.png").write_bytes(b"not an image")
+        w.orientation.setCurrentText("Portrait")
+        w.load_media()
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+        self.assertEqual(w.scan_failures, 2)
+        self.assertEqual(Path(w.grid.cards.items[0]["path"]), good)
+
+    def test_refresh_skips_audio_only_mp4_and_indexes_new_video(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "clips"
+        source.mkdir()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        audio = source / "audio.mp4"
+        with av.open(str(audio), "w") as output:
+            stream = output.add_stream("aac", rate=48000)
+            frame = av.AudioFrame.from_ndarray(np.zeros((2, 1024), dtype=np.float32), format="fltp", layout="stereo")
+            frame.sample_rate = 48000
+            output.mux(stream.encode(frame))
+            output.mux(stream.encode())
+        clip = source / "new.mp4"
+        for i, orientation in enumerate(("Portrait", "Portrait", "Any Orientation", "Landscape")):
+            if i == 1:
+                write_clip(clip, size=(96, 128))
+            w.orientation.setCurrentText(orientation)
+            w.load_media()
+            self.wait_for(lambda: not w.scanning)
+            self.assertIn("1 skipped", w.activity.status.text())
+            self.assertEqual(w.scan_failures, 0)
+            self.assertIn(f"Skipped {audio} (no video stream)", w.activity.output.toPlainText())
+            expected = int(i > 0 and orientation != "Landscape")
+            self.wait_for(lambda: w.grid.cards.rowCount() == expected)
+            self.assertEqual(next(w.sources.source_items()).text(w.sources.TOTAL), str(int(i > 0)))
 
     def test_refresh_continues_after_corrupt_video_and_indexes_replacement(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))

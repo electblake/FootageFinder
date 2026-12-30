@@ -89,7 +89,7 @@ class ScanTasks:
             with path.open("rb", buffering=1024 * 1024) as source:
                 reader = self._catalog.HashingReader(source)
                 result = self._catalog.video_encoding(reader, self.stop)
-                if self.stop.is_set():
+                if result is None:
                     return
                 encoding, keyframes = result
                 self.record("demux", perf_counter() - started - reader.hash_seconds)
@@ -136,9 +136,7 @@ class ScanTasks:
     def decode_saved(self, blob):
         import numpy as np
         from io import BytesIO
-        from PIL import Image
-
-        with Image.open(BytesIO(blob)) as image:
+        with self._catalog.open_image(BytesIO(blob)) as image:
             return np.asarray(image)
 
     def remember(self, key, rgb):
@@ -199,7 +197,18 @@ class ScanTasks:
         cancelled = self.cancelled[processor]
         if cancelled.is_set():
             return
-        images = [self.pixels(path, blob) for path, blob, _ in inputs]
+        results = [None] * len(inputs)
+        images, positions = [], []
+        for index, (path, blob, _) in enumerate(inputs):
+            try:
+                image = self.pixels(path, blob)
+            except self._catalog.MEDIA_ERRORS as error:
+                results[index] = self._catalog.InvalidMedia(str(error))
+            else:
+                images.append(image)
+                positions.append(index)
+        if not images:
+            return results
         if cancelled.is_set():
             return
         if processor == "faces":
@@ -223,7 +232,9 @@ class ScanTasks:
                 if cancelled.is_set():
                     return
                 values.append(detect(image, model))
-        return [(image.shape[:2], result) for image, result in zip(images, values, strict=True)]
+        for index, image, result in zip(positions, images, values, strict=True):
+            results[index] = image.shape[:2], result
+        return results
 
     @timed
     def censorships(self, path, sample, model):
@@ -268,6 +279,8 @@ class ScanTasks:
             frame = cv2.cvtColor(np.asarray(photo), cv2.COLOR_RGB2BGR)
         else:
             frame = cv2.imdecode(np.frombuffer(sample, np.uint8), cv2.IMREAD_COLOR)
+            if frame is None:
+                raise self._catalog.InvalidMedia("Unreadable saved frame")
         if not self.cancelled["overlays"].is_set():
             return list(self.matcher.detect(frame, keys))
 
