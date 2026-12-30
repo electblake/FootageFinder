@@ -53,7 +53,7 @@ from footagefinder.activity import LoadRate
 from footagefinder.app_settings import ApplicationSettings
 from footagefinder.cache import TABLES, UPDATES, cache_sizes, clear_cache, has_unnamed_runs
 from footagefinder.jobs import Job, ScanJob, ScanRequest, WorkItem
-from footagefinder.catalog import DATA, Catalog, discover_sources, image_preview, jpeg, segment_frame
+from footagefinder.catalog import DATA, Catalog, discover_listing, image_preview, jpeg, segment_frame
 from footagefinder.gpu import GpuDialog
 from footagefinder.grid import MediaGrid, exclusion_brush, thumbnail
 from footagefinder.instance import Instance
@@ -1876,15 +1876,15 @@ class SessionTest(unittest.TestCase):
 
         started, release = Event(), Event()
 
-        def blocked_read(roots, stop, report):
+        def blocked_read(roots, stop, report, workers):
             started.set()
             release.wait(15)
-            return discover_sources(roots, stop)
+            return discover_listing(roots, stop)
 
         def visible():
             return {Path(item["path"]) for item in w.grid.cards.items}
 
-        with patch("footagefinder.catalog.discover_sources", blocked_read):
+        with patch("footagefinder.catalog.discover_listing", blocked_read):
             w = self.open_window([str(first)])
             self.addCleanup(w.close)
             self.addCleanup(release.set)
@@ -1923,13 +1923,13 @@ class SessionTest(unittest.TestCase):
         entered, release = Event(), Event()
         calls = []
 
-        def discover(roots, stop, report):
+        def discover(roots, stop, report, workers):
             calls.append(dict(roots))
             entered.set()
             release.wait(15)
-            return discover_sources(roots, stop)
+            return discover_listing(roots, stop)
 
-        with patch("footagefinder.catalog.discover_sources", discover):
+        with patch("footagefinder.catalog.discover_listing", discover):
             w.load_media()
             self.wait_for(entered.is_set)
             active = w.scan_job
@@ -1964,13 +1964,13 @@ class SessionTest(unittest.TestCase):
         Image.new("RGB", (96, 96), "blue").save(source / "new.png")
         started, release = Event(), Event()
 
-        def blocked_read(roots, stop, report):
+        def blocked_read(roots, stop, report, workers):
             report(source, 1, 0)
             started.set()
             release.wait(15)
             return {}
 
-        with patch("footagefinder.catalog.discover_sources", blocked_read):
+        with patch("footagefinder.catalog.discover_listing", blocked_read):
             w = Window([str(source)], data=self.config, config=self.config)
             self.addCleanup(w.close)
             self.addCleanup(release.set)
@@ -3931,6 +3931,23 @@ os._exit(9)
         self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 4)
         self.assertIn("4 reused", reopened.activity.status.text())
 
+    def test_video_discovery_retains_excluded_images_and_detects_missing_paths(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        indexer = Indexer(root)
+        photo = root / "photo.jpg"
+        clip = root / "clip.mp4"
+        removed = root / "removed.mp4"
+        alternate_spelling = root / "REMOVED.mp4"
+        indexer.paths = [photo, clip, removed, alternate_spelling]
+        indexer.kind = "Video"
+        indexer.video_only_scan = True
+        indexer.image_roots = {}
+        eligible, missing = indexer.plan_listing(
+            {root: [(photo.name, 20, 100), (clip.name, 40, 200), ("new.MOV", 80, 300)]}, Event()
+        )
+        self.assertEqual(eligible, {clip: (40, 200), root / "new.MOV": (80, 300)})
+        self.assertEqual(list(map(str, missing)), [str(removed), str(alternate_spelling)])
+
     def test_media_type_refresh_filters_before_reading_dimensions(self):
         self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
@@ -4245,10 +4262,10 @@ os._exit(9)
         self.addCleanup(release.set)
         original = ScanTasks.discover
 
-        def discover(tasks, roots):
+        def discover(tasks, roots, workers):
             started.set()
             release.wait(10)
-            return original(tasks, roots)
+            return original(tasks, roots, workers)
 
         with patch.object(ScanTasks, "discover", discover):
             w.load_media()

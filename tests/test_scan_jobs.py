@@ -1,4 +1,6 @@
 import json
+import os
+import shutil
 import unittest
 from concurrent.futures import Future
 from hashlib import sha256
@@ -155,6 +157,30 @@ class JobsTest(unittest.TestCase):
             catalog.scan([root], lambda *_: None, Event(), 6)
             measure.assert_not_called()
         self.assertEqual(catalog.db.execute("SELECT count(*) FROM video_samples").fetchone()[0], 6)
+
+    def test_video_copy_reuses_encoding_only_after_content_matches(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        original = root / "original.mp4"
+        write_clip(original)
+        with original.open("ab") as stream:
+            stream.write(b"A")
+        catalog = Catalog(root)
+        self.addCleanup(catalog.db.close)
+        catalog.processors = set()
+        catalog.scan([root], lambda *_: None, Event())
+        alias = root / "copy.mp4"
+        changed = root / "different.mp4"
+        shutil.copy2(original, alias)
+        changed.write_bytes(original.read_bytes()[:-1] + b"B")
+        stamp = original.stat()
+        for path in (alias, changed):
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        with patch.object(ScanTasks, "encoding", autospec=True, side_effect=ScanTasks.encoding) as encoding:
+            catalog.scan([root], lambda *_: None, Event())
+        self.assertEqual([call.args[1] for call in encoding.call_args_list], [changed])
+        ids = dict(catalog.db.execute("SELECT path,media FROM files"))
+        self.assertEqual(ids[str(alias)], ids[str(original)])
+        self.assertNotEqual(ids[str(changed)], ids[str(original)])
 
     def test_parallel_detectors_share_pixels_and_preserve_segment_sizes(self):
         root = Path(self.enterContext(TemporaryDirectory()))

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reduced discovery and scan planning time for large local folders and network shares. Video-only scans still count images on disk and retain their saved results.
+- Scanning a copy of a video now reuses its saved encoding and keyframes once the file contents match.
 - Media refresh now looks up previews and detections for each updated batch by path and frame, reducing delays in large catalogs.
 - The grid displays completed searches during a scan even when more files arrive while visual clustering is running.
 

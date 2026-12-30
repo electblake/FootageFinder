@@ -1,7 +1,7 @@
 """The indexer owns SQLite. Queries and face clustering have independent event loops."""
 
 import json
-from os.path import dirname
+from os.path import dirname, normcase, splitext
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -13,7 +13,7 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from send2trash import send2trash
 
 from . import cache
-from .catalog import Catalog, Detections, ScanFile, VIDEOS, in_sources
+from .catalog import Catalog, Detections, FileStamp, IMAGES, ScanFile, VIDEOS, in_sources
 from .jobs import NAMES, QueueJob, WorkItem
 from .pack import pack_file
 from .scan_process import ScanManager
@@ -187,7 +187,7 @@ class Indexer(QObject):
         # task owns that read, so the indexer can still publish the local catalog.
         pool = ThreadPoolExecutor(max_workers=1)
         started = monotonic()
-        discovery = pool.submit(self.catalog.tasks.discover, roots)
+        discovery = pool.submit(self.catalog.tasks.discover, roots, self.scan_threads)
         pool.shutdown(wait=False)
         same_view = self.request.missing_only and self.published_scope == (self.roots, self.distance)
         if same_view:
@@ -209,20 +209,18 @@ class Indexer(QObject):
                     self.discovery_progress.emit(stop, *position)
                 next_report = monotonic() + 0.5
         if not stop.is_set():
-            # Windows can enumerate the same path with different casing under a
-            # different root. Keep the spelling used by the catalog's path key.
-            saved_paths = {path: path for path in self.paths}
-            discovered = {saved_paths.get(path, path): stat for path, stat in discovery.result().items()}
-            self.disk_discovered.emit(roots, Counter(path.parent for path in discovered))
-            self.scan_detail.emit(stop, f"discovery files={len(discovered)} planning_cache=True")
+            listing = discovery.result()
+            counts = Counter({folder: len(files) for folder, files in listing.items()})
+            self.disk_discovered.emit(roots, counts)
+            self.scan_detail.emit(stop, f"discovery files={counts.total()} planning_cache=True")
             if self.job.ending == "Clearing":
                 self.total = self.last_processed = len(self.paths)
                 self.last_updated = 0
                 self.snapshot()
                 return
             planning = monotonic()
-            eligible = ({path: stat for path, stat in discovered.items() if self.scan_includes(path)}
-                        if self.video_only_scan or self.kind != "All media" else discovered)
+            eligible, missing = self.plan_listing(listing, stop)
+            del listing, discovery
             if self.orientation != "All":
                 eligible = self.orientation_matches(eligible, stop)
             cached, pending = self.catalog.plan(eligible, stop, self.frame_count)
@@ -235,7 +233,6 @@ class Indexer(QObject):
             return
         # Only a complete directory walk can confirm that a cached path is gone.
         # Retain the media and analysis by digest for files that return or move.
-        missing = [path for path in self.paths if path not in discovered]
         if missing:
             with self.catalog.db:
                 self.catalog.db.executemany(
@@ -255,6 +252,28 @@ class Indexer(QObject):
         if not reuse_snapshot:
             self.snapshot()
         self.published = monotonic()
+
+    def plan_listing(self, listing, stop):
+        known = {}
+        for path in self.paths:
+            known.setdefault(path.parent, {})[normcase(path.name)] = path
+        eligible = {}
+        for folder, entries in listing.items():
+            saved = known.get(folder, {})
+            images = self.kind != "Video" and (
+                not self.video_only_scan or folder in self.image_roots
+                or any(self.image_roots.get(parent) for parent in folder.parents)
+            )
+            extensions = (IMAGES if images else set()) | (VIDEOS if self.kind != "Image" else set())
+            for name, size, modified in entries:
+                if stop.is_set():
+                    return eligible, []
+                # Excluded media still exists. Preserve its catalog row and Windows path casing.
+                path = saved.pop(normcase(name), None)
+                if splitext(name)[1].lower() in extensions:
+                    eligible[path if path is not None else folder / name] = FileStamp(size, modified)
+        absent = {path for files in known.values() for path in files.values()}
+        return eligible, [path for path in self.paths if path in absent]
 
     def orientation_matches(self, paths, stop):
         matches = {}
@@ -299,8 +318,15 @@ class Indexer(QObject):
     def known_paths(self, roots=None):
         if roots is None:
             roots = self.roots
-        known = (Path(name) for (name,) in self.catalog.db.execute("SELECT path FROM files"))
-        return [path for path in known if in_sources(path, roots)]
+        folders = {}
+        paths = []
+        for (name,) in self.catalog.db.execute("SELECT path FROM files"):
+            directory = dirname(name)
+            if directory not in folders:
+                folders[directory] = in_sources(Path(name), roots)
+            if folders[directory]:
+                paths.append(Path(name))
+        return paths
 
     def show_known(self, stop):
         if stop is not self.stop:

@@ -12,7 +12,7 @@ import av
 import numpy as np
 from PIL import Image
 
-from footagefinder.catalog import DATA, Catalog, InvalidMedia, censorship_preview, discover, discover_sources, features, segment_frame, video_encoding
+from footagefinder.catalog import DATA, Catalog, InvalidMedia, censorship_preview, discover, discover_listing, discover_sources, features, segment_frame, video_encoding
 from footagefinder.depth import depth_profile
 from footagefinder.models import Models, OBJECT_MODEL, YoloRun, export_detector
 from footagefinder.search import Library, PoseTree, Query
@@ -321,6 +321,23 @@ class LibraryTest(unittest.TestCase):
             with patch("footagefinder.catalog.os.scandir", wraps=os.scandir) as scan:
                 self.assertEqual(list(discover_sources(roots, Event())), [photo])
                 self.assertCountEqual([call.args[0] for call in scan.call_args_list], [parent, child, nested])
+
+    def test_parallel_discovery_counts_overlapping_sources_once(self):
+        parent = Path(self.enterContext(TemporaryDirectory()))
+        child = parent / "nested"
+        child.mkdir()
+        other = Path(self.enterContext(TemporaryDirectory()))
+        files = [child / "PHOTO.JPG", other / "clip.mp4"]
+        for file in files:
+            file.write_bytes(b"media")
+        (other / "notes.txt").touch()
+        roots = {child: False, parent: True, other: False}
+        positions = []
+        with patch("footagefinder.catalog.os.scandir", wraps=os.scandir) as scan:
+            listing = discover_listing(roots, Event(), lambda *pos: positions.append(pos), workers=4)
+        self.assertCountEqual([call.args[0] for call in scan.call_args_list], [parent, child, other])
+        self.assertEqual(listing, {f.parent: [(f.name, 5, f.stat().st_mtime_ns)] for f in files})
+        self.assertEqual(positions[-1][1:], (3, 2))
 
     def test_saved_frame_quality(self):
         root = Path(self.enterContext(TemporaryDirectory()))

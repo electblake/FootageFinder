@@ -7,10 +7,12 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from hashlib import sha256
 from io import BytesIO
-from itertools import batched
+from itertools import batched, chain
 from math import ceil, floor
 from time import perf_counter
 from pathlib import Path
+from threading import Lock
+from typing import NamedTuple
 
 import av
 import numpy as np
@@ -68,6 +70,14 @@ VIDEOS = {
     ".ogv",
     ".3gp",
 }
+MEDIA_EXTENSIONS = IMAGES | VIDEOS
+
+
+class FileStamp(NamedTuple):
+    st_size: int
+    st_mtime_ns: int
+
+
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
@@ -97,6 +107,7 @@ CREATE TABLE IF NOT EXISTS video_samples(
 CREATE TABLE IF NOT EXISTS files(
  path TEXT PRIMARY KEY, size INTEGER, modified INTEGER, media INTEGER REFERENCES media);
 CREATE INDEX IF NOT EXISTS files_media ON files(media);
+CREATE INDEX IF NOT EXISTS files_stamp ON files(size,modified);
 CREATE TABLE IF NOT EXISTS people(
  id INTEGER PRIMARY KEY, name TEXT, exemplar BLOB);
 CREATE TABLE IF NOT EXISTS faces(
@@ -416,9 +427,7 @@ def in_sources(path, roots):
     return any(matching_sources(path, roots))
 
 
-def discover(directory, stop, recursive, visited=None, report=None):
-    if visited is None:
-        visited = set()
+def media_entries(directory, stop, recursive, visited, report):
     directory = Path(directory)
     if stop.is_set() or directory in visited:
         return
@@ -433,11 +442,44 @@ def discover(directory, stop, recursive, visited=None, report=None):
                 report(directory)
             if entry.is_dir(follow_symlinks=False):
                 if recursive:
-                    yield from discover(entry.path, stop, recursive, visited, report)
+                    yield from media_entries(entry.path, stop, recursive, visited, report)
                     if stop.is_set():
                         return
-            elif Path(entry.name).suffix.lower() in IMAGES | VIDEOS and entry.is_file():
-                yield Path(entry.path), entry.stat()
+            elif os.path.splitext(entry.name)[1].lower() in MEDIA_EXTENSIONS and entry.is_file():
+                yield directory, entry
+
+
+def discover(directory, stop, recursive, visited=None, report=None):
+    for folder, entry in media_entries(directory, stop, recursive, set() if visited is None else visited, report):
+        yield folder / entry.name, entry.stat()
+
+
+def discover_listing(roots, stop, progress=None, workers=1):
+    """Group the scan worker's reply by folder and send only the metadata used for planning."""
+    independent = [root for root in roots if not any(roots.get(parent) for parent in root.parents)]
+    positions = {}
+    lock = Lock()
+
+    def scan_root(root):
+        listing = {}
+        visited = set()
+        count = 0
+
+        def report(directory):
+            with lock:
+                positions[root] = len(visited), count
+                progress(directory, sum(p[0] for p in positions.values()), sum(p[1] for p in positions.values()))
+
+        for directory, entry in media_entries(root, stop, roots[root], visited, report if progress else None):
+            stat = entry.stat()
+            listing.setdefault(directory, []).append((entry.name, stat.st_size, stat.st_mtime_ns))
+            count += 1
+        if progress:
+            report(root)
+        return listing
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return {folder: files for listing in pool.map(scan_root, independent) for folder, files in listing.items()}
 
 
 def discover_sources(roots, stop, progress=None):
@@ -962,7 +1004,11 @@ class Catalog:
             ).fetchone()
             file = ScanFile(path, key, cached)
             if not cached:
-                file.analysis = pool.submit(self.tasks.digest, path)
+                # An alias or copy can reuse its stored encoding after its digest is verified.
+                possible_copy = path.suffix.lower() in VIDEOS and self.db.execute(
+                    "SELECT 1 FROM files WHERE size=? AND modified=? LIMIT 1", key[1:]
+                ).fetchone() is not None
+                file.analysis = pool.submit(self.tasks.digest, path, possible_copy)
             files.append(file)
         return files
 
@@ -996,6 +1042,7 @@ class Catalog:
         scheduled[identity] = file
         if file.path.suffix.lower() in VIDEOS:
             sample = True
+            need_encoding = file.encoding is None
             if known:
                 media = known[0]
                 count, encoded, positions = self.db.execute(
@@ -1006,17 +1053,18 @@ class Catalog:
                 ).fetchone()
                 sample = count != frame_count
                 if encoded and (not sample or positions is not None):
+                    need_encoding = False
                     file.encoding = None
                     if sample:
                         file.keyframes = json.loads(positions)
-                elif file.encoding is None:
-                    result = scan_result(pool.submit(self.tasks.encoding, file.path), stop)
-                    if stop.is_set():
-                        return
-                    if result is None:
-                        file.no_video = True
-                        return
-                    file.encoding, file.keyframes = result
+            if need_encoding:
+                result = scan_result(pool.submit(self.tasks.encoding, file.path), stop)
+                if stop.is_set():
+                    return
+                if result is None:
+                    file.no_video = True
+                    return
+                file.encoding, file.keyframes = result
             if sample:
                 file.analysis = pool.submit(
                     self.tasks.sample, file.path, frame_count, file.keyframes, self.frame_quality
@@ -1182,16 +1230,23 @@ class Catalog:
 
     def dimensions(self, paths, pool, stop):
         for batch in batched(paths.items(), 128):
+            keys = [(str(path), stat.st_size, stat.st_mtime_ns) for path, stat in batch]
+            values = ",".join(["(?,?,?)"] * len(keys))
+            sizes = {name: (width, height) for name, width, height in self.db.execute(
+                f"""WITH requested(path,size,modified) AS (VALUES {values})
+                SELECT r.path, CASE WHEN s.path IS NULL THEN m.width ELSE s.width END,
+                               CASE WHEN s.path IS NULL THEN m.height ELSE s.height END
+                FROM requested r LEFT JOIN source_dimensions s USING(path,size,modified)
+                LEFT JOIN files f ON s.path IS NULL AND
+                    (f.path,f.size,f.modified)=(r.path,r.size,r.modified)
+                LEFT JOIN media m ON m.id=f.media WHERE s.path IS NOT NULL OR m.id IS NOT NULL""",
+                tuple(chain.from_iterable(keys)),
+            )}
             probes = []
-            for path, stat in batch:
+            for (path, _), key in zip(batch, keys):
                 if stop.is_set():
                     return
-                key = (str(path), stat.st_size, stat.st_mtime_ns)
-                size = self.db.execute(
-                    """SELECT width,height FROM source_dimensions WHERE path=?1 AND size=?2 AND modified=?3
-                    UNION ALL SELECT m.width,m.height FROM files f JOIN media m ON m.id=f.media
-                    WHERE f.path=?1 AND f.size=?2 AND f.modified=?3 LIMIT 1""", key
-                ).fetchone()
+                size = sizes.get(key[0])
                 if size is None:
                     file = ScanFile(path, key, None)
                     probes.append((file, pool.submit(self.tasks.dimensions, path)))

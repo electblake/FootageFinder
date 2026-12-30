@@ -67,10 +67,10 @@ class ScanTasks:
         return self._catalog.Models(self.data)
 
     @timed
-    def discover(self, roots):
+    def discover(self, roots, workers):
         def report(directory, folders, files):
             self.discovery_position = str(directory), folders, files
-        return self._catalog.discover_sources(roots, self.stop, report)
+        return self._catalog.discover_listing(roots, self.stop, report, workers)
 
     def discovery_progress(self):
         return self.discovery_position
@@ -83,9 +83,9 @@ class ScanTasks:
     def dimensions(self, path):
         return self._catalog.media_dimensions(path)
 
-    def digest(self, path):
+    def digest(self, path, possible_copy=False):
         started = perf_counter()
-        if path.suffix.lower() in self._catalog.VIDEOS:
+        if not possible_copy and path.suffix.lower() in self._catalog.VIDEOS:
             with path.open("rb", buffering=1024 * 1024) as source:
                 reader = self._catalog.HashingReader(source)
                 result = self._catalog.video_encoding(reader, self.stop)
