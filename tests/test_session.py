@@ -974,6 +974,8 @@ class SessionTest(unittest.TestCase):
         tree.scrollTo(index)
         rect = tree.visualRect(index)
         QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=rect.center())
+        self.assertEqual(parent.text(panel.IMAGES), "☑")
+        panel.set_folder_option([parent], panel.IMAGES, Qt.Unchecked)
         self.assertEqual(parent.checkState(panel.IMAGES), Qt.Unchecked)
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
         self.assertEqual({Path(item["path"]).name for item in w.grid.cards.items},
@@ -988,7 +990,7 @@ class SessionTest(unittest.TestCase):
         parent.setCheckState(panel.IMAGES, Qt.Checked)
         self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 4)
 
-    def test_source_images_menu_applies_to_selected_rows(self):
+    def test_source_option_symbols_and_bulk_menu(self):
         self.use_local_tasks()
         source = self.sample_library()
         other = self.config / "empty"
@@ -997,16 +999,36 @@ class SessionTest(unittest.TestCase):
         self.wait_for(lambda: not w.scanning)
         panel = w.sources
         rows = list(panel.source_items())
+        tree = panel.roots
+        self.assertEqual(rows[0].data(panel.ENABLED, Qt.CheckStateRole), Qt.Checked.value)
+        for column in (panel.RECURSIVE, panel.IMAGES, panel.SUBDIRS):
+            index = tree.indexFromItem(rows[0], column)
+            before = index.data()
+            tree.scrollTo(index)
+            QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=tree.visualRect(index).center())
+            QTest.keyClick(tree, Qt.Key_Space)
+            self.assertEqual(index.data(), before)
+            self.assertIsNone(index.data(Qt.CheckStateRole))
         for row in rows:
             row.setSelected(True)
         changed = QSignalSpy(panel.images_changed)
-        for action, state in (("Disable Images", Qt.Unchecked), ("Enable Images", Qt.Checked)):
-            panel.folder_menu(panel.roots.visualItemRect(rows[0]).center())
-            menu = self.app.activePopupWidget()
-            next(item for item in menu.actions() if item.text() == action).trigger()
-            menu.close()
-            self.assertEqual([item.checkState(panel.IMAGES) for item in rows], [state, state])
-            self.wait_for(lambda: not w.scanning)
+        for column in (panel.IMAGES, panel.RECURSIVE, panel.SUBDIRS):
+            label = panel.roots.headerItem().text(column)
+            states = [("Disable", Qt.Unchecked, "☐"), ("Enable", Qt.Checked, "☑")]
+            if column == panel.SUBDIRS:
+                states.reverse()
+            for verb, state, symbol in states:
+                panel.folder_menu(panel.roots.visualItemRect(rows[0]).center())
+                menu = self.app.activePopupWidget()
+                action = next(item for item in menu.actions() if item.text() == f"{verb} {label}")
+                self.assertTrue(action.isEnabled())
+                action.trigger()
+                menu.close()
+                for item in rows:
+                    self.assertEqual(item.text(column), symbol)
+                    self.assertEqual(item.checkState(column), state)
+                    self.assertIsNone(item.data(column, Qt.CheckStateRole))
+                self.wait_for(lambda: not w.scanning)
         self.assertEqual(changed.count(), 2)
 
     def test_upgraded_source_header_scrolls_to_images_and_disk(self):
@@ -1033,7 +1055,7 @@ class SessionTest(unittest.TestCase):
             center = tree.visualRect(index).center()
             self.assertTrue(tree.viewport().rect().contains(center))
         QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=center)
-        self.assertEqual(row.checkState(panel.IMAGES), Qt.Unchecked)
+        self.assertEqual(row.checkState(panel.IMAGES), Qt.Checked)
         self.wait_for(lambda: not w.scanning)
 
     def test_source_columns(self):
@@ -1109,7 +1131,8 @@ class SessionTest(unittest.TestCase):
             point = w.sources.roots.visualItemRect(w.sources.roots.topLevelItem(1)).center()
             w.sources.roots.customContextMenuRequested.emit(point)
             menu = self.app.activePopupWidget()
-            add, enable, disable, action, copy, rescan, recursive, direct, images, videos, remove, purge = menu.actions()
+            (add, enable, disable, action, copy, rescan, recursive, direct, images, videos,
+             subdirs, no_subdirs, remove, purge) = menu.actions()
             self.assertFalse(images.isEnabled())
             self.assertTrue(videos.isEnabled())
             self.assertFalse(enable.isEnabled())
@@ -1133,7 +1156,8 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(
             [a.text() for a in menu.actions()], ["Add folder...", "Enable All", "Disable All", "Rescan",
                                                  "Enable Recursive", "Disable Recursive", "Enable Images",
-                                                 "Disable Images", "Remove from list", "Remove from database…"]
+                                                 "Disable Images", "Enable Subdirs", "Disable Subdirs",
+                                                 "Remove from list", "Remove from database…"]
         )
         menu.actions()[-2].trigger()
         menu.close()
@@ -2677,6 +2701,8 @@ os._exit(9)
         index = tree.indexFromItem(previous, w.sources.IMAGES)
         tree.scrollTo(index)
         QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=tree.visualRect(index).center())
+        self.assertEqual(previous.text(w.sources.IMAGES), "☑")
+        w.sources.set_folder_option([previous], w.sources.IMAGES, Qt.Unchecked)
         self.assertEqual(previous.checkState(w.sources.IMAGES), Qt.Unchecked)
         self.assertEqual(scans.count(), 0)
         previous.setCheckState(w.sources.ENABLED, Qt.Checked)

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.2] - 2026-12-29
+
+### Changed
+
+- Source folders now display ☑ or ☐ for Recursive, Images, and Subdirs. Use the right-click menu to enable or disable each option for the selected folders. Use remains a clickable checkbox.
+
 ## [0.56.1] - 2026-12-29
 
 ### Added

@@ -5,7 +5,7 @@ from os.path import dirname
 from contextlib import closing
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QItemSelectionModel, QSignalBlocker, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSpinBox,
     QSplitter,
-    QStyledItemDelegate,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -41,14 +40,6 @@ def add_folder_actions(menu, paths):
         path = paths[0].absolute()
         menu.addAction("Reveal in File Explorer", lambda: open_folder(path))
         menu.addAction("Copy path", lambda: QApplication.clipboard().setText(str(path)))
-
-
-class ImagesDelegate(QStyledItemDelegate):
-    def editorEvent(self, event, model, option, index):
-        if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
-            checked = index.data(Qt.CheckStateRole) == Qt.Checked.value
-            return model.setData(index, Qt.Unchecked if checked else Qt.Checked, Qt.CheckStateRole)
-        return super().editorEvent(event, model, option, index)
 
 
 class FolderList(QTreeWidget):
@@ -92,6 +83,17 @@ class FolderList(QTreeWidget):
 
 
 class FolderItem(QTreeWidgetItem):
+    def setCheckState(self, column, state):
+        if column in (SourceFolders.RECURSIVE, SourceFolders.IMAGES, SourceFolders.SUBDIRS):
+            self.setText(column, "☑" if state == Qt.Checked else "☐")
+        else:
+            super().setCheckState(column, state)
+
+    def checkState(self, column):
+        if column in (SourceFolders.RECURSIVE, SourceFolders.IMAGES, SourceFolders.SUBDIRS):
+            return Qt.Checked if self.text(column) == "☑" else Qt.Unchecked
+        return super().checkState(column)
+
     def __lt__(self, other):
         column = self.treeWidget().sortColumn()
         if column in (SourceFolders.RESULTS, SourceFolders.TOTAL, SourceFolders.DISK):
@@ -129,7 +131,6 @@ class SourceFolders(QDockWidget):
         self.roots = FolderList()
         self.roots.setHorizontalScrollMode(QTreeWidget.ScrollPerPixel)
         self.roots.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
-        self.roots.setItemDelegateForColumn(self.IMAGES, ImagesDelegate(self.roots))
         self.search.textChanged.connect(self.filter_paths)
         self.roots.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.roots.foldersDropped.connect(self.add_folders)
@@ -282,7 +283,7 @@ class SourceFolders(QDockWidget):
                 item = self.insert_folder(str(path), False, False)
                 item.setData(self.FOLDER, Qt.UserRole, True)
                 for column in (self.RECURSIVE, self.SUBDIRS):
-                    item.setData(column, Qt.CheckStateRole, None)
+                    item.setText(column, "")
                 font = item.font(self.FOLDER)
                 font.setItalic(True)
                 item.setFont(self.FOLDER, font)
@@ -486,18 +487,18 @@ class SourceFolders(QDockWidget):
                 item.setCheckState(self.ENABLED, state)
         self.changed.emit()
 
-    def set_recursive(self, rows, state):
+    def set_folder_option(self, rows, column, state):
         with QSignalBlocker(self.roots):
             for row in rows:
-                row.setCheckState(self.RECURSIVE, state)
-                self.update_disk_row(row)
-        self.recursive_changed.emit()
-
-    def set_images(self, rows, state):
-        with QSignalBlocker(self.roots):
-            for row in rows:
-                row.setCheckState(self.IMAGES, state)
-        self.record_images(rows)
+                row.setCheckState(column, state)
+                if column == self.RECURSIVE:
+                    self.update_disk_row(row)
+        if column == self.IMAGES:
+            self.record_images(rows)
+        elif column == self.RECURSIVE:
+            self.recursive_changed.emit()
+        else:
+            self.subdirs_changed.emit()
 
     def record_images(self, rows):
         for row in rows:
@@ -531,14 +532,16 @@ class SourceFolders(QDockWidget):
             rescan = menu.addAction("Rescan", lambda: self.rescan_requested.emit(roots))
             rescan.setEnabled(self.refresh_media.isEnabled())
             rows = [row for row in self.roots.selectedItems() if not row.data(self.FOLDER, Qt.UserRole)]
-            if rows:
-                for title, state in (("Enable Recursive", Qt.Checked), ("Disable Recursive", Qt.Unchecked)):
-                    action = menu.addAction(title, lambda checked=False, state=state: self.set_recursive(rows, state))
-                    action.setEnabled(any(row.checkState(self.RECURSIVE) != state for row in rows))
             selected = self.roots.selectedItems()
-            for title, state in (("Enable Images", Qt.Checked), ("Disable Images", Qt.Unchecked)):
-                action = menu.addAction(title, lambda checked=False, state=state: self.set_images(selected, state))
-                action.setEnabled(any(row.checkState(self.IMAGES) != state for row in selected))
+            for column, targets in ((self.RECURSIVE, rows), (self.IMAGES, selected), (self.SUBDIRS, rows)):
+                label = self.roots.headerItem().text(column)
+                for verb, state in (("Enable", Qt.Checked), ("Disable", Qt.Unchecked)):
+                    action = menu.addAction(f"{verb} {label}")
+                    action.triggered.connect(
+                        lambda checked=False, targets=targets, column=column, state=state:
+                        self.set_folder_option(targets, column, state)
+                    )
+                    action.setEnabled(any(row.checkState(column) != state for row in targets))
             if not item.data(self.FOLDER, Qt.UserRole):
                 menu.addAction("Remove from list", self.remove_folder)
             purge = menu.addAction("Remove from database…", lambda: self.confirm_purge(paths))
