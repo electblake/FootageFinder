@@ -974,7 +974,7 @@ class SessionTest(unittest.TestCase):
         tree.scrollTo(index)
         rect = tree.visualRect(index)
         QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=rect.center())
-        self.assertEqual(parent.text(panel.IMAGES), "☑")
+        self.assertEqual(parent.text(panel.IMAGES), "✓")
         panel.set_folder_option([parent], panel.IMAGES, Qt.Unchecked)
         self.assertEqual(parent.checkState(panel.IMAGES), Qt.Unchecked)
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
@@ -1014,7 +1014,7 @@ class SessionTest(unittest.TestCase):
         changed = QSignalSpy(panel.images_changed)
         for column in (panel.IMAGES, panel.RECURSIVE, panel.SUBDIRS):
             label = panel.roots.headerItem().text(column)
-            states = [("Disable", Qt.Unchecked, "☐"), ("Enable", Qt.Checked, "☑")]
+            states = [("Disable", Qt.Unchecked, "☐"), ("Enable", Qt.Checked, "✓")]
             if column == panel.SUBDIRS:
                 states.reverse()
             for verb, state, symbol in states:
@@ -2701,7 +2701,7 @@ os._exit(9)
         index = tree.indexFromItem(previous, w.sources.IMAGES)
         tree.scrollTo(index)
         QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=tree.visualRect(index).center())
-        self.assertEqual(previous.text(w.sources.IMAGES), "☑")
+        self.assertEqual(previous.text(w.sources.IMAGES), "✓")
         w.sources.set_folder_option([previous], w.sources.IMAGES, Qt.Unchecked)
         self.assertEqual(previous.checkState(w.sources.IMAGES), Qt.Unchecked)
         self.assertEqual(scans.count(), 0)

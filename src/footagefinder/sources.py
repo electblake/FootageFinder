@@ -85,13 +85,13 @@ class FolderList(QTreeWidget):
 class FolderItem(QTreeWidgetItem):
     def setCheckState(self, column, state):
         if column in (SourceFolders.RECURSIVE, SourceFolders.IMAGES, SourceFolders.SUBDIRS):
-            self.setText(column, "☑" if state == Qt.Checked else "☐")
+            self.setText(column, "✓" if state == Qt.Checked else "☐")
         else:
             super().setCheckState(column, state)
 
     def checkState(self, column):
         if column in (SourceFolders.RECURSIVE, SourceFolders.IMAGES, SourceFolders.SUBDIRS):
-            return Qt.Checked if self.text(column) == "☑" else Qt.Unchecked
+            return Qt.Checked if self.text(column) == "✓" else Qt.Unchecked
         return super().checkState(column)
 
     def __lt__(self, other):

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.3] - 2026-12-29
+
+### Changed
+
+- Source folders now show ✓ for enabled Recursive, Images, and Subdirs options and ☐ for disabled options.
+
 ## [0.56.2] - 2026-12-29
 
 ### Changed
