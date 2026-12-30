@@ -1,3 +1,5 @@
+from bisect import bisect_left, bisect_right
+from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 
@@ -8,14 +10,18 @@ from PySide6.QtCore import (
     QItemSelectionModel,
     QMimeData,
     QModelIndex,
-    QPoint,
+    QPersistentModelIndex,
+    QObject,
+    QRect,
+    QThreadPool,
     QSize,
     Qt,
     QUrl,
     Signal,
+    Slot,
 )
-from PySide6.QtGui import QKeySequence, QBrush, QIcon, QPainter, QPalette, QPen, QPixmap, qGray
-from PySide6.QtWidgets import QApplication, QListView, QStyle, QStyledItemDelegate
+from PySide6.QtGui import QImage, QRegion, QKeySequence, QBrush, QIcon, QPainter, QPalette, QPen, QPixmap, qGray
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QListView, QStyle, QStyledItemDelegate
 
 from .search import NO_IDENTITY
 from .file_drag import COPY, MOVE, drag_files
@@ -78,6 +84,10 @@ class Cards(QAbstractListModel):
                 runs[-1][1] += 1
             else:
                 runs.append([i, i + 1])
+                # Many disjoint insertions repeatedly shift the same list and
+                # update Qt selection ranges. Publish those in one model reset.
+                if len(runs) > 32:
+                    return False
         if previous != len(old):
             return False
         for start, end in runs:
@@ -119,7 +129,55 @@ class Cards(QAbstractListModel):
             return f"ID {item['person']} / Face {item['id']} at {item['seconds']:.1f}s"
 
 
+class DecodedThumbnails(QObject):
+    ready = Signal(object)
+
+
+def decode_images(blobs, receiver):
+    receiver.ready.emit([(blob, QImage.fromData(blob)) for blob in blobs])
+
+
 class MediaCards(Cards):
+    thumbnails_ready = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.pixmaps = OrderedDict()
+        self.loading = set()
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(2)
+        self.decoded = DecodedThumbnails()
+        self.decoded.ready.connect(self.store_images, Qt.QueuedConnection)
+        self.active_batches = 0
+        self.cache_limit = 384
+
+    def request_images(self, visible):
+        missing = [blob for blob in dict.fromkeys(visible)
+                   if blob not in self.pixmaps and blob not in self.loading]
+        while missing and self.active_batches < self.pool.maxThreadCount():
+            batch, missing = missing[:8], missing[8:]
+            self.loading.update(batch)
+            self.active_batches += 1
+            # Only immutable encoded bytes and QImages cross the thread boundary.
+            self.pool.start(lambda batch=batch, receiver=self.decoded: decode_images(batch, receiver))
+
+    @Slot(object)
+    def store_images(self, images):
+        self.active_batches -= 1
+        for blob, image in images:
+            self.loading.remove(blob)
+            self.pixmaps[blob] = QPixmap.fromImage(image)
+            while len(self.pixmaps) > self.cache_limit:
+                self.pixmaps.popitem(last=False)
+        self.thumbnails_ready.emit()
+
+    def data(self, index, role):
+        if role == Qt.DecorationRole and index.isValid():
+            pixmap = self.pixmaps.get(self.items[index.row()]["thumb"])
+            return QIcon(pixmap) if pixmap is not None else None
+        return super().data(index, role)
+
+
     def flags(self, index):
         flags = super().flags(index)
         return flags | Qt.ItemIsDragEnabled if index.isValid() else flags
@@ -156,70 +214,239 @@ class MediaDelegate(QStyledItemDelegate):
     width = 208
     masonry = False
 
-    def sizeHint(self, option, index):
-        if self.masonry:
-            item = index.model().items[index.row()]
-            return QSize(self.width, round(self.width * item["height"] / item["width"]))
-        return QSize(self.width, self.width * 3 // 4)
-
-    def paint(self, painter, option, index):
-        rect = option.rect
-        selected = option.state & QStyle.State_Selected
-        painter.fillRect(
-            rect,
-            option.palette.highlight() if selected else option.palette.alternateBase(),
-        )
-        area = rect.adjusted(3, 3, -3, -3) if selected else rect
-        icon = index.data(Qt.DecorationRole)
-        pixmap = icon.pixmap(icon.availableSizes()[0])
-        size = pixmap.size().scaled(area.size(), Qt.KeepAspectRatio)
-        target = QStyle.alignedRect(option.direction, Qt.AlignCenter, size, area)
-        painter.save()
-        painter.setRenderHint(QPainter.SmoothPixmapTransform)
-        painter.drawPixmap(target, pixmap)
-        painter.restore()
+    def paint_tile(self, painter, rect, palette, selected, pixmap):
+        painter.fillRect(rect, palette.highlight() if selected else palette.alternateBase())
+        if pixmap is not None:
+            area = rect.adjusted(3, 3, -3, -3) if selected else rect
+            size = pixmap.size().scaled(area.size(), Qt.KeepAspectRatio)
+            target = QStyle.alignedRect(Qt.LeftToRight, Qt.AlignCenter, size, area)
+            painter.drawPixmap(target, pixmap)
 
 
-class MediaGrid(Grid):
+class MediaGrid(QAbstractItemView):
     moved = Signal()
     drag_paths = ()
     drop_action = None
     press = None
-    model_type = MediaCards
+    gap = 6
 
     def __init__(self):
         super().__init__()
-        self.setMovement(QListView.Free)
+        self.cards = MediaCards()
+        self.anchor = QPersistentModelIndex()
         self.covers = MediaDelegate(self)
+        self.columns = 1
+        self.column_rows = []
+        self.positions = []
+        self.layout_items = None
+        self.layout_width = 0
+        self.content_height = 0
         self.setItemDelegate(self.covers)
-        self.setVerticalScrollMode(QListView.ScrollPerPixel)
-        self.setSelectionMode(QListView.ExtendedSelection)
-        self.setDragDropMode(QListView.DragOnly)
+        self.setModel(self.cards)
+        self.cards.thumbnails_ready.connect(self.viewport().update)
+        self.cards.dataChanged.connect(self.scheduleDelayedItemsLayout)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.setDragDropMode(QAbstractItemView.DragOnly)
         self.setDefaultDropAction(Qt.CopyAction)
+
+    def current(self):
+        return self.currentIndex().data(Qt.UserRole)
+
+    @Slot(str)
+    def clear_memory(self, resource):
+        if resource == "RAM":
+            self.cards.pixmaps.clear()
+            self.viewport().update()
 
     def set_layout(self, mode):
         current = self.currentIndex()
         visible = self.viewport().rect().intersects(self.visualRect(current))
         self.covers.masonry = mode == "Masonry"
+        self.layout_items = None
         self.doItemsLayout()
         if visible:
             self.scrollTo(current)
 
-    def doItemsLayout(self):
-        gap = 6
-        width = self.viewport().width()
-        columns = max(1, round((width + gap) / (208 + gap)))
-        self.covers.width = (width + gap) // columns - gap
-        super().doItemsLayout()
-        heights = [0] * columns
-        for row in range(self.cards.rowCount()):
+    def layout_masonry(self, items, width):
+        if self.layout_width != width or self.layout_items is None:
+            self.positions = []
+            self.column_rows = [[] for _ in range(self.columns)]
+        start = min(len(items), len(self.positions))
+        for row, (item, position) in enumerate(zip(items, self.positions)):
+            if max(1, round(self.covers.width * item["height"] / item["width"])) != position[2]:
+                start = row
+                break
+        # An appended batch leaves the entire existing layout in place. A size
+        # change can affect column assignments only from that row onward.
+        if start < len(self.positions):
+            for column in self.column_rows:
+                del column[bisect_left(column, start, key=lambda entry: entry[1]):]
+            del self.positions[start:]
+        heights = [column[-1][0] + self.positions[column[-1][1]][2] + self.gap if column else 0
+                   for column in self.column_rows]
+        for row in range(start, len(items)):
+            item = items[row]
+            col = heights.index(min(heights))
+            top = heights[col]
+            height = max(1, round(self.covers.width * item["height"] / item["width"]))
+            self.column_rows[col].append((top, row))
+            self.positions.append((col, top, height))
+            heights[col] += height + self.gap
+        self.content_height = max(0, max(heights) - self.gap)
+        self.layout_items = items
+        self.layout_width = width
+
+    def updateGeometries(self):
+        width = max(1, self.viewport().width())
+        self.columns = max(1, round((width + self.gap) / (208 + self.gap)))
+        self.covers.width = max(1, (width + self.gap) // self.columns - self.gap)
+        items = self.cards.items
+        if self.covers.masonry:
+            if self.layout_items is not items or self.layout_width != width or len(self.positions) != len(items):
+                self.layout_masonry(items, width)
+        else:
+            lines = (len(items) + self.columns - 1) // self.columns
+            self.content_height = max(0, lines * self.row_pitch() - self.gap)
+            self.layout_items = None
+            self.positions = []
+            self.column_rows = []
+        bar = self.verticalScrollBar()
+        bar.setPageStep(self.viewport().height())
+        bar.setSingleStep(max(1, self.row_pitch() // 4))
+        bar.setRange(0, max(0, self.content_height - bar.pageStep()))
+
+    def row_pitch(self):
+        return max(1, self.covers.width * 3 // 4) + self.gap
+
+    def horizontalOffset(self):
+        return 0
+
+    def verticalOffset(self):
+        return self.verticalScrollBar().value()
+
+    def isIndexHidden(self, index):
+        return False
+
+    def visualRect(self, index):
+        if not index.isValid():
+            return QRect()
+        row = index.row()
+        if self.covers.masonry:
+            if self.layout_items is not self.cards.items or len(self.positions) != len(self.cards.items):
+                self.updateGeometries()
+            col, top, height = self.positions[row]
+        else:
+            line, col = divmod(row, self.columns)
+            top = line * self.row_pitch()
+            height = self.row_pitch() - self.gap
+        return QRect(col * (self.covers.width + self.gap), top - self.verticalOffset(),
+                     self.covers.width, height)
+
+    def rows_in(self, rect):
+        count = len(self.cards.items)
+        top = max(0, rect.top() + self.verticalOffset())
+        bottom = rect.bottom() + self.verticalOffset()
+        if self.covers.masonry:
+            for column in self.column_rows:
+                start = max(0, bisect_right(column, (top, count)) - 1)
+                end = bisect_right(column, (bottom, count))
+                for _, row in column[start:end]:
+                    yield row
+        else:
+            yield from range(top // self.row_pitch() * self.columns,
+                             min(count, (bottom // self.row_pitch() + 1) * self.columns))
+
+    def indexAt(self, point):
+        rect = QRect(point, QSize(1, 1))
+        for row in self.rows_in(rect):
             index = self.cards.index(row)
-            column = heights.index(min(heights))
-            x = column * (self.covers.width + gap)
-            self.setPositionForIndex(QPoint(x, heights[column]), index)
-            heights[column] += self.rectForIndex(index).height() + gap
-        self.resizeContents(width, max(0, max(heights) - gap))
-        self.updateGeometries()
+            if self.visualRect(index).contains(point):
+                return index
+        return QModelIndex()
+
+    def paintEvent(self, event):
+        self.executeDelayedItemsLayout()
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        selection = self.selectionModel()
+        palette = self.palette()
+        visible = []
+        for row in self.rows_in(event.rect()):
+            index = self.cards.index(row)
+            rect = self.visualRect(index)
+            if event.rect().intersects(rect):
+                blob = self.cards.items[row]["thumb"]
+                pixmap = self.cards.pixmaps.get(blob)
+                visible.append(blob)
+                if pixmap is not None:
+                    self.cards.pixmaps.move_to_end(blob)
+                self.covers.paint_tile(painter, rect, palette, selection.isSelected(index), pixmap)
+        painter.end()
+        self.cards.cache_limit = max(384, len(visible))
+        self.cards.request_images(visible)
+
+    def scrollTo(self, index, hint=QAbstractItemView.EnsureVisible):
+        self.executeDelayedItemsLayout()
+        rect = self.visualRect(index)
+        if rect.isEmpty():
+            return
+        height = self.viewport().height()
+        if hint == self.ScrollHint.PositionAtCenter:
+            delta = rect.center().y() - height // 2
+        elif hint == self.ScrollHint.PositionAtTop or rect.top() < 0:
+            delta = rect.top()
+        elif hint == self.ScrollHint.PositionAtBottom or rect.bottom() >= height:
+            delta = rect.bottom() + 1 - height
+        else:
+            return
+        self.verticalScrollBar().setValue(self.verticalOffset() + delta)
+
+    def moveCursor(self, action, modifiers):
+        row = self.currentIndex().row()
+        last = len(self.cards.items) - 1
+        page = max(1, self.viewport().height() // self.row_pitch()) * self.columns
+        cursor = QAbstractItemView.CursorAction
+        moves = {cursor.MoveLeft: -1, cursor.MoveRight: 1, cursor.MoveUp: -self.columns,
+                 cursor.MoveDown: self.columns, cursor.MovePageUp: -page, cursor.MovePageDown: page,
+                 cursor.MovePrevious: -1, cursor.MoveNext: 1}
+        if row < 0 or action == cursor.MoveHome:
+            row = 0
+        elif action == cursor.MoveEnd:
+            row = last
+        else:
+            row += moves[action]
+        return self.cards.index(min(last, max(0, row)))
+
+    def currentChanged(self, current, previous):
+        if not QApplication.keyboardModifiers() & Qt.ShiftModifier:
+            self.anchor = QPersistentModelIndex(current)
+        super().currentChanged(current, previous)
+
+    def setSelection(self, rect, command):
+        selection = QItemSelection()
+        rect = rect.normalized()
+        shift = QApplication.keyboardModifiers() & Qt.ShiftModifier
+        current = self.currentIndex()
+        if shift and current.isValid() and self.anchor.isValid():
+            first, last = sorted((self.anchor.row(), current.row()))
+            selection.select(self.cards.index(first), self.cards.index(last))
+            self.selectionModel().select(selection, command)
+            return
+        for row in self.rows_in(rect):
+            index = self.cards.index(row)
+            if self.visualRect(index).intersects(rect):
+                selection.select(index, index)
+        self.selectionModel().select(selection, command)
+
+    def visualRegionForSelection(self, selection):
+        region = QRegion()
+        for row in self.rows_in(self.viewport().rect()):
+            index = self.cards.index(row)
+            if selection.contains(index):
+                region |= self.visualRect(index)
+        return region
 
     def set_select_mode(self, enabled):
         self.setSelectionMode(
@@ -243,6 +470,16 @@ class MediaGrid(Grid):
     def mousePressEvent(self, event):
         self.press = None
         index = self.indexAt(event.position().toPoint())
+        if not event.modifiers() & Qt.ShiftModifier:
+            self.anchor = QPersistentModelIndex(index)
+        elif event.button() == Qt.LeftButton and self.anchor.isValid() and index.isValid():
+            first, last = sorted((self.anchor.row(), index.row()))
+            command = (QItemSelectionModel.Select if event.modifiers() & Qt.ControlModifier
+                       else QItemSelectionModel.ClearAndSelect)
+            self.selectionModel().setCurrentIndex(index, QItemSelectionModel.NoUpdate)
+            self.selectionModel().select(QItemSelection(self.cards.index(first), self.cards.index(last)), command)
+            event.accept()
+            return
         if event.button() == Qt.RightButton and index.isValid():
             if not self.selectionModel().isSelected(index):
                 self.selectionModel().setCurrentIndex(index, QItemSelectionModel.ClearAndSelect)

@@ -160,6 +160,10 @@ class ScanRequest:
     kind: str = "All media"
 
     @property
+    def catalog_hair(self):
+        return not self.missing_only and self.processors == {"hair"}
+
+    @property
     def queue_key(self):
         processor, = self.processors
         return "segments" if self.segments else processor
@@ -175,6 +179,7 @@ class ScanJob(Job):
     def __init__(self, request):
         super().__init__(request.name, background=not request.missing_only)
         self.batches = deque()
+        self.paused_hair = None
         self.append(request)
 
     def append(self, request):
@@ -197,7 +202,7 @@ NAMES = {"depth": "Depth", "segments": "Segments", "censorships": "Censorships",
 
 
 class QueueJob(Job):
-    """FIFO with bounded in-flight work and ordered, exactly-once delivery."""
+    """FIFO dispatch with bounded in-flight work and exactly-once delivery."""
 
     def __init__(self, processor, workers=1):
         super().__init__(NAMES[processor], background=True)
@@ -234,8 +239,16 @@ class QueueJob(Job):
                 for _, future in self.active:
                     future.cancel()
                 self.active.clear()
-            while self.active and self.active[0][1].done():
-                items, future = self.active.popleft()
+            # Each hair result replaces one independent (media, seconds) row.
+            # A slow sample must not hold completed samples or idle their workers.
+            for _ in range(len(self.active)):
+                items, future = self.active[0]
+                if not future.done():
+                    if self.processor != "hair":
+                        break
+                    self.active.rotate(-1)
+                    continue
+                self.active.popleft()
                 apply(self.processor, items, future.result())
                 self.offset += len(items)
             while self.waiting and not self.paused and len(self.active) < self.limit:

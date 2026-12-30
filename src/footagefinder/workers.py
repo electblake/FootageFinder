@@ -14,11 +14,22 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from send2trash import send2trash
 
 from . import cache
-from .catalog import Catalog, CatalogView, Detections, FileStamp, IMAGES, ScanFile, VIDEOS, in_sources
+from .catalog import Catalog, CatalogView, Detections, FileStamp, IMAGES, ScanFile, Target, VIDEOS, in_sources
 from .jobs import NAMES, QueueJob, WorkItem
 from .pack import pack_file
 from .scan_process import ScanManager
 from .search import NO_IDENTITY, Batch, Library, face_tree
+
+
+def file_metadata(path, size_bytes, dimensions):
+    fields = {"size_bytes": size_bytes, "ext": path.suffix.lower()}
+    if dimensions is not None:
+        fields["dimensions"] = f"{dimensions[0]}x{dimensions[1]}"
+    return fields
+
+
+def log_fields(fields):
+    return " ".join(f"{key}={value}" for key, value in fields.items())
 
 
 @dataclass(frozen=True)
@@ -48,8 +59,8 @@ class Indexer(QObject):
     queues_started = Signal(object, object)
     queue_finished = Signal(object, object)
     queue_progress = Signal(object, object, int, int)
-    file_failed = Signal(object, object, str)
-    no_video = Signal(object, object)
+    file_failed = Signal(object, object, str, str)
+    no_video = Signal(object, object, str)
     scan_detail = Signal(object, str)
     deleted = Signal(str, int)
     removed = Signal(object)
@@ -189,6 +200,9 @@ class Indexer(QObject):
         self.advance(stop, first=True)
 
     def plan_scan(self, stop):
+        if self.request.catalog_hair:
+            self.plan_catalog_hair(stop)
+            return
         if self.request.selected:
             self.detect_selected(stop)
             return
@@ -231,8 +245,9 @@ class Indexer(QObject):
             planning = monotonic()
             eligible, missing = self.plan_listing(listing, stop)
             del listing, discovery
+            dimensions = {}
             if self.orientation != "All":
-                eligible = self.orientation_matches(eligible, stop)
+                eligible = self.orientation_matches(eligible, stop, dimensions)
             cached, pending = self.catalog.plan(eligible, stop, self.frame_count)
             self.scan_detail.emit(stop, f"discovery_wall_ms={(planning-started)*1000:.1f} "
                                   f"plan_ms={(monotonic()-planning)*1000:.1f}")
@@ -255,7 +270,7 @@ class Indexer(QObject):
         reuse_snapshot = bool(self.paths) and not missing
         self.paths = dict.fromkeys(cached)
         self.total = len(cached) + len(pending) + self.unindexed_count
-        self.pending = OrderedDict.fromkeys(pending)
+        self.pending = OrderedDict((path, (eligible[path], dimensions.get(path))) for path in pending)
         self.last_updated = 0
         self.last_processed = len(cached) + self.unindexed_count
         self.progress.emit(stop, self.last_processed, self.total, 0, monotonic())
@@ -285,7 +300,7 @@ class Indexer(QObject):
         absent = {path for files in known.values() for path in files.values()}
         return eligible, [path for path in self.paths if path in absent]
 
-    def orientation_matches(self, paths, stop):
+    def orientation_matches(self, paths, stop, dimensions):
         matches = {}
         deferred_indexed = []
         total = len(paths)
@@ -294,12 +309,13 @@ class Indexer(QObject):
         for done, (path, size, error) in enumerate(self.catalog.dimensions(paths, self.pool, stop), 1):
             if error:
                 self.unindexed_count += 1
-                self.file_failed.emit(stop, path, error)
+                self.file_failed.emit(stop, path, error, log_fields(file_metadata(path, paths[path].st_size, size)))
             elif size is None:
                 self.unindexed_count += 1
-                self.no_video.emit(stop, path)
+                self.no_video.emit(stop, path, log_fields(file_metadata(path, paths[path].st_size, size)))
             elif (size[0] < size[1]) == (self.orientation == "Portrait"):
                 matches[path] = paths[path]
+                dimensions[path] = size
             if path in self.paths and path not in matches:
                 stat = paths[path]
                 deferred_indexed.append((str(path), stat.st_size, stat.st_mtime_ns))
@@ -410,6 +426,9 @@ class Indexer(QObject):
             if (busy and not self.request.missing_only and self.job.paused
                     and not any(q.active for q in self.queues.values())):
                 self.job.suspended = True
+                if self.request.catalog_hair:
+                    queue = self.queues["hair"]
+                    self.job.paused_hair = queue.offset, {(item.media, item.seconds) for item in queue.waiting}
             elif busy and not stop.is_set():
                 delay = 0 if self.pending and not self.job.paused else 16
                 QTimer.singleShot(delay, self, lambda: self.advance(stop))
@@ -425,6 +444,10 @@ class Indexer(QObject):
         self.finished.emit(stop)
 
     def report_stages(self, stop):
+        if self.request.catalog_hair:
+            queue = self.queues["hair"]
+            self.scan_detail.emit(stop, f"hair samples={queue.offset}/{queue.total} active={len(queue.active)} "
+                                        f"waiting={len(queue.waiting)} workers={queue.limit}")
         self.scan_detail.emit(
             stop, f"stages {self.catalog.tasks.timings()} "
             f"features_ms={self.catalog.feature_seconds * 1000:.1f} "
@@ -458,7 +481,12 @@ class Indexer(QObject):
         while self.pending and not stop.is_set() and not self.job.paused and not self.job.ending:
             paths = list(islice(self.pending, self.scan_threads))
             first = len(self.paths) + self.unindexed_count + 1
-            self.scan_detail.emit(stop, f"index start files={first}-{first + len(paths) - 1}/{self.total}")
+            batch = []
+            for path in paths:
+                stamp, dimensions = self.pending[path]
+                batch.append(dict(path=str(path), **file_metadata(path, stamp.st_size, dimensions)))
+            self.scan_detail.emit(stop, f"index start files={first}-{first + len(paths) - 1}/{self.total} "
+                                        f"media={json.dumps(batch, ensure_ascii=False)}")
             files = self.catalog.prefetch(paths, pool, stop)
             self.catalog.prepare(files, pool, stop, self.frame_count)
             for file in files:
@@ -469,13 +497,19 @@ class Indexer(QObject):
                 changed = self.catalog.index(file, self.frame_count, stop, self.detections, pool)
                 if not stop.is_set():
                     self.pump(stop)
+                index_ms = (monotonic() - started) * 1000
+                stamp, planned_dimensions = self.pending[file.path]
+                dimensions = file.dimensions
+                if dimensions is None and file.key[1:] == (stamp.st_size, stamp.st_mtime_ns):
+                    dimensions = planned_dimensions
+                metadata = log_fields(file_metadata(file.path, file.key[1], dimensions))
                 if file.error or file.no_video:
                     del self.pending[file.path]
                     self.unindexed_count += 1
                     if file.no_video:
-                        self.no_video.emit(stop, file.path)
+                        self.no_video.emit(stop, file.path, metadata)
                     else:
-                        self.file_failed.emit(stop, file.path, file.error)
+                        self.file_failed.emit(stop, file.path, file.error, metadata)
                     if file.path in self.waiting:
                         self.waiting.remove(file.path)
                         self.snapshot()
@@ -483,7 +517,7 @@ class Indexer(QObject):
                 result = "updated" if changed else "interrupted" if stop.is_set() else "reused"
                 self.scan_detail.emit(
                     stop, f"index file={position}/{self.total} result={result} "
-                    f"index_ms={(monotonic() - started) * 1000:.2f} path={file.path}"
+                    f"index_ms={index_ms:.2f} {metadata} path={file.path}"
                 )
                 if stop.is_set() and not changed:
                     break
@@ -511,7 +545,9 @@ class Indexer(QObject):
             self.paths.update(dict.fromkeys(self.waiting))
             self.waiting.clear()
             self.pending.clear()
-        if self.completed:
+        publish_due = (not self.request.catalog_hair or stop.is_set() or self.job.ending or self.job.paused
+                       or not self.detections.busy() or monotonic() - self.published >= 0.4)
+        if self.completed and publish_due:
             started = monotonic()
             added = {str(path) for path in self.completed} - self.indexed_paths
             if added:
@@ -595,6 +631,42 @@ class Indexer(QObject):
             "SELECT image FROM video_frames WHERE media=? AND seconds=?", (media, seconds)
         ).fetchone()
         self.sample_ready.emit(token, blob)
+
+    def plan_catalog_hair(self, stop):
+        self.paths = self.known_paths()
+        if self.published_scope == (self.roots, self.distance):
+            self.reuse_view.emit(stop)
+        else:
+            self.snapshot()
+        selected = map(Path, self.request.selected) if self.request.selected else self.paths
+        self.catalog.set_scope(path for path in selected if path in self.paths and self.scan_includes(path))
+        rows = self.catalog.db.execute("""
+            WITH sources AS (
+                SELECT f.media, min(f.path) AS path FROM scope CROSS JOIN files f USING(path)
+                GROUP BY f.media
+            )
+            SELECT s.media, s.path, m.kind, frame.seconds
+            FROM sources s JOIN media m ON m.id=s.media
+            LEFT JOIN video_samples frame ON frame.media=s.media
+            WHERE m.kind='Image' OR frame.seconds IS NOT NULL""")
+        queue = self.queues["hair"]
+        resume = self.job.paused_hair
+        self.job.paused_hair = None
+        if resume is not None:
+            queue.total = queue.offset = resume[0]
+        for media, path, kind, seconds in rows:
+            if stop.is_set() or self.job.ending:
+                break
+            video = kind == "Video"
+            target = Target(media, Path(path), seconds if video else 0, video)
+            key = media, target.seconds
+            if resume is None or key in resume[1]:
+                queue.enqueue(key, target)
+        self.total = self.last_processed = len(self.paths)
+        self.last_updated = 0
+        self.published = monotonic()
+        self.scan_detail.emit(stop, f"catalog hair samples={queue.total} workers={queue.limit}")
+        self.progress.emit(stop, self.total, self.total, 0, monotonic())
 
     def detect_selected(self, stop):
         # Use saved samples and the same detector queue as full-folder requests.

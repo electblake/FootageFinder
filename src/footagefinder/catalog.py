@@ -408,6 +408,7 @@ class ScanFile:
     error: str | None = None
     no_video: bool = False
     duplicate: "ScanFile | None" = None
+    dimensions: tuple[int, int] | None = None
 
     @contextmanager
     def read_media(self):
@@ -922,6 +923,7 @@ class Catalog(CatalogView):
                 job = pool.submit(self.tasks.next_samples, file.path)
             segments = []
             for index, (frame_size, seconds, blob, duration) in zip(indices, samples, strict=True):
+                file.dimensions = frame_size
                 cached = self.db.execute(
                     "SELECT features FROM video_frames WHERE media=? AND seconds=?",
                     (media, seconds),
@@ -1017,7 +1019,8 @@ class Catalog(CatalogView):
                 break
             key = (str(path), stat.st_size, stat.st_mtime_ns)
             cached = self.db.execute(
-                "SELECT media FROM files WHERE path=? AND size=? AND modified=?", key
+                """SELECT f.media,m.width,m.height FROM files f JOIN media m ON m.id=f.media
+                   WHERE f.path=? AND f.size=? AND f.modified=?""", key
             ).fetchone()
             file = ScanFile(path, key, cached)
             if not cached:
@@ -1104,8 +1107,10 @@ class Catalog(CatalogView):
         path = file.path
         # Earlier files in this batch may have committed the same digest.
         known = file.cached or self.db.execute(
-            "SELECT id FROM media WHERE digest=?", (file.digest,)
+            "SELECT id,width,height FROM media WHERE digest=?", (file.digest,)
         ).fetchone()
+        if known and known["width"] is not None and known["height"] is not None:
+            file.dimensions = known["width"], known["height"]
         video = path.suffix.lower() in VIDEOS
         if not video and not known:
             analysis = scan_result(file.analysis, stop)
@@ -1138,6 +1143,7 @@ class Catalog(CatalogView):
                     )
                     changed = True
             elif not known:
+                file.dimensions = analysis[1]
                 self.analyze_image(media, analysis, pool, stop)
             if not file.cached:
                 self.db.execute(

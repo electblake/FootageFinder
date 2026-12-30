@@ -516,6 +516,28 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(refreshed["detections"], movie["detections"])
         self.assertEqual(refreshed["label_hits"], movie["label_hits"])
 
+    def test_default_grid_order_survives_name_sort_and_batch_updates(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        catalog = Catalog(root)
+        self.addCleanup(catalog.db.close)
+        db = catalog.db
+        paths = ["a/z.jpg", "b/m.jpg", "c/a.jpg"]
+        for path in paths:
+            media = db.execute("INSERT INTO media(kind,width,height,palette,features) "
+                               "VALUES('Image',32,32,'[]',?)", (bytes(876),)).lastrowid
+            db.execute("INSERT INTO files(path,media) VALUES(?,?)", (path, media))
+        catalog.set_scope(paths[:2])
+        library = Library(db)
+        def titles(query):
+            return [item["title"] for item in library.search(query)]
+        self.assertEqual(titles(Query()), ["z.jpg", "m.jpg"])
+        self.assertEqual(titles(Query(order="Name")), ["m.jpg", "z.jpg"])
+        self.assertEqual(titles(Query()), ["z.jpg", "m.jpg"])
+        catalog.set_scope(paths[1:])
+        library.merge(Batch(db))
+        self.assertEqual(titles(Query()), ["z.jpg", "m.jpg", "a.jpg"])
+        self.assertEqual(titles(Query(order="Name")), ["a.jpg", "m.jpg", "z.jpg"])
+
     def test_orientation_by_media_type(self):
         with TemporaryDirectory() as folder:
             db = Catalog(Path(folder)).db

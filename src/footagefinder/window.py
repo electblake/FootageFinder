@@ -345,7 +345,7 @@ class Window(QMainWindow):
         self.orientation.setToolTip("Landscape includes square images and videos.")
         self.sort = combo(SORTS)
         self.sort.setAccessibleName("Sort by")
-        self.sort.setCurrentText(self.preference("sort", "Name"))
+        self.sort.setCurrentText(self.preference("sort", "Default"))
         self.invert_all = QCheckBox("Invert filters")
         self.invert_all.setToolTip(
             "Swap included and excluded subdirs, identities, skin tones, labels, segments, censorships, audio, overlays, poses, colors, groups and quality filters"
@@ -379,7 +379,7 @@ class Window(QMainWindow):
         self.clear_all.setToolTip("Clear active filters, including hidden tabs. Keep sorting and sensitivity.")
         self.reset = button("Reset", self.reset_filters)
         self.reset.setToolTip(
-            "Clear all filters, sort by Name and restore default filter thresholds and grouping. "
+            "Clear all filters and restore default sorting, thresholds and grouping. "
             "Keep sources, analyses, models and layout."
         )
         self.keep_selection = False
@@ -420,6 +420,7 @@ class Window(QMainWindow):
         details_layout.setContentsMargins(0, 0, 0, 0)
         self.memory = MemoryPanel()
         self.memory.clear_requested.connect(self.indexer.clear_memory)
+        self.memory.clear_requested.connect(self.grid.clear_memory)
         self.indexer.memory_cleared.connect(self.memory.cleared)
         details_layout.addWidget(self.memory)
         details_layout.addWidget(self.tabs, 1)
@@ -1109,7 +1110,9 @@ class Window(QMainWindow):
         panel = self.segments if segments else self.labels
         model = panel.detector.currentData() if "objects" in processors else None
         pose_model = self.poses.detector.currentData() if "poses" in processors else None
-        if not missing_only and processors & {"hair", "skin_tones"}:
+        if not missing_only and processors == {"hair"}:
+            yolo = self.hair.yolo.run(SKIN_MODEL)
+        elif not missing_only and "skin_tones" in processors:
             yolo = self.skin_tones.yolo.run(SKIN_MODEL)
         elif not missing_only and "censorships" in processors:
             yolo = self.censorships.yolo.run(self.censorships.detector.currentData())
@@ -1208,7 +1211,7 @@ class Window(QMainWindow):
         self.stop = Event()
         job.suspended = False
         job.cancel = self.stop.set
-        job.task.stage = "Preparing" if request.selected else "Discovering"
+        job.task.stage = "Preparing" if request.selected or request.catalog_hair else "Discovering"
         self.discovery_report = None
         if request.missing_only:
             job.task.total = 0
@@ -1278,6 +1281,8 @@ class Window(QMainWindow):
             task.stage = "Running"
             unit = "Clips" if queue.processor == "audio" else "Samples"
             self.activity.update_task(self.scan_job, task.done, task.total, (unit, done, total))
+            if self.request.catalog_hair:
+                self.activity.status.setText(f"Detecting hair color {done}/{total} samples")
 
     def queue_finished(self, stop, queue):
         if stop is self.stop and queue in self.activity.active:
@@ -1289,15 +1294,15 @@ class Window(QMainWindow):
                 self.activity.finish(queue, result)
         self.activity.finish(self.scan_job, result)
 
-    def no_video(self, stop, path):
+    def no_video(self, stop, path, metadata):
         if stop is self.stop:
             self.scan_skips += 1
-            self.scan_trace(f"Skipped {path} (no video stream)")
+            self.scan_trace(f"Skipped {path} (no video stream) {metadata}")
 
-    def file_failed(self, stop, path, reason):
+    def file_failed(self, stop, path, reason, metadata):
         if stop is self.stop:
             self.scan_failures += 1
-            self.scan_trace(f"Failed {path}: {reason}")
+            self.scan_trace(f"Failed {path}: {reason} {metadata}")
 
     def scan_detail(self, stop, message):
         if stop is self.stop:
@@ -1388,6 +1393,13 @@ class Window(QMainWindow):
         if cleared or suspended:
             state = "cleared" if cleared else "paused"
             self.activity.status.setText(f"{self.task} {state}")
+            return
+        if self.request.catalog_hair:
+            queue = self.queues["hair"]
+            state = "stopped" if stop.is_set() else "complete"
+            message = f"Hair Color {state} ({queue.offset}/{queue.total} samples processed)"
+            self.scan_trace(message)
+            self.activity.status.setText(message)
             return
         if self.scan_counts is None:
             self.activity.progress(0, 0)
@@ -1636,8 +1648,12 @@ class Window(QMainWindow):
                 self.segments.update_run()
             return
         selected = None
-        if self.keep_selection:
-            selected = {i.data(Qt.UserRole)["path"] for i in self.grid.selectedIndexes()}
+        if self.keep_selection or preserve:
+            selected = {
+                self.grid.cards.items[row]["path"]
+                for span in self.grid.selectionModel().selection()
+                for row in range(span.top(), span.bottom() + 1)
+            }
             self.keep_selection = False
         self.grid.cards.replace(items)
         self.update_pack_action()
@@ -1655,10 +1671,16 @@ class Window(QMainWindow):
                     break
         if selected is not None:
             selection = QItemSelection()
+            start = None
             for row_number, item in enumerate(items):
                 if item["path"] in selected:
-                    index = self.grid.cards.index(row_number)
-                    selection.select(index, index)
+                    if start is None:
+                        start = row_number
+                elif start is not None:
+                    selection.select(self.grid.cards.index(start), self.grid.cards.index(row_number - 1))
+                    start = None
+            if start is not None:
+                selection.select(self.grid.cards.index(start), self.grid.cards.index(len(items) - 1))
             self.grid.selectionModel().select(selection, QItemSelectionModel.ClearAndSelect)
         self.selected()
         if self.restoring:
@@ -2246,7 +2268,7 @@ class Window(QMainWindow):
 
     def restore_filter_defaults(self):
         self.reference = None
-        self.sort.setCurrentText("Name")
+        self.sort.setCurrentText("Default")
         self.threshold.setValue(0.35)
         self.distance.setValue(DEFAULT_DISTANCE)
         self.audio.threshold.setValue(0.5)

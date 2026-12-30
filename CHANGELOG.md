@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.58.0] - 2026-12-30
+
+### Added
+
+- Added Default grid sorting. New profiles and Reset use catalog order, and newly scanned files append to the grid. Existing profiles retain their saved sort.
+- Media refresh Activity logs now include file size in bytes, extension, and dimensions when available from the scan.
+
+### Changed
+
+- Grid and Masonry paint only visible tiles and decode their thumbnails on dedicated workers. Large scan batches preserve selection while updating the grid.
+
+### Fixed
+
+- Detect Hair Colors now processes cataloged media with the Hair Color thread setting and uses saved video frames. Activity reports completed samples, slower samples leave other workers free, and Resume continues with the remaining samples.
+
 ## [0.57.1] - 2026-12-30
 
 ### Fixed

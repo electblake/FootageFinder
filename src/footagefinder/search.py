@@ -23,14 +23,14 @@ WEIGHTS = {
     "Brightness": 0.8,
     "Aspect ratio": 0.25,
 }
-SORTS = ["Name", "Newest", "Largest", "Hue", "Brightness", "Visual clusters"]
+SORTS = ["Default", "Name", "Newest", "Largest", "Hue", "Brightness", "Visual clusters"]
 
 
 @dataclass
 class Query:
     text: str = ""
     kind: str = "All media"
-    order: str = "Name"
+    order: str = "Default"
     weights: tuple = tuple(WEIGHTS.values())
     eps: float = 0.25
     minimum: int = 3
@@ -370,7 +370,6 @@ class Batch:
                 dict.fromkeys(f"#{r:02X}{g:02X}{b:02X}" for r, g, b in item["colors"])
             )
             self.items.append(item)
-        self.items.sort(key=lambda i: i["title"].casefold())
         self.load_censorships(db)
         self.load_poses(db)
         self.segment_models = tuple(segment_models)
@@ -660,7 +659,7 @@ class Library(Batch):
         if batch.pose_index or any(old["poses"] for old, _ in replaced):
             self.pose_tree = self.pose_groups = None
         if replaced:
-            self.items = sorted(self.by_path.values(), key=lambda i: i["title"].casefold())
+            self.items = list(self.by_path.values())
             if any(
                 old["media"] != new["media"] or old["sample_times"] != new["sample_times"]
                 for old, new in replaced
@@ -671,7 +670,6 @@ class Library(Batch):
             return
         self.pose_index.update(batch.pose_index)
         self.items.extend(batch.items)
-        self.items.sort(key=lambda i: i["title"].casefold())
         self.palettes.update(batch.palettes)
         self.quality_counts.update(batch.quality_counts)
         self.merge_counts(self.label_index, batch.label_index)
@@ -802,7 +800,8 @@ class Library(Batch):
         if grouped:
             params = (len(self.items), q.weights, q.eps, q.minimum)
             if params != self.group_params:
-                groups = VisualGroups(self.items, self.features, q, weights)
+                ordered = sorted(self.items, key=lambda item: item["title"].casefold())
+                groups = VisualGroups(ordered, self.features, q, weights)
                 if q.work is not None and q.work.stopped():
                     return []
                 self.groups = groups
@@ -947,13 +946,14 @@ class Library(Batch):
             for i in items:
                 i["caption"] = f"Cosine {scores[i['media']]:.3f}"
             if q.order == "Name":
-                items.sort(key=lambda i: -scores[i["media"]])
+                items.sort(key=lambda i: (-scores[i["media"]], i["title"].casefold()))
         return items
 
     def order_items(self, items, q):
         if not items:
             return []
         if q.reference is not None:
+            items.sort(key=lambda item: item["title"].casefold())
             weights = np.repeat(np.float32(q.weights), [96, 48, 48, 21, 5, 1])
             matrix = np.array([self.features[i["media"]] for i in items]) * weights
             matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)
@@ -969,18 +969,22 @@ class Library(Batch):
                 key = self.groups.by_media[str(item["media"])]
                 item["caption"] = self.group_index[key]["title"]
             return items
+        if q.order == "Default" or (q.order == "Name" and q.face is not None and not q.reverse_match):
+            return items
         if q.work:
             q.work.begin_phase(f"Sorting by {q.order.lower()}", len(items))
-        if q.order != "Name":
-            def sort_key(item):
-                if q.work:
-                    q.work.done += 1
-                if q.order == "Hue":
-                    return rgb_to_hsv(*item["colors"][0])[0]
-                if q.order == "Brightness":
-                    return self.features[item["media"]][-6]
-                return -item["modified" if q.order == "Newest" else "size"]
-            items.sort(key=sort_key)
+        def sort_key(item):
+            if q.work:
+                q.work.done += 1
+            name = item["title"].casefold()
+            if q.order == "Name":
+                return name
+            if q.order == "Hue":
+                return rgb_to_hsv(*item["colors"][0])[0], name
+            if q.order == "Brightness":
+                return self.features[item["media"]][-6], name
+            return -item["modified" if q.order == "Newest" else "size"], name
+        items.sort(key=sort_key)
         if q.work:
             q.work.done = len(items)
         return items

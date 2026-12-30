@@ -55,7 +55,7 @@ from footagefinder.cache import TABLES, UPDATES, cache_sizes, clear_cache, has_u
 from footagefinder.jobs import Job, ScanJob, ScanRequest, WorkItem
 from footagefinder.catalog import DATA, Catalog, discover_listing, image_preview, jpeg, segment_frame
 from footagefinder.gpu import GpuDialog
-from footagefinder.grid import MediaGrid, exclusion_brush, thumbnail
+from footagefinder.grid import MediaGrid, decode_images, exclusion_brush, thumbnail
 from footagefinder.instance import Instance
 from footagefinder.labels import Colors
 from footagefinder.models import DETECTORS, OBJECT_MODEL, YoloRun
@@ -228,8 +228,8 @@ class SessionTest(unittest.TestCase):
         self.app.sendPostedEvents(w, QEvent.Type.MetaCall)
         show.assert_not_called()
 
-    def wait_for(self, condition):
-        deadline = monotonic() + 15
+    def wait_for(self, condition, *, timeout=15):
+        deadline = monotonic() + timeout
         while not condition():
             self.app.processEvents()
             self.assertLess(monotonic(), deadline)
@@ -1480,6 +1480,62 @@ class SessionTest(unittest.TestCase):
         grid.set_layout("Masonry")
         self.assertTrue(grid.viewport().rect().contains(grid.visualRect(current).center()))
 
+    def test_large_grid_decodes_visible_thumbnails_without_blocking_refresh(self):
+        source = self.sample_library()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 3)
+        grid = w.grid
+        item = grid.cards.items[0]
+        items = [dict(item, path=f"{row}.mp4", thumb=item["thumb"] + row.to_bytes(4, "little"))
+                 for row in range(28000)]
+        entered, release = Event(), Event()
+        threads = set()
+
+        def hold(blobs, receiver):
+            threads.add(get_ident())
+            entered.set()
+            release.wait(15)
+            decode_images(blobs, receiver)
+
+        with patch("footagefinder.grid.decode_images", hold):
+            self.addCleanup(release.set)
+            grid.cards.replace(items)
+            self.wait_for(entered.is_set)
+            last = grid.cards.index(len(items) - 1)
+            grid.scrollTo(last)
+            self.app.processEvents()
+            self.assertTrue(grid.visualRect(last).intersects(grid.viewport().rect()))
+            self.assertLessEqual(len(grid.cards.loading), 16)
+            self.assertNotIn(get_ident(), threads)
+            Image.new("RGB", (72, 64), "purple").save(source / "fresh.png")
+            w.load_media()
+            self.wait_for(lambda: not w.scanning and grid.cards.rowCount() == 4)
+            release.set()
+            self.wait_for(lambda: grid.cards.active_batches == 0)
+        self.assertEqual({Path(i["path"]).name for i in grid.cards.items}, {"1.jpg", "2.jpg", "3.jpg", "fresh.png"})
+
+    def test_interleaved_grid_batch_preserves_selection_and_masonry_positions(self):
+        w = self.open_window([str(self.sample_library())])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        grid = w.grid
+        sample = grid.cards.items[0]
+        items = []
+        for i in range(96):
+            path = self.config / f"{i}.jpg"
+            path.write_bytes(sample["thumb"])
+            items.append(dict(sample, path=str(path), height=100 + i))
+        w.display_items(items[::2], preserve=False)
+        grid.set_layout("Masonry")
+        grid.setCurrentIndex(grid.cards.index(12))
+        grid.selectionModel().select(grid.cards.index(18), grid.selectionModel().SelectionFlag.Select)
+        inserted = QSignalSpy(grid.cards.rowsInserted)
+        w.display_items(items, preserve=True)
+        self.assertEqual(inserted.count(), 0)
+        self.assertEqual(grid.current()["path"], items[24]["path"])
+        self.assertEqual(sorted(i.row() for i in grid.selectedIndexes()), [24, 36])
+        grid.scrollTo(grid.cards.index(36))
+        self.assertEqual(grid.indexAt(grid.visualRect(grid.cards.index(36)).center()).row(), 36)
+
     def test_media_selection_bar(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         shutil.copyfile(DATA / OBJECT_MODEL, self.config / OBJECT_MODEL)
@@ -2441,7 +2497,7 @@ os._exit(9)
             self.assertEqual(w.activity.status.text(), "Sorting")
             self.assertEqual(w.sort_job.task.total, 2)
             self.assertEqual(w.grid.viewport().cursor().shape(), Qt.BusyCursor)
-            self.assertEqual(w.last_query.order, "Name")
+            self.assertEqual(w.last_query.order, "Default")
             release.set()
             self.wait_for(lambda: w.last_query.order == "Hue")
 
@@ -2985,6 +3041,7 @@ os._exit(9)
 
     def test_source_folder_processors(self):
         self.use_local_tasks()
+        dimension_probe = self.enterContext(patch.object(ScanTasks, "dimensions", autospec=True))
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "photos"
         source.mkdir()
@@ -3025,6 +3082,9 @@ os._exit(9)
             self.assertIn(f"Label detection id={w.scan_trace.id} start", log)
             self.assertIn(f"processors=['objects'] model={OBJECT_MODEL!r}", log)
             self.assertIn("result=updated index_ms=", log)
+            detection_log = log.split(f"Label detection id={w.scan_trace.id} start", 1)[1]
+            self.assertIn(f"ext=.png dimensions=96x96 path={source / 'red.png'}", detection_log)
+            dimension_probe.assert_not_called()
             models.return_value.faces.assert_not_called()
             w.run_casting.click()
             self.wait_for(lambda: not w.scanning and len(w.faces) == 1)
@@ -3622,6 +3682,74 @@ os._exit(9)
             self.assertEqual(models.return_value.objects.call_count, 3)
             models.return_value.faces.assert_not_called()
 
+    def test_hair_button_uses_catalog_frames_and_keeps_workers_busy(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "clips"
+        source.mkdir()
+        (self.config / SKIN_MODEL).touch()
+        for i in range(3):
+            write_clip(source / f"{i}.mp4", size=(96 + i * 16, 128))
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        w.sources.scan_threads.setValue(1)
+        w.hair.yolo.threads.setValue(2)
+        (source / "unindexed.mp4").write_bytes(b"not in the catalog")
+        entered, release = Event(), Event()
+        processed = []
+        def hair(tasks, path, blob):
+            image = tasks.decode_saved(blob)
+            if path.name == "0.mp4":
+                entered.set()
+                release.wait(12)
+            processed.append(path.name)
+            return image.shape[:2], []
+
+        with patch.object(ScanTasks, "hair", hair), patch.object(ScanTasks, "discover") as discover, \
+                patch.object(ScanTasks, "sample") as sample:
+            self.addCleanup(release.set)
+            w.hair.run_all.click()
+            self.wait_for(entered.is_set)
+            self.wait_for(lambda: w.queues["hair"].offset == 2)
+            self.assertEqual(w.queues["hair"].limit, 2)
+            self.assertCountEqual(processed, ["1.mp4", "2.mp4"])
+            release.set()
+            self.wait_for(lambda: not w.scanning)
+            self.assertCountEqual(processed, ["0.mp4", "1.mp4", "2.mp4"])
+            self.assertIn("catalog hair samples=3 workers=2", w.activity.output.toPlainText())
+            discover.assert_not_called()
+            sample.assert_not_called()
+
+    def test_hair_button_resume_processes_only_waiting_samples(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        (self.config / SKIN_MODEL).touch()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        w.hair.yolo.threads.setValue(1)
+        entered, release = Event(), Event()
+        processed = []
+        def hair(tasks, path, blob):
+            entered.set()
+            release.wait(12)
+            processed.append(path.name)
+            return (64, 64), []
+
+        with patch.object(ScanTasks, "hair", hair):
+            self.addCleanup(release.set)
+            w.hair.run_all.click()
+            self.wait_for(entered.is_set)
+            job = w.manual["hair"]
+            controls = next(c for c in w.activity.controls if c.job is job)
+            controls.pause.click()
+            release.set()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(len(processed), 1)
+            controls.pause.click()
+            self.wait_for(lambda: "hair" not in w.manual)
+            self.assertCountEqual(processed, ["1.jpg", "2.jpg", "3.jpg"])
+            self.assertIn("3/3 samples processed", w.activity.status.text())
+
     def test_hair_threads_parallelize_shade_analysis(self):
         from footagefinder.hair import sample_hair
 
@@ -3635,7 +3763,8 @@ os._exit(9)
         w = self.open_window([str(source)])
         w.hair.yolo.threads.setValue(1)
         w.run_hair(paths)
-        self.wait_for(lambda: not w.scanning and sum(e["count"] for e in w.hair.index.values()) == 2)
+        self.wait_for(lambda: "hair" not in w.manual and sum(e["count"] for e in w.hair.index.values()) == 2,
+                      timeout=60)
         expected = {key: entry["count"] for key, entry in w.hair.index.items()}
         workers = set()
         barrier = Barrier(2, timeout=5)
@@ -3648,7 +3777,7 @@ os._exit(9)
         with patch("footagefinder.hair.sample_hair", side_effect=analyze):
             w.hair.yolo.threads.setValue(2)
             w.run_hair(paths)
-            self.wait_for(lambda: not w.scanning)
+            self.wait_for(lambda: "hair" not in w.manual, timeout=60)
         self.assertEqual(len(workers), 2)
         self.assertEqual({key: entry["count"] for key, entry in w.hair.index.items()}, expected)
         catalog = Catalog(self.config)
@@ -4183,6 +4312,16 @@ os._exit(9)
             self.assertIn("1 skipped", w.activity.status.text())
             self.assertEqual(w.scan_failures, 0)
             self.assertIn(f"Skipped {audio} (no video stream)", w.activity.output.toPlainText())
+            trace = w.activity.output.toPlainText().split(f"Media refresh id={w.scan_trace.id} start")[-1]
+            skipped = next(line for line in trace.splitlines() if f"Skipped {audio} " in line)
+            self.assertIn(f"size_bytes={audio.stat().st_size} ext=.mp4", skipped)
+            self.assertNotIn("dimensions=", skipped)
+            if i == 1:
+                start = next(line for line in trace.splitlines() if "index start files=" in line)
+                batch = json.loads(start.split("media=", 1)[1].rsplit(" run_ms=", 1)[0])
+                self.assertEqual(batch, [dict(path=str(clip), size_bytes=clip.stat().st_size,
+                                              ext=".mp4", dimensions="96x128")])
+                self.assertIn(f"ext=.mp4 dimensions=96x128 path={clip}", trace)
             expected = int(i > 0 and orientation != "Landscape")
             self.wait_for(lambda: w.grid.cards.rowCount() == expected)
             self.assertEqual(next(w.sources.source_items()).text(w.sources.TOTAL), str(int(i > 0)))
@@ -4201,6 +4340,12 @@ os._exit(9)
         window.sources.add_folders([str(source)])
         self.wait_for(lambda: not window.scanning and window.grid.cards.rowCount() == 2)
         self.assertIn(f"Failed {invalid}", window.activity.output.toPlainText())
+        log = window.activity.output.toPlainText()
+        image = source / "a.png"
+        self.assertIn(f"size_bytes={image.stat().st_size} ext=.png dimensions=96x96 path={image}", log)
+        failed = next(line for line in log.splitlines() if f"Failed {invalid}" in line)
+        self.assertIn(f"size_bytes={invalid.stat().st_size} ext=.mp4", failed)
+        self.assertNotIn("dimensions=", failed)
         self.assertIn("2 updated, 0 reused, 1 failed", window.activity.status.text())
         self.assertEqual(window.scan_counts, (3, 3, 2))
 
@@ -4718,7 +4863,7 @@ os._exit(9)
         self.wait_for(lambda: w.last_query == w.latest_query and len(w.grid.cards.items) == 3)
         w.close()
         w = self.open_window([])
-        self.assertEqual(w.sort.currentText(), "Name")
+        self.assertEqual(w.sort.currentText(), "Default")
         self.assertIsNone(w.reference)
         self.assertIsNone(w.all_identities)
         self.assertFalse(w.search.text() or w.quality.has_range())
