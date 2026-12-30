@@ -73,6 +73,10 @@ class ScanTasks:
     def stat(self, path):
         return path.stat()
 
+    @timed
+    def dimensions(self, path):
+        return self._catalog.media_dimensions(path)
+
     def digest(self, path):
         started = perf_counter()
         if path.suffix.lower() in self._catalog.VIDEOS:
@@ -351,7 +355,7 @@ class ScanManager(BaseManager):
 ScanManager.register(
     "tasks", ScanTasks,
     exposed=("cancel", "clear_memory", "timings", "next_samples", "detect",
-             "discover", "stat", "digest", "encoding", "preview", "image", "sample",
+             "discover", "stat", "dimensions", "digest", "encoding", "preview", "image", "sample",
              "depth", "audio", "censorships", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces",
              "skin_tones", "hair", "configure_detector", "configure_faces", "set_label_threshold"),
 )

@@ -23,6 +23,7 @@ from .search import NO_IDENTITY, Batch, Library, face_tree
 class Indexer(QObject):
     folder_totals = Signal(object)
     disk_discovered = Signal(object, object)
+    metadata_progress = Signal(object, int, int)
     sample_ready = Signal(object, object)
     cache_sizes_ready = Signal(object, bool)
     memory_cleared = Signal(str)
@@ -105,6 +106,8 @@ class Indexer(QObject):
         self.roots = roots
         self.refresh_roots = None
         self.video_only_scan = False
+        self.orientation = "All"
+        self.kind = "All media"
         self.updated = set()
         self.completed = []
         self.pending = deque()
@@ -133,6 +136,8 @@ class Indexer(QObject):
         self.scan_threads = request.scan_threads
         self.begin(request.roots, stop, request.distance)
         self.refresh_roots = request.refresh_roots
+        self.orientation = request.orientation
+        self.kind = request.kind
         scope = request.roots if request.refresh_roots is None else request.refresh_roots
         self.video_only_scan = bool(request.video_only.intersection(scope))
         self.image_roots = {root: recursive for root, recursive in scope.items() if root not in request.video_only}
@@ -203,7 +208,9 @@ class Indexer(QObject):
                 return
             planning = monotonic()
             eligible = ({path: stat for path, stat in discovered.items() if self.scan_includes(path)}
-                        if self.video_only_scan else discovered)
+                        if self.video_only_scan or self.kind != "All media" else discovered)
+            if self.orientation != "All":
+                eligible = self.orientation_matches(eligible, stop)
             cached, pending = self.catalog.plan(eligible, stop, self.frame_count)
             self.scan_detail.emit(stop, f"discovery_wall_ms={(planning-started)*1000:.1f} "
                                   f"plan_ms={(monotonic()-planning)*1000:.1f}")
@@ -226,17 +233,51 @@ class Indexer(QObject):
         self.waiting = set(self.paths).intersection(pending)
         reuse_snapshot = bool(self.paths) and not missing
         self.paths = cached
-        self.total = len(cached) + len(pending)
+        self.total = len(cached) + len(pending) + self.failed_count
         self.pending = deque(pending)
         self.last_updated = 0
-        self.last_processed = len(cached)
-        self.progress.emit(stop, len(cached), self.total, 0)
+        self.last_processed = len(cached) + self.failed_count
+        self.progress.emit(stop, self.last_processed, self.total, 0)
         if not reuse_snapshot:
             self.snapshot()
         self.published = monotonic()
 
+    def orientation_matches(self, paths, stop):
+        matches = {}
+        indexed = set(self.paths)
+        deferred_indexed = []
+        total = len(paths)
+        self.metadata_progress.emit(stop, 0, total)
+        last_report = monotonic()
+        for done, (path, size, error) in enumerate(self.catalog.dimensions(paths, self.pool, stop), 1):
+            if error:
+                self.failed_count += 1
+                self.file_failed.emit(stop, path, error)
+            elif (size[0] < size[1]) == (self.orientation == "Portrait"):
+                matches[path] = paths[path]
+            if path in indexed and path not in matches:
+                stat = paths[path]
+                deferred_indexed.append((str(path), stat.st_size, stat.st_mtime_ns))
+            if done == total or monotonic() - last_report >= 0.2:
+                self.metadata_progress.emit(stop, done, total)
+                last_report = monotonic()
+        if not stop.is_set():
+            with self.catalog.db:
+                removed = self.catalog.db.executemany(
+                    "DELETE FROM files WHERE path=? AND (size<>? OR modified<>?)", deferred_indexed
+                ).rowcount
+            if removed:
+                self.paths = self.known_paths(self.refresh_roots)
+                self.snapshot()
+            self.scan_detail.emit(stop, f"orientation={self.orientation} matches={len(matches)} "
+                                       f"deferred={total - len(matches) - self.failed_count}")
+        return matches
+
     def scan_includes(self, path):
-        return not self.video_only_scan or path.suffix.lower() in VIDEOS or in_sources(path, self.image_roots)
+        video = path.suffix.lower() in VIDEOS
+        if self.kind != "All media" and video != (self.kind == "Video"):
+            return False
+        return not self.video_only_scan or video or in_sources(path, self.image_roots)
 
     def known_paths(self, roots=None):
         if roots is None:
@@ -256,6 +297,7 @@ class Indexer(QObject):
         self.directory_counts = Counter(map(dirname, self.indexed_paths))
         self.folder_totals.emit(self.directory_counts.copy())
         paths = (self.known_paths() if self.refresh_roots is not None or self.video_only_scan
+                 or self.orientation != "All" or self.kind != "All media"
                  else [*self.paths, *self.waiting])
         self.catalog.set_scope(paths)
         token = WorkItem("Clustering", self.stop)

@@ -147,6 +147,8 @@ class ScanRequest:
     refresh_roots: dict | None = None
     face_device: str = "CPU"
     video_only: frozenset = frozenset()
+    orientation: str = "All"
+    kind: str = "All media"
 
     @property
     def queue_key(self):

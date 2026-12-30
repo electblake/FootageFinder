@@ -266,6 +266,7 @@ class Window(QMainWindow):
         self.grouper.grouped.connect(self.worker.grouped)
         self.indexer.progress.connect(self.progress)
         self.indexer.file_failed.connect(self.file_failed)
+        self.indexer.metadata_progress.connect(self.metadata_progress)
         self.indexer.scan_detail.connect(self.scan_detail)
         self.indexer.queues_started.connect(self.queues_started)
         self.indexer.queue_progress.connect(self.queue_progress)
@@ -1108,6 +1109,8 @@ class Window(QMainWindow):
             censorship_run=self.censorships.yolo.run(self.censorships.detector.currentData()),
             label_confidence=self.labels.confidence.value() / 100,
             refresh_roots=refresh_roots,
+            orientation=self.orientation.currentData() if missing_only else "All",
+            kind=self.kind.currentText() if missing_only else "All media",
             video_only=frozenset(Path(folder).absolute() for folder in
                                  self.sources.folders_with_state(SourceFolders.IMAGES, Qt.Unchecked)),
             face_device=(self.auto_face_device if self.face_device.currentData() == "Auto"
@@ -1299,6 +1302,12 @@ class Window(QMainWindow):
             if i == total and any(queue in self.activity.active for queue in self.queues.values()):
                 status = f"Indexed {i}/{total} files. Processing detection queues."
             self.activity.status.setText(status)
+
+    def metadata_progress(self, stop, done, total):
+        if stop is self.stop and self.scanning:
+            self.scan_job.task.stage = "Reading dimensions"
+            self.activity.update_task(self.scan_job, done, total)
+            self.activity.status.setText(f"Reading dimensions {done}/{total}")
 
     def scan_released(self, stop, result="Failed"):
         if stop is not self.stop:

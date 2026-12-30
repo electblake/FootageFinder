@@ -3806,6 +3806,98 @@ os._exit(9)
         self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 4)
         self.assertIn("4 reused", reopened.activity.status.text())
 
+    def test_media_type_refresh_filters_before_reading_dimensions(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "mixed"
+        source.mkdir()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        photo, video = source / "one.PNG", source / "two.mp4"
+        Image.new("RGB", (96, 128), "blue").save(photo)
+        write_clip(video, size=(96, 128))
+        probe = self.enterContext(patch.object(ScanTasks, "dimensions", autospec=True, side_effect=ScanTasks.dimensions))
+        digest = self.enterContext(patch.object(ScanTasks, "digest", autospec=True, side_effect=ScanTasks.digest))
+        w.orientation.setCurrentText("Portrait")
+        w.kind.setCurrentText("Image")
+        folder, = w.sources.source_items()
+        folder.setCheckState(w.sources.IMAGES, Qt.Unchecked)
+        self.wait_for(lambda: not w.scanning)
+        probe.assert_not_called()
+        digest.assert_not_called()
+        for kind, path in (("Video", video), ("Image", photo)):
+            w.kind.setCurrentText(kind)
+            if kind == "Image":
+                folder.setCheckState(w.sources.IMAGES, Qt.Checked)
+            else:
+                w.load_media()
+            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+            self.assertEqual([call.args[1] for call in probe.call_args_list], [path])
+            self.assertEqual([call.args[1] for call in digest.call_args_list], [path])
+            self.assertEqual(Path(w.grid.cards.items[0]["path"]), path)
+            probe.reset_mock()
+            digest.reset_mock()
+        w.kind.setCurrentText("All media")
+        w.load_media()
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
+        probe.assert_not_called()
+        digest.assert_not_called()
+
+    def test_orientation_refresh_reads_dimensions_before_sampling(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "mixed"
+        source.mkdir()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        portrait = source / "portrait.mp4"
+        landscape = source / "landscape.mp4"
+        write_clip(portrait, size=(96, 128))
+        write_clip(landscape)
+        invalid = source / "invalid.mp4"
+        invalid.write_bytes(b"broken")
+        sample = self.enterContext(patch.object(ScanTasks, "sample", autospec=True, side_effect=ScanTasks.sample))
+        digest = self.enterContext(patch.object(ScanTasks, "digest", autospec=True, side_effect=ScanTasks.digest))
+        probe = self.enterContext(patch.object(ScanTasks, "dimensions", autospec=True, side_effect=ScanTasks.dimensions))
+        w.orientation.setCurrentText("Portrait")
+        w.load_media()
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+        self.assertEqual([call.args[1] for call in sample.call_args_list], [portrait])
+        self.assertEqual([call.args[1] for call in digest.call_args_list], [portrait])
+        self.assertEqual(w.scan_counts, (2, 2, 1))
+        self.assertIn(f"Failed {invalid}", w.activity.output.toPlainText())
+        invalid.unlink()
+        probe.reset_mock()
+        w.orientation.setCurrentText("Landscape")
+        w.load_media()
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+        probe.assert_not_called()
+        self.assertEqual([call.args[1] for call in sample.call_args_list], [portrait, landscape])
+        self.assertEqual(Path(w.grid.cards.items[0]["path"]), landscape)
+        self.assertEqual(w.scan_counts, (1, 1, 1))
+
+    def test_portrait_refresh_rechecks_changed_files_after_restart(self):
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "photos"
+        source.mkdir()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        square = source / "changed.jpg"
+        Image.new("RGB", (96, 96), "red").save(square)
+        w.orientation.setCurrentText("Portrait")
+        w.load_media()
+        self.wait_for(lambda: not w.scanning)
+        self.assertEqual(w.scan_counts, (0, 0, 0))
+        w.close()
+        reopened = self.open_window([])
+        exif = Image.Exif()
+        exif[274] = 6
+        Image.new("RGB", (640, 320), "green").save(square, exif=exif)
+        reopened.load_media()
+        self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 1)
+        self.assertEqual(reopened.scan_counts, (1, 1, 1))
+        self.assertEqual(reopened.orientation.currentText(), "Portrait")
+
     def test_refresh_continues_after_corrupt_video_and_indexes_replacement(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "videos"

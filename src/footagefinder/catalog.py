@@ -2,6 +2,7 @@ import json
 import os
 import sqlite3
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import cached_property
 from hashlib import sha256
@@ -73,6 +74,8 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS media(
  id INTEGER PRIMARY KEY, digest BLOB UNIQUE, kind TEXT, width INTEGER, height INTEGER,
  duration REAL, thumb BLOB, features BLOB, palette TEXT);
+CREATE TABLE IF NOT EXISTS source_dimensions(
+ path TEXT PRIMARY KEY, size INTEGER, modified INTEGER, width INTEGER, height INTEGER) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS depth_profiles(
  media INTEGER PRIMARY KEY REFERENCES media, model TEXT NOT NULL, version INTEGER NOT NULL, profile BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS overlay_runs(
@@ -250,6 +253,17 @@ def still_image(path):
         return ImageOps.exif_transpose(source).convert("RGB")
 
 
+def media_dimensions(path):
+    if path.suffix.lower() in VIDEOS:
+        with av.open(str(path)) as video:
+            stream = video.streams.video[0]
+            return stream.cctx.width, stream.cctx.height
+    with Image.open(path) as image:
+        if image.getexif().get(274) in (5, 6, 7, 8):
+            return image.height, image.width
+        return image.size
+
+
 def hash_remaining(source, hasher, stop, update):
     buffer = memoryview(bytearray(64 * 1024))
     while size := source.readinto(buffer):
@@ -337,6 +351,13 @@ class ScanFile:
     indexed: bool = False
     error: str | None = None
     duplicate: "ScanFile | None" = None
+
+    @contextmanager
+    def read_media(self):
+        try:
+            yield
+        except (av.InvalidDataError, av.error.EOFError) as error:
+            self.error = str(error)
 
 
 def matching_sources(path, roots):
@@ -879,10 +900,8 @@ class Catalog:
         for file in files:
             if stop.is_set():
                 return
-            try:
+            with file.read_media():
                 self.prepare_file(file, pool, stop, frame_count, scheduled)
-            except (av.InvalidDataError, av.error.EOFError) as error:
-                file.error = str(error)
 
     def prepare_file(self, file, pool, stop, frame_count, scheduled):
         known = file.cached
@@ -1060,6 +1079,9 @@ class Catalog:
         paths = [(name,) for (name,) in db.execute("SELECT path FROM files")
                  if roots.intersection(Path(name).parents)]
         with db:
+            dimensions = [(name,) for (name,) in db.execute("SELECT path FROM source_dimensions")
+                          if roots.intersection(Path(name).parents)]
+            db.executemany("DELETE FROM source_dimensions WHERE path=?", dimensions)
             db.execute("CREATE TEMP TABLE purge_paths(path TEXT PRIMARY KEY)")
             db.executemany("INSERT INTO purge_paths VALUES(?)", paths)
             db.execute("CREATE TEMP TABLE purge_media(id INTEGER PRIMARY KEY)")
@@ -1082,6 +1104,36 @@ class Catalog:
             self.db.executemany(
                 "INSERT INTO scope VALUES(?)", ((str(p),) for p in paths)
             )
+
+    def dimensions(self, paths, pool, stop):
+        for batch in batched(paths.items(), 128):
+            probes = []
+            for path, stat in batch:
+                if stop.is_set():
+                    return
+                key = (str(path), stat.st_size, stat.st_mtime_ns)
+                size = self.db.execute(
+                    """SELECT width,height FROM source_dimensions WHERE path=?1 AND size=?2 AND modified=?3
+                    UNION ALL SELECT m.width,m.height FROM files f JOIN media m ON m.id=f.media
+                    WHERE f.path=?1 AND f.size=?2 AND f.modified=?3 LIMIT 1""", key
+                ).fetchone()
+                if size is None:
+                    file = ScanFile(path, key, None)
+                    probes.append((file, pool.submit(self.tasks.dimensions, path)))
+                else:
+                    yield path, size, None
+            with self.db:
+                for file, future in probes:
+                    with file.read_media():
+                        size = scan_result(future, stop)
+                    if stop.is_set():
+                        return
+                    if file.error:
+                        yield file.path, None, file.error
+                    else:
+                        self.db.execute("INSERT OR REPLACE INTO source_dimensions VALUES(?,?,?,?,?)",
+                                        (*file.key, *size))
+                        yield file.path, size, None
 
     def plan(self, paths, stop, frame_count):
         """Separate cache hits before starting any model work."""

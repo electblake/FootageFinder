@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each source folder has an **Images** checkbox. Clear it to scan only videos from that source.
 - Added an independent Casting device selector for Detect Faces and Auto Detect Faces. Auto uses CUDA when available and CPU otherwise.
 
+### Changed
+
+- Refresh Media applies the selected media type before opening files. Portrait and Landscape refreshes check dimensions before hashing, creating thumbnails, sampling frames, or running detectors. Unchanged files reuse saved dimensions.
+
 ## [0.55.0] - 2026-12-29
 
 ### Added
