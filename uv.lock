@@ -295,7 +295,7 @@ wheels = [
 
 [[package]]
 name = "footagefinder"
-version = "0.59.2"
+version = "0.59.3"
 source = { editable = "." }
 dependencies = [
     { name = "apsw" },

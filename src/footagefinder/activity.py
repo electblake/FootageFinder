@@ -193,6 +193,9 @@ class Activity(QDockWidget):
     def display(self):
         jobs = sorted((job for job in self.active if not job.task.log_only),
                       key=lambda job: job.task.background)
+        if any(job.task.step and job.task.step[0] == "Samples" for job in jobs):
+            jobs.sort(key=lambda job: isinstance(job, WorkQueue) and job.current is not None
+                      and job.current.query is not None)
         rows = []
         for job in jobs:
             task = job.task
@@ -212,7 +215,8 @@ class Activity(QDockWidget):
             elapsed = int(monotonic() - task.start)
             state = job.ending or ("Paused" if job.paused else task.stage)
             name = f"{task.name} {state}  {elapsed // 60:02}:{elapsed % 60:02}"
-            if len(jobs) > 1 and task.step:
+            separate_step = task.step and (len(jobs) == 1 or task.step[0] == "Samples")
+            if task.step and not separate_step:
                 unit, done, total = task.step
                 name += f"  {unit}"
                 if total:
@@ -226,7 +230,7 @@ class Activity(QDockWidget):
                 rows.append((job if self.active[job][0] else None, name, done, total))
                 continue
             rows.append((job if self.active[job][0] else None, name, task.done, task.total))
-            if len(jobs) == 1 and task.step:
+            if separate_step:
                 rows.append((None, *task.step))
         while len(self.bars) < len(rows):
             self.add_row()

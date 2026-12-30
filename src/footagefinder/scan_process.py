@@ -2,7 +2,7 @@
 
 from collections import Counter, OrderedDict
 from functools import cached_property, wraps
-from itertools import chain, islice
+from itertools import chain, cycle, islice
 from multiprocessing.managers import BaseManager
 from threading import Event, Lock
 from time import perf_counter, sleep
@@ -29,6 +29,7 @@ class ScanTasks:
         self.data = data
         self.stop = Event()
         self.face_lock = Lock()
+        self.hair_lanes = cycle(("skin_tones",))
         self.cancelled = {name: Event() for name in NAMES}
         self.censorship_model = None
         self.samples = {}
@@ -303,6 +304,9 @@ class ScanTasks:
         detector.share_parsing = share_parsing
         self.detector_sessions[processor] = detector
         self.yolo_locks[processor] = Lock()
+        if processor == "hair":
+            # The parsing graph accepts one frame per call. Each lane owns its ONNX session.
+            self.hair_lanes = cycle(("skin_tones", "hair"))
 
     def set_label_threshold(self, threshold):
         self._models.label_threshold = threshold
@@ -319,8 +323,9 @@ class ScanTasks:
         from .skin_tones import SKIN_MODEL
 
         rgb = self.pixels(path, blob)
-        detector = self.detector_sessions.get("skin_tones", self._models)
-        lock = self.yolo_locks.get("skin_tones", self.yolo_locks["objects"])
+        lane = next(self.hair_lanes)
+        detector = self.detector_sessions.get(lane, self._models)
+        lock = self.yolo_locks.get(lane, self.yolo_locks["objects"])
         return rgb.shape[:2], detector.hair_segments(rgb, SKIN_MODEL, lock)
 
     @timed

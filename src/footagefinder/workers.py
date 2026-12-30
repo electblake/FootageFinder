@@ -455,6 +455,8 @@ class Indexer(QObject):
                     self.catalog.tasks.configure_overlays(self.overlays)
                 if not stop.is_set() and self.catalog.processors & {"objects", "poses", "segments", "censorships", "skin_tones", "hair", "depth"}:
                     self.catalog.models.configure_yolo(self.scan_yolo)
+                    if "hair" in self.queues and self.queues["hair"].limit > 1:
+                        self.catalog.tasks.configure_detector("hair", self.scan_yolo)
                     if self.catalog.scan_labels:
                         self.catalog.tasks.set_label_threshold(min(.35, self.catalog.label_confidence))
                     if "censorships" in self.request.processors and self.request.missing_only:

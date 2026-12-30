@@ -15,6 +15,12 @@ class ThumbnailControls(QFormLayout):
         self.addRow("Sort", self.sort)
         self.thumbnail_size.currentIndexChanged.connect(self.resize_tiles)
 
+    def remember(self, settings, panel):
+        for name, combo in (("thumbnailSize", self.thumbnail_size), ("sort", self.sort)):
+            key = f"filters/{panel}/{name}"
+            combo.setCurrentText(settings.value(key, combo.currentText(), type=str))
+            combo.currentTextChanged.connect(lambda value, key=key: settings.setValue(key, value))
+
     def resize_tiles(self):
         for view, icon, cell in self.views:
             size = icon * self.thumbnail_size.currentData()

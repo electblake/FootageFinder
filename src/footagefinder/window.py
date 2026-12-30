@@ -684,6 +684,10 @@ class Window(QMainWindow):
         )
         self.cast.clicked.connect(self.select_person)
         self.identities, self.faces = [], []
+        if self.settings is not None:
+            for name, panel in self.filter_panels.items():
+                for controls in panel.findChildren(ThumbnailControls):
+                    controls.remember(self.settings, name)
         self.selected()
         self.show_cast()
         if roots:

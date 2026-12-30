@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.59.3] - 2026-12-30
+
+### Changed
+
+- Hair Color can run inference on two samples at once when multiple threads are selected.
+
+### Fixed
+
+- Casting, Labels, Skin Tones, and Hair Color each remember their thumbnail size and sort order after restart.
+- Hair Color sample progress keeps its own Activity row while Visual clusters sorting starts and finishes.
+
 ## [0.59.2] - 2026-12-30
 
 ### Changed

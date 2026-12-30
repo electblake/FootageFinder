@@ -53,7 +53,7 @@ from footagefinder import APP_ICON
 from footagefinder.activity import LoadRate
 from footagefinder.app_settings import ApplicationSettings
 from footagefinder.cache import TABLES, UPDATES, cache_sizes, clear_cache, has_unnamed_runs
-from footagefinder.jobs import Job, ScanJob, ScanRequest, WorkItem
+from footagefinder.jobs import Job, ScanJob, ScanRequest, WorkItem, WorkQueue
 from footagefinder.catalog import DATA, Catalog, discover_listing, image_preview, jpeg, segment_frame
 from footagefinder.gpu import GpuDialog
 from footagefinder.grid import MediaGrid, decode_images, exclusion_brush, thumbnail
@@ -3827,6 +3827,7 @@ os._exit(9)
 
     def test_hair_threads_parallelize_shade_analysis(self):
         from footagefinder.hair import sample_hair
+        from footagefinder.models import infer
 
         self.use_local_tasks()
         source = self.sample_library()
@@ -3843,17 +3844,26 @@ os._exit(9)
         expected = {key: entry["count"] for key, entry in w.hair.index.items()}
         workers = set()
         barrier = Barrier(2, timeout=5)
+        sessions = set()
+        inference_barrier = Barrier(2, timeout=10)
+
+        def concurrent_infer(session, image):
+            sessions.add(id(session))
+            inference_barrier.wait()
+            return infer(session, image)
 
         def analyze(*args):
             workers.add(get_ident())
             barrier.wait()
             return sample_hair(*args)
 
-        with patch("footagefinder.hair.sample_hair", side_effect=analyze):
+        with (patch("footagefinder.hair.sample_hair", side_effect=analyze),
+              patch("footagefinder.models.infer", side_effect=concurrent_infer)):
             w.hair.yolo.threads.setValue(2)
             w.run_hair(paths)
             self.wait_for(lambda: "hair" not in w.manual, timeout=60)
         self.assertEqual(len(workers), 2)
+        self.assertEqual(len(sessions), 2)
         self.assertEqual({key: entry["count"] for key, entry in w.hair.index.items()}, expected)
         catalog = Catalog(self.config)
         stored = catalog.db.execute("SELECT shade FROM hair_samples ORDER BY media,ordinal").fetchall()
@@ -3895,6 +3905,42 @@ os._exit(9)
         self.assertEqual([c["id"] for c in w.cast.cards.items[:2]], [10, 20])
         w.cast_thumbnails.sort.setCurrentText("Matches")
         self.assertEqual([c["id"] for c in w.cast.cards.items[:2]], [20, 10])
+
+    def test_filter_thumbnail_preferences_survive_restart(self):
+        w = self.open_window([str(self.sample_library())])
+        choices = [("Small", "Matches"), ("Large", "Default"), ("Large", "Matches"), ("Small", "Default")]
+
+        def selectors(window):
+            return [window.cast_thumbnails, window.labels.thumbnails, window.skin_tones.thumbnails, window.hair]
+
+        for controls, (size, order) in zip(selectors(w), choices, strict=True):
+            controls.thumbnail_size.setCurrentText(size)
+            controls.sort.setCurrentText(order)
+        w.close()
+        reopened = self.open_window([])
+        self.assertEqual([(c.thumbnail_size.currentText(), c.sort.currentText()) for c in selectors(reopened)], choices)
+
+    def test_sort_progress_preserves_sample_row(self):
+        from footagefinder.activity import Activity
+        from footagefinder.search import Query
+
+        activity = Activity(None)
+        self.addCleanup(activity.close)
+        hair = Job("Hair Color", background=True)
+        activity.begin(hair)
+        activity.update_task(hair, 0, 1, ("Samples", 399, 37297))
+        for done in (400, 421):
+            queue = WorkQueue("Sort")
+            queue.append([WorkItem("Visual clusters", Event(), query=Query(order="Visual clusters"))])
+            queue.dispatch().begin_phase("Counting matches", 40040)
+            activity.begin(queue)
+            activity.update_task(hair, 0, 1, ("Samples", done, 37297))
+            self.assertEqual(activity.labels[1].text(), "Samples")
+            self.assertEqual(activity.bars[1].value(), done)
+            self.assertIn("Visual clusters", activity.labels[2].text())
+            activity.finish(queue)
+            self.assertEqual(activity.labels[1].text(), "Samples")
+        activity.finish(hair)
 
     def test_hair_grid_sizes_and_sort(self):
         source = self.sample_library()
@@ -4546,7 +4592,9 @@ os._exit(9)
             w.audio.run_all.click()
             self.assertIs(w.stop, token)
             self.assertFalse(token.is_set())
-            self.assertIn("Waiting", w.activity.labels[1].text())
+            audio_label = next(label for label, controls in zip(w.activity.labels, w.activity.controls)
+                               if controls.job is w.manual["audio"])
+            self.assertIn("Waiting", audio_label.text())
             w.activity.controls[0].pause.click()
             release.set()
             self.wait_for(lambda: not w.scanning and "audio" not in w.manual)
