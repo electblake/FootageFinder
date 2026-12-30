@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.0] - 2026-12-29
+
 ### Added
 
 - Source folders now show **Disk**, the number of media files found during folder discovery. The database count is labeled **Total**.
