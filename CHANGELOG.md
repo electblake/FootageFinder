@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.64.1] - 2026-12-31
+
+### Changed
+
+- Added the installed version to the main window title.
+
+### Fixed
+
+- Preserved the visible grid position when applying and clearing filters, including after a filter returns no results.
+- Updated Clear logs to clear the Activity status and idle progress while keeping active jobs and their controls available.
+
 ## [0.64.0] - 2026-12-31
 
 ### Added

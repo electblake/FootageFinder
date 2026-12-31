@@ -134,7 +134,17 @@ class Activity(QDockWidget):
         self.output.setLineWrapMode(QPlainTextEdit.NoWrap)
         layout.addWidget(self.output, 1)
         self.copy.clicked.connect(self.copy_output)
-        self.clear.clicked.connect(self.output.clear)
+        self.clear.clicked.connect(self.clear_logs)
+
+    def clear_logs(self):
+        self.output.clear()
+        self.status.clear()
+        if not any(not job.task.log_only for job in self.active):
+            self.labels[0].clear()
+            self.bar.setAccessibleName("Activity progress")
+            self.bar.setRange(0, 1)
+            self.bar.setFormat("")
+            self.bar.reset()
 
     def observe(self, name, stage, *, background=False):
         job = Job(name, background=background)

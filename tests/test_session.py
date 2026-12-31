@@ -6,6 +6,7 @@ import subprocess
 import sys
 import unittest
 from io import BytesIO
+from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event, Lock, get_ident
@@ -1713,6 +1714,42 @@ class SessionTest(unittest.TestCase):
         grid.scrollTo(grid.cards.index(36))
         self.assertEqual(grid.indexAt(grid.visualRect(grid.cards.index(36)).center()).row(), 36)
 
+    def test_filter_scroll_anchor_and_empty_results(self):
+        w = self.open_window([str(self.sample_library())])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        grid = w.grid
+        sample = grid.cards.items[0]
+        items = [dict(sample, path=str(self.config / f"{i}.jpg"), height=100 + i % 43)
+                 for i in range(1800)]
+        for mode in ("Grid", "Masonry"):
+            grid.set_layout(mode)
+            w.display_items(items, preserve=False)
+            for position in (900, 1650):
+                grid.scrollTo(grid.cards.index(position), grid.ScrollHint.PositionAtTop)
+                bar = grid.verticalScrollBar()
+                bar.setValue(bar.value() + 11)
+                _, row, top = grid.visible_anchor()
+                retained = items[row - 30:]
+                w.display_items(retained, preserve=False, anchor_filter=True)
+                self.assertEqual(grid.visualRect(grid.cards.index(30)).top(), top)
+                # Scroll again before filtering out the new first visible item.
+                bar.setValue(bar.value() + 215)
+                _, row, top = grid.visible_anchor()
+                kept = retained[:row] + retained[row + 1:]
+                w.display_items(kept, preserve=False, anchor_filter=True)
+                self.assertEqual(grid.visualRect(grid.cards.index(row)).top(), top)
+                _, row, top = grid.visible_anchor()
+                name = kept[row]["path"]
+                w.display_items([], preserve=False, anchor_filter=True)
+                self.app.processEvents()
+                w.display_items([], preserve=True, anchor_filter=True)
+                w.display_items(items, preserve=False, anchor_filter=True)
+                self.app.processEvents()
+                restored = next(i for i, item in enumerate(items) if item["path"] == name)
+                self.assertEqual(grid.visualRect(grid.cards.index(restored)).top(), top)
+            w.display_items(items[::-1], preserve=False)
+            self.assertEqual(grid.verticalOffset(), 0)
+
     def test_media_selection_bar(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         shutil.copyfile(DATA / OBJECT_MODEL, self.config / OBJECT_MODEL)
@@ -2706,8 +2743,8 @@ os._exit(9)
         displayed = []
         display = w.display_items
 
-        def record(items, *args):
-            display(items, *args)
+        def record(items, *args, **kwargs):
+            display(items, *args, **kwargs)
             displayed.append((w.last_query, w.grid.cards.rowCount()))
 
         with patch.object(w, "display_items", record):
@@ -2839,6 +2876,7 @@ os._exit(9)
         self.addCleanup(w.close)
         self.wait_for(lambda: not w.scanning)
         dock = w.activity
+        self.assertEqual(w.windowTitle(), f"FootageFinder v{version('footagefinder')}")
         self.assertEqual(w.dockWidgetArea(dock), Qt.BottomDockWidgetArea)
         self.assertEqual(w.findChildren(QProgressBar), [dock.bar])
         self.assertEqual(dock.bar.text(), "0 / 0")
@@ -2852,7 +2890,20 @@ os._exit(9)
             app.clipboard().setText.assert_called_once_with(output)
         dock.clear.click()
         self.assertEqual(dock.output.toPlainText(), "")
-        self.assertIn("Media refresh complete", dock.status.text())
+        self.assertEqual(dock.status.text(), "")
+        self.assertEqual(dock.bar.text(), "")
+        for outcome in ("Completed", "Stopped", "Cleared"):
+            job = Job("Index")
+            dock.begin(job)
+            dock.update_task(job, 2, 4)
+            dock.clear.click()
+            self.assertEqual((dock.bar.value(), dock.bar.maximum()), (2, 4))
+            self.assertIs(dock.controls[0].job, job)
+            dock.finish(job, outcome)
+            dock.output.clear()
+            dock.clear.click()
+            self.assertEqual((dock.status.text(), dock.bar.text()), ("", ""))
+            self.assertEqual(dock.bar.accessibleName(), "Activity progress")
         dock.toggleViewAction().trigger()
         self.assertFalse(dock.isVisible())
         dock.toggleViewAction().trigger()

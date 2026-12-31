@@ -234,6 +234,7 @@ class MediaGrid(QAbstractItemView):
         super().__init__()
         self.cards = MediaCards()
         self.anchor = QPersistentModelIndex()
+        self.scrollbar_anchor = None
         self.covers = MediaDelegate(self)
         self.columns = 1
         self.column_rows = []
@@ -402,6 +403,43 @@ class MediaGrid(QAbstractItemView):
         else:
             return
         self.verticalScrollBar().setValue(self.verticalOffset() + delta)
+
+    def visible_anchor(self):
+        self.executeDelayedItemsLayout()
+        viewport = self.viewport().rect()
+        for row in sorted(self.rows_in(viewport)):
+            rect = self.visualRect(self.cards.index(row))
+            if rect.intersects(viewport):
+                return (item["path"] for item in self.cards.items), row, rect.top()
+
+    def restore_visible_anchor(self, anchor):
+        paths, original_row, top = anchor
+        rows = {item["path"]: row for row, item in enumerate(self.cards.items)}
+        # Break ties in favor of the next item in the previous grid order.
+        nearest = min(((abs(i - original_row), -i, rows[path]) for i, path in enumerate(paths)
+                       if path in rows), default=None)
+        if nearest is not None:
+            self.doItemsLayout()
+            index = self.cards.index(nearest[2])
+            rect = self.visualRect(index)
+            self.verticalScrollBar().setValue(self.verticalOffset() + rect.top() - top)
+            bar = self.verticalScrollBar()
+            # Qt can reveal the scrollbar after a model reset. Its width changes
+            # the tile height and therefore the pixel position of distant rows.
+            self.scrollbar_anchor = (
+                (QPersistentModelIndex(index), top, bar.value())
+                if bar.maximum() and not bar.isVisible() else None
+            )
+
+    def resizeEvent(self, event):
+        anchor = self.scrollbar_anchor
+        self.scrollbar_anchor = None
+        restore = anchor and anchor[0].isValid() and self.verticalOffset() == anchor[2]
+        super().resizeEvent(event)
+        if restore:
+            self.doItemsLayout()
+            rect = self.visualRect(QModelIndex(anchor[0]))
+            self.verticalScrollBar().setValue(self.verticalOffset() + rect.top() - anchor[1])
 
     def moveCursor(self, action, modifiers):
         row = self.currentIndex().row()

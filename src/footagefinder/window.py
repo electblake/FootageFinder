@@ -1,6 +1,7 @@
 from contextlib import ExitStack
 from collections import Counter, defaultdict
 from functools import partial
+from importlib.metadata import version
 from os.path import dirname
 from pathlib import Path
 from subprocess import Popen
@@ -174,7 +175,7 @@ class Window(QMainWindow):
 
     def __init__(self, roots, data=DATA, config=CONFIG, *, no_profile=False):
         super().__init__()
-        self.setWindowTitle("FootageFinder")
+        self.setWindowTitle(f"FootageFinder v{version('footagefinder')}")
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
         self.tray.setToolTip(self.windowTitle())
         tray_menu = QMenu(self)
@@ -237,6 +238,7 @@ class Window(QMainWindow):
         self.pending_refresh = None
         self.scan_job = None
         self.last_query = None
+        self.empty_grid_anchor = None
         self.pending_grid_stop = None
         self.grid_refresh_due = False
         self.sort_trace = None
@@ -1662,10 +1664,15 @@ class Window(QMainWindow):
             self.groups.set_groups(group_index, groups)
             self.update_filter_tabs()
         preserve = self.last_query == query
+        previous = self.last_query
+        anchor_filter = previous is not None and all(
+            getattr(query, key) == getattr(previous, key)
+            for key in ("order", "reference", "weights", "eps", "minimum")
+        )
         self.last_query = query
         if self.recycled_visible:
             self.recycled_visible.intersection_update(item["path"] for item in items)
-        self.display_items(items, preserve, moved, shown_counts)
+        self.display_items(items, preserve, moved, shown_counts, anchor_filter=anchor_filter)
         if moved is not None and self.packing:
             self.dispatch_pack()
         elif refresh_due:
@@ -1682,15 +1689,25 @@ class Window(QMainWindow):
             self.activity.display()
             self.advance_work(self.sort_job)
 
-    def display_items(self, items, preserve, moved=None, shown_counts=None):
+    def display_items(self, items, preserve, moved=None, shown_counts=None, *, anchor_filter=False):
         if shown_counts is None:
             shown_counts = Counter(dirname(item["path"]) for item in items)
         self.sources.set_counts(self.sources.RESULTS, shown_counts)
         offset = self.grid.verticalScrollBar().value()
+        anchor = None
+        if not anchor_filter or self.restoring:
+            self.empty_grid_anchor = None
+        elif not preserve or self.empty_grid_anchor is not None:
+            anchor = self.empty_grid_anchor or self.grid.visible_anchor()
+            if items:
+                self.empty_grid_anchor = None
+            elif anchor is not None and self.empty_grid_anchor is None:
+                paths, row, top = anchor
+                self.empty_grid_anchor = tuple(paths), row, top
         previous = self.grid.current()
         self.count.setText(str(len(items)))
         self.update_pack_action()
-        if preserve and self.grid.cards.insert_new(items):
+        if preserve and anchor is None and self.grid.cards.insert_new(items):
             self.keep_selection = False
             if previous and (
                 moved is not None or previous != self.grid.current()
@@ -1743,6 +1760,8 @@ class Window(QMainWindow):
                     self.settings.value("session/color", type=int)
                 )
             QTimer.singleShot(0, self, self.restore_positions)
+        elif anchor is not None and items:
+            self.grid.restore_visible_anchor(anchor)
         elif preserve:
             self.grid.verticalScrollBar().setValue(offset)
         else:
