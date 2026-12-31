@@ -70,7 +70,7 @@ class Indexer(QObject):
     finished = Signal(object)
     queues_started = Signal(object, object)
     queue_finished = Signal(object, object)
-    queue_progress = Signal(object, object, int, int)
+    queue_progress = Signal(object, object, int, int, float)
     file_failed = Signal(object, object, str, str)
     no_video = Signal(object, object, str)
     scan_detail = Signal(object, str)
@@ -548,7 +548,7 @@ class Indexer(QObject):
             counts = queue.offset, queue.total
             if self.reported.get(queue) != counts:
                 self.reported[queue] = counts
-                self.queue_progress.emit(stop, queue, *counts)
+                self.queue_progress.emit(stop, queue, *counts, monotonic())
             if (not self.pending or queue.ending) and not queue.waiting and not queue.active:
                 if queue not in self.drained:
                     self.drained.add(queue)

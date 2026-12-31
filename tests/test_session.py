@@ -4143,7 +4143,20 @@ os._exit(9)
             self.wait_for(entered.is_set)
             job = w.manual[processor]
             controls = next(c for c in w.activity.controls if c.job is job)
+            if processor == "hair":
+                queue = w.queues[processor]
+                sort = w.activity.observe("Sort", "Running", background=True)
+                start = monotonic()
+                for i in range(8):
+                    w.queue_progress(w.stop, queue, 102177 + i * 20, 103517, start + i)
+                row = next(i for i, label in enumerate(w.activity.labels) if label.text() == "Samples")
+                self.assertEqual(w.activity.bars[row].text(), "102317 / 103517  (98%)  20 it/s, 0:01:00 remaining")
+                self.assertEqual((job.task.done, job.task.total), (0, 1))
+                self.assertNotIn("samples", w.activity.status.text().lower())
+                w.activity.finish(sort)
             controls.pause.click()
+            if processor == "hair":
+                self.assertNotIn("it/s", w.activity.bars[row].text())
             release.set()
             self.wait_for(lambda: not w.scanning)
             self.assertEqual(len(processed), 1)
@@ -4151,6 +4164,15 @@ os._exit(9)
             self.wait_for(lambda: processor not in w.manual)
             self.assertEqual(processed, [source / "three.mp4"] * 3)
             self.assertIn("3/3 samples processed", w.activity.status.text())
+            if processor == "hair":
+                entered.clear()
+                release.clear()
+                w.hair.run_all.click()
+                self.wait_for(entered.is_set)
+                self.assertEqual(w.scan_job.task.step_rate, "")
+                release.set()
+                self.wait_for(lambda: processor not in w.manual)
+                self.assertFalse(any(bar.isVisible() and "it/s" in bar.text() for bar in w.activity.bars))
             catalog = Catalog(self.config)
             self.addCleanup(catalog.db.close)
             table = "hair_frames" if processor == "hair" else "skin_runs"
@@ -5677,6 +5699,7 @@ os._exit(9)
         db.commit()
         db.close()
         w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning and w.pending_grid_stop is None)
         self.addCleanup(w.close)
         table = w.preview.table
 
@@ -5808,6 +5831,7 @@ os._exit(9)
         catalog.scan([source], lambda *_: None, Event())
         catalog.db.close()
         w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning and w.pending_grid_stop is None)
         self.addCleanup(w.close)
         panel = w.quality
         w.tabs.setCurrentWidget(panel)

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.66.0] - 2026-12-31
+
+### Added
+
+- Added processing speed and estimated time remaining to the Hair Color Samples progress bar and removed its duplicate status message.
+
 ## [0.65.1] - 2026-12-31
 
 ### Fixed

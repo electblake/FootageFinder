@@ -33,7 +33,7 @@ class LoadRate:
         # Seven counts span the last six progress intervals.
         self.samples = deque(maxlen=7)
 
-    def status(self, done, total, now):
+    def status(self, done, total, now, unit="files/s"):
         if self.samples and done < self.samples[-1][1]:
             self.samples.clear()
         self.samples.append((now, done))
@@ -42,7 +42,7 @@ class LoadRate:
             return ""
         rate = (done - initial) / (now - start)
         eta = timedelta(seconds=ceil((total - done) / rate))
-        return f"{rate:.3g} files/s, {eta} remaining"
+        return f"{rate:.3g} {unit}, {eta} remaining"
 
 
 class Trace:
@@ -207,6 +207,7 @@ class Activity(QDockWidget):
             jobs.sort(key=lambda job: isinstance(job, WorkQueue) and job.current is not None
                       and job.current.query is not None)
         rows = []
+        step_rates = {}
         for job in jobs:
             task = job.task
             if isinstance(job, WorkQueue) and job.current is not None:
@@ -241,6 +242,8 @@ class Activity(QDockWidget):
                 continue
             rows.append((job if self.active[job][0] else None, name, task.done, task.total))
             if separate_step:
+                if task.step_rate:
+                    step_rates[len(rows)] = task.step_rate
                 rows.append((None, *task.step))
         while len(self.bars) < len(rows):
             self.add_row()
@@ -254,7 +257,7 @@ class Activity(QDockWidget):
                 bar.setAccessibleName(name)
                 bar.setRange(0, total)
                 bar.setValue(done)
-                bar.setFormat("%v / %m  (%p%)")
+                bar.setFormat("%v / %m  (%p%)" + (f"  {step_rates[i]}" if i in step_rates else ""))
                 self.controls[i].bind(job)
             else:
                 self.controls[i].bind(None)

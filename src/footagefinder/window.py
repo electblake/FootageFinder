@@ -1256,6 +1256,8 @@ class Window(QMainWindow):
         self.scan_skips = 0
         self.load_rate = LoadRate() if request.missing_only else None
         self.dimension_rate = LoadRate()
+        self.sample_rate = LoadRate()
+        job.task.step_rate = ""
         self.pack_action.setEnabled(False)
         self.scan_roots = request.roots
         self.update_subdirs()
@@ -1290,6 +1292,8 @@ class Window(QMainWindow):
                     self.manual = {k: v for k, v in self.manual.items() if v is not job}
                 self.dispatch()
             return
+        self.sample_rate.samples.clear()
+        job.task.step_rate = ""
         if job.ending != "Stopping":
             return
         self.sources.stop.setEnabled(False)
@@ -1304,7 +1308,7 @@ class Window(QMainWindow):
                 for queue in queues.values():
                     self.activity.begin(queue)
 
-    def queue_progress(self, stop, queue, done, total):
+    def queue_progress(self, stop, queue, done, total, timestamp):
         if stop is not self.stop:
             return
         if queue in self.activity.active:
@@ -1313,8 +1317,14 @@ class Window(QMainWindow):
             task = self.scan_job.task
             task.stage = "Running"
             unit = "Clips" if queue.processor == "audio" else "Samples"
+            if queue.processor == "hair":
+                if not self.scan_job.paused and not self.scan_job.ending:
+                    task.step_rate = self.sample_rate.status(done, total, timestamp, "it/s")
+                status = self.activity.status
+                if status.text() == f"{self.task} (preparing)" or status.text().startswith(self.action + " "):
+                    status.clear()
             self.activity.update_task(self.scan_job, task.done, task.total, (unit, done, total))
-            if self.request.catalog_samples:
+            if self.request.catalog_samples and queue.processor != "hair":
                 self.activity.status.setText(f"{self.request.action} {done}/{total} samples")
 
     def queue_finished(self, stop, queue):
@@ -1359,7 +1369,7 @@ class Window(QMainWindow):
         else:
             if task.step is None or task.step[0] == "Files":
                 self.activity.update_task(self.scan_job, task.done, task.total, ("Files", i, total))
-        if advanced and not stop.is_set():
+        if advanced and not stop.is_set() and not (self.request.processors == {"hair"} and task.step and task.step[0] == "Samples"):
             status = f"{self.action} {i}/{total}"
             if self.load_rate is not None:
                 rate = self.load_rate.status(i, total, timestamp)
@@ -1391,6 +1401,7 @@ class Window(QMainWindow):
         job = self.scan_job
         job.cancel = None
         job.task.step = None
+        job.task.step_rate = ""
         if not self.request.missing_only:
             processor = self.request.queue_key
             if not job.ending and result == "Completed":

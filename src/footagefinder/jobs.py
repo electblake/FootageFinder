@@ -19,6 +19,7 @@ class Task:
     done: int = 0
     total: int = 0
     step: tuple[str, int, int] | None = None
+    step_rate: str = ""
 
 
 class Job:
