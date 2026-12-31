@@ -180,6 +180,7 @@ class ScanJob(Job):
     def __init__(self, request):
         super().__init__(request.name, background=not request.missing_only)
         self.batches = deque()
+        self.sample_queue = None
         self.paused_samples = None
         self.append(request)
 
@@ -205,8 +206,9 @@ NAMES = {"depth": "Depth", "segments": "Segments", "censorships": "Censorships",
 class QueueJob(Job):
     """FIFO dispatch with bounded in-flight work and exactly-once delivery."""
 
-    def __init__(self, processor, workers=1):
+    def __init__(self, processor, workers=1, parent=None):
         super().__init__(NAMES[processor], background=True)
+        self.parent = parent
         self.processor = processor
         self.limit = workers
         self.waiting = deque()
@@ -232,9 +234,10 @@ class QueueJob(Job):
 
     def pump(self, submit, apply, cancel):
         with self.lock:
-            if self.ending:
+            parent_ending = self.parent.ending if self.parent else ""
+            if self.ending or parent_ending:
                 self.waiting.clear()
-            if self.ending == "Stopping":
+            if "Stopping" in (self.ending, parent_ending):
                 if self.active:
                     cancel(self.processor)
                 for _, future in self.active:
@@ -252,7 +255,8 @@ class QueueJob(Job):
                 self.active.popleft()
                 apply(self.processor, items, future.result())
                 self.offset += len(items)
-            while self.waiting and not self.paused and len(self.active) < self.limit:
+            paused = self.paused or (self.parent and self.parent.paused)
+            while self.waiting and not paused and len(self.active) < self.limit:
                 size = 4 if self.processor in {"objects", "segments", "poses"} else 1
                 items = [self.waiting.popleft() for _ in range(min(size, len(self.waiting)))]
                 self.active.append((items, submit(self, items)))

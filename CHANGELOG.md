@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.68.0] - 2026-12-31
+
+### Added
+
+- Added Pause, Stop and Clear to the Samples row so each sampling queue can be controlled independently.
+
+### Changed
+
+- Replaced the progress bar for a single queued item with an inline count. Sample and sort phase progress remain visible.
+
 ## [0.67.1] - 2026-12-31
 
 ### Fixed

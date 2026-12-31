@@ -4219,6 +4219,55 @@ os._exit(9)
             discover.assert_not_called()
             sample.assert_not_called()
 
+    def test_sample_queue_controls_and_compact_parent(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        (self.config / SKIN_MODEL).touch()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        w.hair.yolo.threads.setValue(1)
+        other = w.activity.observe("Other work", "Running")
+        for action, count in (("resume", 3), ("clear", 1), ("stop", 1)):
+            entered, release = Event(), Event()
+            completed = []
+
+            def analyze(tasks, path, blob, *settings):
+                entered.set()
+                release.wait(15)
+                completed.append(path)
+                return (64, 64), []
+
+            with self.subTest(action=action), patch.object(ScanTasks, "hair", analyze):
+                self.addCleanup(release.set)
+                w.hair.run_all.click()
+                self.wait_for(entered.is_set)
+                parent = w.manual["hair"]
+                self.wait_for(lambda: parent.sample_queue is not None)
+                queue = parent.sample_queue
+                row = next(i for i,c in enumerate(w.activity.controls) if c.job is queue)
+                self.assertEqual(w.activity.labels[row].text(), "Samples")
+                parent_row = next(i for i,c in enumerate(w.activity.controls) if c.job is parent)
+                self.assertTrue(w.activity.bars[parent_row].isHidden())
+                self.assertIn("1 item", w.activity.labels[parent_row].text())
+                controls = w.activity.controls[row]
+                self.assertEqual([controls.layout().itemAt(i).widget().text() for i in range(3)],
+                                 ["Pause", "Stop", "Clear"])
+                controls.pause.click()
+                release.set()
+                self.wait_for(lambda: queue.offset == 1)
+                self.assertFalse(parent.paused)
+                self.assertEqual(controls.pause.text(), "Resume")
+                self.assertTrue(w.activity.bars[row].isVisible())
+                if action == "resume":
+                    controls.pause.click()
+                else:
+                    getattr(controls, action).click()
+                self.wait_for(lambda: not w.scanning)
+                self.assertEqual(len(completed), count)
+                self.assertFalse(parent.ending)
+                self.assertIn(other, w.activity.active)
+        w.activity.finish(other)
+
     def test_hair_button_resume_processes_only_waiting_samples(self):
         self.check_button_resume_processes_only_waiting_samples("hair")
 

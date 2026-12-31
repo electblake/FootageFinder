@@ -197,7 +197,7 @@ class Indexer(QObject):
         parsing_threads = request.yolo.threads or QThread.idealThreadCount()
         limits = {"faces": request.face_threads, "hair": parsing_threads, "skin_tones": parsing_threads}
         self.queues = {
-            name: QueueJob(name, limits.get(name, 1))
+            name: QueueJob(name, limits.get(name, 1), None if request.missing_only else job)
             for name in NAMES if name in request.processors
         }
         self.queues_started.emit(stop, self.queues)
@@ -535,10 +535,6 @@ class Indexer(QObject):
         self.next_report = monotonic() + 5
 
     def pump(self, stop):
-        if not self.request.missing_only:
-            for queue in self.queues.values():
-                queue.paused = self.job.paused
-                queue.ending = self.job.ending
         self.detections.pump()
         for name, item, reason in self.detections.skipped:
             self.scan_detail.emit(stop, f"Skipped {name} at {item.seconds:g}s for {item.path.name} "

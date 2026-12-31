@@ -1331,6 +1331,10 @@ class Window(QMainWindow):
         self.control_scan(self.scan_job)
 
     def control_scan(self, job):
+        if self.scan_job and job is self.scan_job.sample_queue:
+            self.sample_rate.samples.clear()
+            self.scan_job.task.step_rate = ""
+            return
         if job is not self.scan_job:
             if isinstance(job, ScanJob):
                 if job.ending:
@@ -1365,8 +1369,10 @@ class Window(QMainWindow):
             task = self.scan_job.task
             task.stage = "Running"
             unit = "Clips" if queue.processor == "audio" else "Samples"
+            if unit == "Samples":
+                self.scan_job.sample_queue = queue
             if queue.processor == "hair":
-                if not self.scan_job.paused and not self.scan_job.ending:
+                if not (queue.paused or queue.ending or self.scan_job.paused or self.scan_job.ending):
                     task.step_rate = self.sample_rate.status(done, total, timestamp, "it/s")
                 status = self.activity.status
                 if status.text() == f"{self.task} (preparing)" or status.text().startswith(self.action + " "):
@@ -1448,6 +1454,7 @@ class Window(QMainWindow):
             return
         job = self.scan_job
         job.cancel = None
+        job.sample_queue = None
         job.task.step = None
         job.task.step_rate = ""
         if not self.request.missing_only:
@@ -1493,7 +1500,7 @@ class Window(QMainWindow):
             return
         if self.request.catalog_samples:
             queue = self.queues[self.request.queue_key]
-            state = "stopped" if stop.is_set() else "complete"
+            state = {"Stopping": "stopped", "Clearing": "cleared"}.get(queue.ending, "stopped" if stop.is_set() else "complete")
             message = f"{queue.task.name} {state} ({queue.offset}/{queue.total} samples processed)"
             self.scan_trace(message)
             self.activity.status.setText(message)

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .jobs import Job, WorkQueue
+from .jobs import Job, ScanJob, WorkQueue
 
 
 def log_name(value):
@@ -195,7 +195,7 @@ class Activity(QDockWidget):
         bar = QProgressBar()
         row.addWidget(label)
         row.addWidget(bar, 1)
-        row.addWidget(controls)
+        row.addWidget(controls, 0, Qt.AlignRight)
         self.labels.append(label)
         self.controls.append(controls)
         self.bars.append(bar)
@@ -208,6 +208,7 @@ class Activity(QDockWidget):
                       and job.current.query is not None)
         rows = []
         step_rates = {}
+        compact_rows = set()
         for job in jobs:
             task = job.task
             if isinstance(job, WorkQueue) and job.current is not None:
@@ -226,13 +227,17 @@ class Activity(QDockWidget):
             elapsed = int(monotonic() - task.start)
             state = job.ending or ("Paused" if job.paused else task.stage)
             name = f"{task.name} {state}  {elapsed // 60:02}:{elapsed % 60:02}"
-            separate_step = task.step and (len(jobs) == 1 or task.step[0] == "Samples")
+            compact = task.total == 1 and (self.active[job][0] or isinstance(job, WorkQueue))
+            if compact:
+                name += "  1 item"
+                compact_rows.add(len(rows))
+            separate_step = task.step and (compact or len(jobs) == 1 or task.step[0] == "Samples")
             if task.step and not separate_step:
                 unit, done, total = task.step
                 name += f"  {unit}"
                 if total:
                     name += f" {done}/{total}"
-            if isinstance(job, WorkQueue) and job.current and job.current.query is not None and task.step:
+            if not compact and isinstance(job, WorkQueue) and job.current and job.current.query is not None and task.step:
                 unit, done, total = task.step
                 if job.task.total > 1:
                     name += f"  [{task.done + 1}/{task.total}]"
@@ -244,12 +249,13 @@ class Activity(QDockWidget):
             if separate_step:
                 if task.step_rate:
                     step_rates[len(rows)] = task.step_rate
-                rows.append((None, *task.step))
+                child = job.sample_queue if isinstance(job, ScanJob) and task.step[0] == "Samples" else None
+                rows.append((child, *task.step))
         while len(self.bars) < len(rows):
             self.add_row()
         for i, bar in enumerate(self.bars):
             visible = i < len(rows)
-            bar.setVisible(visible or i == 0)
+            bar.setVisible((visible or i == 0) and i not in compact_rows)
             self.labels[i].setVisible(visible)
             if visible:
                 job, name, done, total = rows[i]
