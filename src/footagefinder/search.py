@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from itertools import islice
 from os.path import dirname
 from pathlib import Path
+from time import monotonic
 
 import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
@@ -392,7 +393,7 @@ class VisualGroups:
 
 
 class Batch:
-    def __init__(self, db, segment_models=()):
+    def __init__(self, db, segment_models=(), restore_progress=None):
         self.raw_faces = [
             dict(row)
             for row in db.execute("""
@@ -449,6 +450,7 @@ class Batch:
                 LEFT JOIN audio_runs a ON a.media=m.id
                 LEFT JOIN depth_profiles d ON d.media=m.id AND d.model=? AND d.version=?""",
                           (DEPTH_MODEL, PROFILE_VERSION))
+        next_report = 0.0
         for row in rows:
             item = dict(row)
             media = item["media"]
@@ -472,6 +474,14 @@ class Batch:
                 dict.fromkeys(f"#{r:02X}{g:02X}{b:02X}" for r, g, b in item["colors"])
             )
             self.items.append(item)
+            if restore_progress and (len(self.items) == 1 or len(self.items) % 256 == 0):
+                now = monotonic()
+                if now >= next_report:
+                    restore_progress("Loading saved media", len(self.items))
+                    next_report = now + 0.1
+        if restore_progress:
+            restore_progress("Loading saved media", len(self.items))
+            restore_progress("Preparing filters", len(self.items))
         self.load_censorships(db)
         self.load_poses(db)
         self.segment_models = tuple(segment_models)
@@ -724,8 +734,8 @@ class PoseGroups:
 
 
 class Library(Batch):
-    def __init__(self, db, distance=DEFAULT_DISTANCE, *, grouping_started=None, segment_models=(), defer_groups=False):
-        super().__init__(db, segment_models)
+    def __init__(self, db, distance=DEFAULT_DISTANCE, *, grouping_started=None, segment_models=(), defer_groups=False, restore_progress=None):
+        super().__init__(db, segment_models, restore_progress)
         if not defer_groups:
             self.initialize_groups(distance, grouping_started)
 

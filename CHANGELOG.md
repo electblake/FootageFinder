@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.69.2] - 2026-12-31
+
+### Fixed
+
+- Hair Color detection now skips completed image and video samples, including samples with no detected hair. The Samples total shows the remaining work.
+- Catalog restore now reports loaded media, throughput and time remaining. Activity removes stopped jobs with zero completed work and preserves concurrent jobs.
+
 ## [0.69.1] - 2026-12-31
 
 ### Changed

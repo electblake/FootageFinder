@@ -20,6 +20,9 @@ class Task:
     total: int = 0
     step: tuple[str, int, int] | None = None
     step_rate: str = ""
+    rate: str = ""
+    worked: bool = False
+    dismissed: bool = False
 
 
 class Job:

@@ -2582,7 +2582,8 @@ class SessionTest(unittest.TestCase):
             self.assertLess(monotonic() - started_stop, 2)
             self.assertEqual(w.grid.current()["title"], "known.png")
             self.assertEqual(Path(w.grid.cards.items[0]["path"]), source / "known.png")
-            self.assertIn("stopped during discovery", w.activity.status.text())
+            self.assertFalse(w.activity.status.text())
+            self.assertTrue(w.activity.bar.isHidden())
             self.assertIn("stop requested phase=discovery", w.activity.output.toPlainText())
             self.assertIn("stopped phase=discovery sources=1", w.activity.output.toPlainText())
             self.assertTrue(w.sources.refresh_media.isEnabled())
@@ -3135,6 +3136,59 @@ os._exit(9)
         w.group_finished(third, 2, False)
         self.assertIsNone(w.group_queue)
         self.assertFalse(w.group_jobs)
+
+    def test_restore_reports_loaded_rows_and_ignores_superseded_progress(self):
+        source = self.sample_library()
+        catalog = Catalog(self.config)
+        with catalog.db:
+            catalog.db.executemany("INSERT INTO files VALUES(?,?,?,?)",
+                                   ((str(source / f"extra-{i}.jpg"), 16, 0, 1) for i in range(600)))
+        catalog.db.close()
+        w = Window([str(source)], data=self.config, config=self.config)
+        self.addCleanup(w.close)
+        progress = QSignalSpy(w.worker.restore_progress)
+        scans = QSignalSpy(w.scanRequested)
+        self.wait_for(lambda: w.restore_job is None and w.grid.cards.rowCount() == 603)
+        events = [progress.at(i) for i in range(progress.count())]
+        counts = [count for _, stage, count, _ in events if stage == "Loading saved media"]
+        self.assertEqual(counts, sorted(counts))
+        self.assertEqual((counts[0], counts[-1]), (1, 603))
+        self.assertEqual(events[-1][1], "Preparing filters")
+        old = w.stop
+        w.restore_sources()
+        w.catalog_restore_progress(old, "Loading saved media", 500, monotonic())
+        self.assertEqual(w.restore_job.task.done, 0)
+        self.wait_for(lambda: w.restore_job is None)
+        self.assertEqual(scans.count(), 0)
+
+    def test_stopping_zero_work_removes_only_its_activity(self):
+        w = self.open_window([str(self.sample_library())])
+        self.wait_for(lambda: not w.scanning)
+        dock = w.activity
+        for concurrent in (False, True):
+            job = dock.observe("Catalog restore", "Loading saved media")
+            dock.update_task(job, 0, 107733)
+            dock.set_status(job, "Loading saved media")
+            if concurrent:
+                other = dock.observe("Other job", "Processing")
+                dock.update_task(other, 3, 4)
+                dock.set_status(other, "Other status")
+            job.stop()
+            dock.finish(job)
+            self.assertIn("Catalog restore Stopped 0/107733", dock.output.toPlainText())
+            if concurrent:
+                self.assertEqual(dock.status.text(), "Other status")
+                self.assertEqual([bar.value() for bar in dock.bars if not bar.isHidden()], [3])
+                dock.finish(other)
+            else:
+                self.assertEqual(dock.status.text(), "")
+                self.assertTrue(all(widget.isHidden() for widget in [*dock.labels, *dock.bars, *dock.controls]))
+        job = dock.observe("Catalog restore", "Loading saved media")
+        dock.update_task(job, 1, 107733)
+        self.assertIn("<1%", dock.bar.text())
+        job.stop()
+        dock.finish(job)
+        self.assertFalse(dock.bar.isHidden())
 
     def test_activity_dock(self):
         w = self.open_window([str(self.sample_library())])
@@ -4260,6 +4314,64 @@ os._exit(9)
             self.assertEqual(models.return_value.objects.call_count, 3)
             models.return_value.faces.assert_not_called()
 
+    def test_hair_cache_reused_across_restart_and_detection_scopes(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "mixed"
+        source.mkdir()
+        (self.config / SKIN_MODEL).touch()
+        clip = source / "clip.mp4"
+        write_clip(clip)
+        Image.new("RGB", (64, 64), "green").save(source / "cached.jpg")
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        w.sources.frame_count.setValue(3)
+        w.load_media()
+        self.wait_for(lambda: not w.scanning)
+        calls = []
+
+        def no_hair(tasks, path, blob, *settings):
+            calls.append(path.name)
+            return (64, 64), []
+
+        with patch.object(ScanTasks, "hair", no_hair):
+            w.hair.run_all.click()
+            self.wait_for(lambda: not w.scanning)
+            self.assertCountEqual(calls, ["clip.mp4"] * 3 + ["cached.jpg"])
+            w.close()
+            w = self.open_window([])
+            calls.clear()
+            w.hair.run_all.click()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(calls, [])
+            self.assertIn("0/0 samples processed", w.activity.status.text())
+
+            photo = source / "new.jpg"
+            Image.new("RGB", (64, 64), "blue").save(photo)
+            w.load_media()
+            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+            catalog = Catalog(self.config)
+            self.addCleanup(catalog.db.close)
+            with catalog.db:
+                catalog.db.execute("""DELETE FROM hair_frames WHERE media=(SELECT media FROM files WHERE path=?)
+                    AND seconds=(SELECT max(seconds) FROM video_samples)""", (str(clip),))
+            w.search.setText("new.jpg")
+            self.wait_for(lambda: w.grid.cards.rowCount() == 1)
+            w.hair.run_display.click()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(calls, ["new.jpg"])
+            w.run_hair((str(clip),))
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(calls, ["new.jpg", "clip.mp4"])
+            w.hair.run_all.click()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(len(calls), 2)
+            clear_cache(catalog, "Hair color samples")
+            calls.clear()
+            w.hair.run_all.click()
+            self.wait_for(lambda: not w.scanning)
+            self.assertCountEqual(calls, ["clip.mp4"] * 3 + ["cached.jpg", "new.jpg"])
+
     def test_hair_button_uses_catalog_frames_and_keeps_workers_busy(self):
         self.check_button_uses_catalog_frames_and_keeps_workers_busy("hair")
 
@@ -4322,6 +4434,9 @@ os._exit(9)
                 completed.append(path)
                 return (64, 64), []
 
+            catalog = Catalog(self.config)
+            clear_cache(catalog, "Hair color samples")
+            catalog.db.close()
             with self.subTest(action=action), patch.object(ScanTasks, "hair", analyze):
                 self.addCleanup(release.set)
                 w.hair.run_all.click()
@@ -4409,12 +4524,10 @@ os._exit(9)
             self.assertIn("3/3 samples processed", w.activity.status.text())
             if processor == "hair":
                 entered.clear()
-                release.clear()
                 w.hair.run_all.click()
-                self.wait_for(entered.is_set)
-                self.assertEqual(w.scan_job.task.step_rate, "")
-                release.set()
                 self.wait_for(lambda: processor not in w.manual)
+                self.assertFalse(entered.is_set())
+                self.assertEqual(len(processed), 3)
                 self.assertFalse(any(bar.isVisible() and "it/s" in bar.text() for bar in w.activity.bars))
             catalog = Catalog(self.config)
             self.addCleanup(catalog.db.close)
@@ -4453,6 +4566,9 @@ os._exit(9)
             barrier.wait()
             return sample_hair(*args)
 
+        catalog = Catalog(self.config)
+        clear_cache(catalog, "Hair color samples")
+        catalog.db.close()
         with (patch("footagefinder.hair.sample_hair", side_effect=analyze),
               patch("footagefinder.models.infer", side_effect=concurrent_infer)):
             w.hair.yolo.threads.setValue(2)
@@ -4667,6 +4783,13 @@ os._exit(9)
             self.wait_for(lambda: not w.grid.cards.items)
             w.hair.clear.click()
             parse.return_value = []
+            w.run_hair((path,))
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(parse.call_count, 1)
+            self.assertEqual(set(w.hair.index), {a, b})
+            catalog = Catalog(self.config)
+            clear_cache(catalog, "Hair color samples")
+            catalog.db.close()
             w.run_hair((path,))
             self.wait_for(lambda: not w.scanning and not w.hair.index)
             self.assertEqual(len(w.grid.cards.items), 3)

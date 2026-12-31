@@ -102,6 +102,8 @@ class Activity(QDockWidget):
         self.rows = QVBoxLayout()
         layout.addLayout(self.rows)
         self.active = {}
+        self.show_idle_bar = True
+        self.status_job = None
         self.controls = []
         self.labels = []
         self.bars = []
@@ -136,6 +138,11 @@ class Activity(QDockWidget):
         self.copy.clicked.connect(self.copy_output)
         self.clear.clicked.connect(self.clear_logs)
 
+    def set_status(self, job, message):
+        if job is None or not job.task.dismissed:
+            self.status_job = job
+            self.status.setText(message)
+
     def clear_logs(self):
         self.output.clear()
         self.status.clear()
@@ -157,6 +164,7 @@ class Activity(QDockWidget):
         self.finish(job)
 
     def begin(self, job, *, controllable=True, locked=None):
+        self.show_idle_bar = True
         self.active[job] = controllable, locked
         if locked is not None:
             locked.setEnabled(False)
@@ -166,6 +174,7 @@ class Activity(QDockWidget):
 
     def update_task(self, job, done, total, step=None):
         task = job.task
+        task.worked |= done > 0 or bool(step and step[1] > 0)
         task.done, task.total, task.step = done, total, step
         self.display()
 
@@ -181,10 +190,16 @@ class Activity(QDockWidget):
         self.sort_reports.pop(job, None)
         summary = f"{task.name} {outcome} {task.done}/{task.total} in {monotonic()-task.start:.2f}s"
         self.log(summary)
+        task.dismissed = (outcome.lower() in {"stopped", "cleared", "superseded", "cancelled"}
+                          and not (task.worked or task.done or (task.step and task.step[1])))
+        if task.dismissed and self.status_job is job:
+            self.status.clear()
+            self.status_job = None
         if not self.active:
+            self.show_idle_bar = not task.dismissed
             self.clock.stop()
             if report_status and not task.log_only and (controllable or not task.background):
-                self.status.setText(summary)
+                self.set_status(job, summary)
         self.display()
 
     def add_row(self):
@@ -223,6 +238,7 @@ class Activity(QDockWidget):
                     if now - task.start >= 2 and (last_phase != work.phase or now - last_time >= 10):
                         self.log(f"{task.name} {work.stage} · {unit} · {done}/{total}")
                         self.sort_reports[job] = work.phase, now
+                task.worked |= done > 0
                 task.step = (unit, done, total)
             elapsed = int(monotonic() - task.start)
             state = job.ending or ("Paused" if job.paused else task.stage)
@@ -245,6 +261,8 @@ class Activity(QDockWidget):
                     name += f"  {unit}"
                 rows.append((job if self.active[job][0] else None, name, done, total))
                 continue
+            if task.rate:
+                step_rates[len(rows)] = task.rate
             rows.append((job if self.active[job][0] else None, name, task.done, task.total))
             if separate_step:
                 if task.step_rate:
@@ -255,7 +273,7 @@ class Activity(QDockWidget):
             self.add_row()
         for i, bar in enumerate(self.bars):
             visible = i < len(rows)
-            bar.setVisible((visible or i == 0) and i not in compact_rows)
+            bar.setVisible((visible or (i == 0 and self.show_idle_bar)) and i not in compact_rows)
             self.labels[i].setVisible(visible)
             if visible:
                 job, name, done, total = rows[i]
@@ -263,7 +281,8 @@ class Activity(QDockWidget):
                 bar.setAccessibleName(name)
                 bar.setRange(0, total)
                 bar.setValue(done)
-                bar.setFormat("%v / %m  (%p%)" + (f"  {step_rates[i]}" if i in step_rates else ""))
+                percent = "<1%" if 0 < done * 100 < total else "%p%"
+                bar.setFormat(f"%v / %m  ({percent})" + (f"  {step_rates[i]}" if i in step_rates else ""))
                 self.controls[i].bind(job)
             else:
                 self.controls[i].bind(None)

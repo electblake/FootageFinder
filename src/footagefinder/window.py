@@ -294,6 +294,7 @@ class Window(QMainWindow):
         self.scanRequested.connect(self.indexer.scan)
         self.restoreRequested.connect(self.indexer.restore)
         self.indexer.restored.connect(self.catalog_restored)
+        self.indexer.restore_progress.connect(self.catalog_restore_progress)
         self.indexer.released.connect(self.scan_released)
         self.deleteRequested.connect(self.indexer.delete_files)
         self.packRequested.connect(self.indexer.pack)
@@ -332,6 +333,7 @@ class Window(QMainWindow):
         self.indexer.finished.connect(self.finished)
         self.indexer.finished.connect(self.worker.finish)
 
+        self.worker.restore_progress.connect(self.catalog_restore_progress)
         self.worker.loaded.connect(self.loaded)
         self.worker.results.connect(self.show_results)
         self.worker.sort_finished.connect(self.sort_finished)
@@ -761,13 +763,27 @@ class Window(QMainWindow):
         else:
             self.restoreRequested.emit(self.scan_roots, self.stop, self.distance.value(), self.applied_confidence)
 
-    def catalog_restored(self, stop, paths):
+    def catalog_restored(self, stop, count):
         if stop is not self.stop:
             return
         self.sources.refresh_history()
         self.update_subdirs()
-        self.restore_job.task.stage = "Loading saved media"
-        self.activity.update_task(self.restore_job, 0, len(paths))
+        self.restore_count = count
+        self.restore_rate = LoadRate()
+        self.restore_job.task.stage = "Reading saved detections"
+        self.activity.display()
+
+    def catalog_restore_progress(self, stop, stage, done, timestamp):
+        if stop is not self.stop or self.restore_job is None:
+            return
+        task = self.restore_job.task
+        task.stage = stage
+        if stage == "Loading saved media":
+            task.rate = self.restore_rate.status(done, self.restore_count, timestamp, "items/s")
+            self.activity.update_task(self.restore_job, done, self.restore_count)
+        else:
+            task.rate = ""
+            self.activity.update_task(self.restore_job, done, 0)
 
     def setup_group_controls(self):
         layout = self.groups.layout()
@@ -1042,6 +1058,8 @@ class Window(QMainWindow):
         if stop is not self.stop or self.closing_work.is_set():
             token.cancel()
             return
+        if self.restore_job is not None:
+            self.restore_job.task.stage = "Grouping faces"
         if self.group_queue is None or self.group_queue.ending:
             self.group_queue = WorkQueue("Face grouping")
             self.group_queue.task.background = True
@@ -1301,7 +1319,7 @@ class Window(QMainWindow):
         self.queues = {}
         self.set_processing(True)
         self.activity.cancel.setText(f"Stop {self.task.lower()}")
-        self.activity.status.setText(f"{self.task} ({job.task.stage.lower()})")
+        self.activity.set_status(self.scan_job, f"{self.task} ({job.task.stage.lower()})")
         self.scan_counts = None
         self.scan_failures = 0
         self.scan_skips = 0
@@ -1349,7 +1367,7 @@ class Window(QMainWindow):
         self.sources.stop.setEnabled(False)
         self.activity.cancel.setEnabled(False)
         self.scan_trace(f"stop requested phase={'discovery' if self.scan_counts is None else 'indexing'}")
-        self.activity.status.setText(f"Stopping {self.task.lower()}")
+        self.activity.set_status(self.scan_job, f"Stopping {self.task.lower()}")
 
     def queues_started(self, stop, queues):
         if stop is self.stop:
@@ -1377,7 +1395,7 @@ class Window(QMainWindow):
                     status.clear()
             self.activity.update_task(self.scan_job, task.done, task.total, (unit, done, total))
             if self.request.catalog_samples and queue.processor != "hair":
-                self.activity.status.setText(f"{self.request.action} {done}/{total} samples")
+                self.activity.set_status(self.scan_job, f"{self.request.action} {done}/{total} samples")
 
     def queue_finished(self, stop, queue):
         if stop is self.stop and queue in self.activity.active:
@@ -1429,7 +1447,7 @@ class Window(QMainWindow):
                     status += f" ({rate})"
             if i == total and any(queue in self.activity.active for queue in self.queues.values()):
                 status = f"Indexed {i}/{total} files. Processing detection queues."
-            self.activity.status.setText(status)
+            self.activity.set_status(self.scan_job, status)
 
     def metadata_progress(self, stop, done, total, timestamp):
         if stop is self.stop and self.scanning and not stop.is_set():
@@ -1437,12 +1455,12 @@ class Window(QMainWindow):
             self.activity.update_task(self.scan_job, done, total)
             status = f"Reading dimensions {done}/{total}"
             rate = self.dimension_rate.status(done, total, timestamp)
-            self.activity.status.setText(f"{status} ({rate})" if rate else status)
+            self.activity.set_status(self.scan_job, f"{status} ({rate})" if rate else status)
 
     def discovery_progress(self, stop, directory, folders, files):
         if stop is self.stop and not stop.is_set() and self.scanning:
             message = f"Scanning {log_name(directory)} · Folders {folders} · Media files {files}"
-            self.activity.status.setText(message)
+            self.activity.set_status(self.scan_job, message)
             if self.discovery_report is None or monotonic() - self.discovery_report >= 5:
                 self.scan_trace(message)
                 self.discovery_report = monotonic()
@@ -1476,7 +1494,7 @@ class Window(QMainWindow):
         self.update_pack_action()
         self.activity.cancel.setText("Stop")
         self.scan_trace("scan worker released")
-        self.activity.status.setText(f"{self.task} ended")
+        self.activity.set_status(job, f"{self.task} ended")
         if result == "Failed":
             self.dispatch()
 
@@ -1488,25 +1506,27 @@ class Window(QMainWindow):
         self.dispatch()
 
     def finish_scan(self, stop):
-        task = self.scan_job.task
+        job = self.scan_job
+        task = job.task
         cleared = self.scan_job.ending == "Clearing"
         suspended = self.scan_job.suspended
         self.scan_released(stop, "Completed")
         if cleared or suspended:
             state = "cleared" if cleared else "paused"
-            self.activity.status.setText(f"{self.task} {state}")
+            self.activity.set_status(job, f"{self.task} {state}")
             return
         if self.request.catalog_samples:
             queue = self.queues[self.request.queue_key]
             state = {"Stopping": "stopped", "Clearing": "cleared"}.get(queue.ending, "stopped" if stop.is_set() else "complete")
             message = f"{queue.task.name} {state} ({queue.offset}/{queue.total} samples processed)"
             self.scan_trace(message)
-            self.activity.status.setText(message)
+            self.activity.set_status(job, message)
             return
         if self.scan_counts is None:
-            self.activity.progress(0, 0)
+            if not task.dismissed:
+                self.activity.progress(0, 0)
             self.scan_trace(f"stopped phase=discovery sources={len(self.scan_roots)}")
-            self.activity.status.setText(f"{self.task} stopped during discovery")
+            self.activity.set_status(job, f"{self.task} stopped during discovery")
             return
         done, total, updated = self.scan_counts
         state = f"{self.task} stopped" if stop.is_set() else f"{self.task} complete"
@@ -1522,7 +1542,7 @@ class Window(QMainWindow):
             f"result={'stopped' if stop.is_set() else 'complete'} processed={done}/{total} "
             f"updated={updated} reused={reused}{failed_detail}{skip_detail} unprocessed={total - done}"
         )
-        self.activity.status.setText(
+        self.activity.set_status(job,
             f"{state} ({updated} updated, {reused} reused{failures}{skipped})"
         )
 
@@ -1538,13 +1558,13 @@ class Window(QMainWindow):
             self.activity.complete(request, face_count)
             self.regroup_job = None
         if self.restore_job is not None:
-            count = self.restore_job.task.total
+            count = self.restore_count
             self.activity.complete(self.restore_job, count)
             self.restore_job = None
             message = f"Saved catalog opened ({count} reused). Click Refresh Media to scan for changes."
             self.activity.log(message)
             if not self.activity.active:
-                self.activity.status.setText(message)
+                self.activity.set_status(None, message)
         self.active = stop
         labels, segments, censorships = objects
         self.censorships.set_indexes(censorships)
@@ -2135,7 +2155,7 @@ class Window(QMainWindow):
         target = item.target
         job.task.step = (f"{action} {item.source.name}", 0, 0)
         self.activity.display()
-        self.activity.status.setText(f"{action} {item.source} to {target}")
+        self.activity.set_status(job, f"{action} {item.source} to {target}")
         self.packRequested.emit(item, self.folder_merge.ask_pack, self.preview.image.pool)
 
     def pack_finished(self, outcome, media_id):
@@ -2184,7 +2204,7 @@ class Window(QMainWindow):
             f"result={result} action={verb} transferred={transferred}/{total} "
             f"skipped={self.pack_skipped} unprocessed={total - done}"
         )
-        self.activity.status.setText(
+        self.activity.set_status(job,
             f"{state}{verb} {transferred} of {total} files ({self.pack_skipped} skipped)"
         )
 
@@ -2582,7 +2602,7 @@ class Window(QMainWindow):
             self.sort.setCursor(Qt.BusyCursor)
             self.grid.viewport().setCursor(Qt.BusyCursor)
             if len(self.activity.active) == 1:
-                self.activity.status.setText("Sorting")
+                self.activity.set_status(self.sort_job, "Sorting")
         self.refresh()
 
     def finish_sort(self, result):
@@ -2594,7 +2614,7 @@ class Window(QMainWindow):
         self.sort.unsetCursor()
         self.grid.viewport().unsetCursor()
         if not self.activity.active and result == "complete":
-            self.activity.status.setText("Sort complete")
+            self.activity.set_status(self.sort_job, "Sort complete")
 
     def cluster(self):
         self.sort.setCurrentText("Visual clusters")

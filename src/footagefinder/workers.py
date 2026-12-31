@@ -47,6 +47,7 @@ class ViewUpdate:
     paths: tuple
     face_confidence: float
     models: frozenset
+    restoring: bool = False
 
 
 class Indexer(QObject):
@@ -61,7 +62,8 @@ class Indexer(QObject):
     sample_ready = Signal(object, object)
     cache_sizes_ready = Signal(object, str)
     memory_cleared = Signal(str)
-    restored = Signal(object, object)
+    restored = Signal(object, int)
+    restore_progress = Signal(object, str, int, float)
     grouping = Signal(object, object, int)
     grouped_count = Signal(object, int, bool)
     released = Signal(object)
@@ -89,6 +91,7 @@ class Indexer(QObject):
         self.unindexed_count = 0
         self.paths = {}
 
+        self.restoring = False
         self.processing = False
         self.display_request_lock = Lock()
         self.display_request_stop = None
@@ -154,6 +157,7 @@ class Indexer(QObject):
         self.distance = distance
         self.roots = roots
         self.view_roots = roots
+        self.restoring = False
         self.refresh_roots = None
         self.video_only_scan = False
         self.orientation = "All"
@@ -179,7 +183,8 @@ class Indexer(QObject):
         self.catalog.face_confidence = confidence
         self.paths = self.known_paths()
         self.total = len(self.paths)
-        self.restored.emit(stop, tuple(self.paths))
+        self.restored.emit(stop, self.total)
+        self.restoring = True
         self.snapshot()
 
     @Slot(object, object, object)
@@ -454,16 +459,20 @@ class Indexer(QObject):
             self.deferred_paths.clear()
         self.send_view(paths, distance)
 
+    def report_restore(self, stage, done):
+        self.restore_progress.emit(self.stop, stage, done, monotonic())
+
     def send_view(self, paths, distance):
         # Persistent catalogs have an independent WAL reader on the view thread.
         # A private in-memory database instead passes its rows across by value.
         if self.in_memory:
             self.catalog.set_scope(paths)
             update = (Batch(self.catalog.db, self.segment_models) if distance is None else
-                      Library(self.catalog.db, segment_models=self.segment_models, defer_groups=True))
+                      Library(self.catalog.db, segment_models=self.segment_models, defer_groups=True,
+                              restore_progress=self.report_restore if self.restoring else None))
         else:
             update = ViewUpdate(self.data / "library.sqlite3", tuple(paths), self.catalog.face_confidence,
-                                self.segment_models)
+                                self.segment_models, self.restoring)
         self.batch.emit(self.stop, update, distance)
         if distance is not None:
             self.published_scope = self.view_roots, distance
@@ -776,7 +785,11 @@ class Indexer(QObject):
             SELECT s.media, s.path, m.kind, frame.seconds
             FROM sources s JOIN media m ON m.id=s.media
             LEFT JOIN video_samples frame ON frame.media=s.media
-            WHERE m.kind='Image' OR frame.seconds IS NOT NULL""")
+            WHERE (m.kind='Image' OR frame.seconds IS NOT NULL)
+              AND (? <> 'hair' OR NOT EXISTS (
+                  SELECT 1 FROM hair_frames h
+                  WHERE h.media=s.media AND h.seconds=coalesce(frame.seconds,0)
+              ))""", (queue.processor,))
         if resume is not None:
             queue.total = queue.offset = resume[0]
         for media, path, kind, seconds in rows:
@@ -841,6 +854,7 @@ class Grouper(QObject):
 
 
 class Worker(QObject):
+    restore_progress = Signal(object, str, int, float)
     view_retargeted = Signal(object)
     loaded = Signal(object, object, object, object, object, object, object, object, int, object, object, int)
     results = Signal(object, object, object, object, object, object, object, object, object, object)
@@ -883,6 +897,9 @@ class Worker(QObject):
     @Slot(object, object, object)
     def receive(self, stop, batch, distance):
         if isinstance(batch, ViewUpdate):
+            def report_restore(stage, done):
+                self.restore_progress.emit(stop, stage, done, monotonic())
+
             if self.view is None:
                 self.view = CatalogView(batch.database)
             self.view.face_confidence = batch.face_confidence
@@ -891,7 +908,8 @@ class Worker(QObject):
             with self.view.db:
                 self.view.db.execute("BEGIN")
                 batch = (Batch(self.view.db, batch.models) if distance is None else
-                         Library(self.view.db, segment_models=batch.models, defer_groups=True))
+                         Library(self.view.db, segment_models=batch.models, defer_groups=True,
+                                 restore_progress=report_restore if batch.restoring else None))
         if isinstance(batch, Library):
             token = WorkItem("Clustering", stop)
             def start_grouping(count):
