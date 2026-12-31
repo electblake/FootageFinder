@@ -297,6 +297,7 @@ class SessionTest(unittest.TestCase):
         self.assertIsInstance(dialog, ApplicationSettings)
         dialog.reset_drag.click()
         self.assertFalse(w.settings.contains(DECISION))
+        dialog.grid_limit.setValue(192)
         dialog.frames.setValue(7)
         dialog.quality.setCurrentText("Medium")
         dialog.accept()
@@ -304,6 +305,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(w.sources.frame_quality.currentText(), "Medium")
         action.trigger()
         dialog = self.app.activeModalWidget()
+        dialog.grid_limit.setValue(256)
         dialog.frames.setValue(3)
         dialog.quality.setCurrentText("Low")
         dialog.reject()
@@ -311,6 +313,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(w.sources.frame_quality.currentText(), "Medium")
         w.close()
         reopened = self.tray_window(root)
+        self.assertEqual(reopened.grid.cards.display_limit, 192)
         self.assertEqual(reopened.sources.frame_count.value(), 7)
         self.assertEqual(reopened.sources.frame_quality.currentText(), "Medium")
 
@@ -1806,6 +1809,66 @@ class SessionTest(unittest.TestCase):
         grid.scrollTo(current)
         grid.set_layout("Masonry")
         self.assertTrue(grid.viewport().rect().contains(grid.visualRect(current).center()))
+
+    def test_grid_display_limit_keeps_all_catalog_results_reachable(self):
+        source = self.sample_library()
+        catalog = Catalog(self.config)
+        count = 2400
+        with catalog.db:
+            catalog.db.executemany("""INSERT INTO media(id,kind,width,height,thumb,palette,features)
+                SELECT ?,kind,width,height,thumb,palette,features FROM media WHERE id=1""",
+                ((i + 4,) for i in range(count)))
+            catalog.db.executemany("INSERT INTO files VALUES(?,?,?,?)", (
+                (str(source / f"fixture-{i:05}.jpg"), 128, 2_000_000_000_000_000_000 + i, i + 4)
+                for i in range(count)
+            ))
+        catalog.db.close()
+        w = self.open_window([str(source)], refresh=False)
+        grid = w.grid
+        self.wait_for(lambda: grid.cards.rowCount() == count + 3)
+        grid.resize(800, 480)
+        for layout in ("Grid", "Masonry"):
+            grid.set_layout(layout)
+            for limit in (384, 64):
+                grid.set_display_limit(limit)
+                for row in (0, count, 123, count // 2, count + 2, 17):
+                    index = grid.cards.index(row)
+                    grid.scrollTo(index)
+                    grid.viewport().repaint()
+                    rect = grid.visualRect(index)
+                    self.assertTrue(rect.intersects(grid.viewport().rect()), (layout, limit, row))
+                    self.assertEqual(grid.indexAt(rect.intersected(grid.viewport().rect()).center()), index)
+                    self.assertLessEqual(sum(map(len, grid.pages.values())), limit)
+                    self.assertEqual(len(grid.cards.resident), limit)
+                    self.assertLessEqual(len(grid.cards.loading), 16)
+                grid.selectAll()
+                self.assertEqual(len(grid.cards.paths(grid.selectedIndexes())), count + 3)
+                grid.clearSelection()
+            w.search.setText("fixture-02399")
+            self.wait_for(lambda: grid.cards.rowCount() == 1)
+            self.assertEqual(grid.cards.items[0]["path"], str(source / "fixture-02399.jpg"))
+            w.sort.setCurrentText("Newest")
+            w.search.clear()
+            self.wait_for(lambda: grid.cards.rowCount() == count + 3)
+            self.assertEqual(grid.cards.items[0]["title"], "fixture-02399.jpg")
+            self.assertEqual(next(w.sources.source_items()).text(w.sources.RESULTS), str(count + 3))
+
+    def test_large_viewport_renders_more_tiles_than_display_limit(self):
+        grid = MediaGrid()
+        self.addCleanup(grid.close)
+        grid.set_display_limit(64)
+        grid.resize(2100, 1450)
+        blob = jpeg(Image.new("RGB", (32, 32), "red"))
+        grid.cards.replace([dict(path=str(i), title=str(i), width=32, height=32,
+                                 thumb=blob + i.to_bytes(2, "little")) for i in range(600)])
+        grid.show()
+        for row in (0, 599, 280):
+            grid.scrollTo(grid.cards.index(row))
+            self.wait_for(lambda: grid.rendered == set(grid.rows_in(grid.viewport().rect()))
+                          and not grid.cards.active_batches)
+            self.assertGreater(len(grid.rendered), grid.cards.display_limit)
+            self.assertLessEqual(len(grid.cards.pixmaps), 64)
+            self.assertLessEqual(len(grid.cards.resident), 64)
 
     def test_large_grid_decodes_visible_thumbnails_without_blocking_refresh(self):
         source = self.sample_library()

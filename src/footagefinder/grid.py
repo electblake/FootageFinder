@@ -1,4 +1,4 @@
-from bisect import bisect_left, bisect_right
+from bisect import bisect_right
 from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
@@ -25,6 +25,8 @@ from PySide6.QtWidgets import QAbstractItemView, QApplication, QListView, QStyle
 
 from .search import NO_IDENTITY
 from .file_drag import COPY, MOVE, drag_files
+
+DEFAULT_DISPLAY_LIMIT = 384
 
 
 @lru_cache(maxsize=1)
@@ -149,7 +151,45 @@ class MediaCards(Cards):
         self.decoded = DecodedThumbnails()
         self.decoded.ready.connect(self.store_images, Qt.QueuedConnection)
         self.active_batches = 0
-        self.cache_limit = 384
+        self.display_limit = DEFAULT_DISPLAY_LIMIT
+        self.wanted = set()
+        self.resident = {}
+        self.generation = 0
+        self.window_bounds = None
+        self.modelAboutToBeReset.connect(self.reset_window)
+        self.dataChanged.connect(self.reset_window)
+        self.rowsAboutToBeInserted.connect(self.reset_window)
+
+    def reset_window(self, *_):
+        self.generation += 1
+        self.window_bounds = None
+        self.resident.clear()
+        self.wanted.clear()
+
+    def load_window(self, visible, rendered):
+        if not visible:
+            self.reset_window()
+            self.pixmaps.clear()
+            return
+        first, last = min(visible), max(visible)
+        count = min(len(self.items), self.display_limit)
+        start = min(max(0, (first + last - count + 1) // 2), len(self.items) - count)
+        stop = start + count
+        # A large viewport can display more tiles than the resident card budget.
+        # Those tiles are decoded in windows and composited into one viewport image.
+        outstanding = [row for row in visible if row not in rendered]
+        if rendered or len(outstanding) > count:
+            self.window_bounds = None
+            self.resident = {row: self.items[row]["thumb"] for row in outstanding[:count]}
+        elif self.window_bounds != (start, stop):
+            self.window_bounds = start, stop
+            rows = dict.fromkeys([*outstanding, *range(start, stop)])
+            self.resident = {row: self.items[row]["thumb"] for row in list(rows)[:count]}
+        self.wanted = set(self.resident.values())
+        for blob in self.pixmaps.keys() - self.wanted:
+            del self.pixmaps[blob]
+        self.request_images([self.items[row]["thumb"] for row in outstanding[:count]]
+                            + list(self.resident.values()))
 
     def request_images(self, visible):
         missing = [blob for blob in dict.fromkeys(visible)
@@ -166,8 +206,9 @@ class MediaCards(Cards):
         self.active_batches -= 1
         for blob, image in images:
             self.loading.remove(blob)
-            self.pixmaps[blob] = QPixmap.fromImage(image)
-            while len(self.pixmaps) > self.cache_limit:
+            if blob in self.wanted:
+                self.pixmaps[blob] = QPixmap.fromImage(image)
+            while len(self.pixmaps) > self.display_limit:
                 self.pixmaps.popitem(last=False)
         self.thumbnails_ready.emit()
 
@@ -237,8 +278,12 @@ class MediaGrid(QAbstractItemView):
         self.scrollbar_anchor = None
         self.covers = MediaDelegate(self)
         self.columns = 1
-        self.column_rows = []
-        self.positions = []
+        self.viewport_image = None
+        self.viewport_key = None
+        self.rendered = set()
+        self.pages = OrderedDict()
+        self.page_tops = []
+        self.layout_count = 0
         self.layout_items = None
         self.layout_width = 0
         self.content_height = 0
@@ -270,34 +315,48 @@ class MediaGrid(QAbstractItemView):
         if visible:
             self.scrollTo(current)
 
-    def layout_masonry(self, items, width):
-        if self.layout_width != width or self.layout_items is None:
-            self.positions = []
-            self.column_rows = [[] for _ in range(self.columns)]
-        start = min(len(items), len(self.positions))
-        for row, (item, position) in enumerate(zip(items, self.positions)):
-            if max(1, round(self.covers.width * item["height"] / item["width"])) != position[2]:
-                start = row
-                break
-        # An appended batch leaves the entire existing layout in place. A size
-        # change can affect column assignments only from that row onward.
-        if start < len(self.positions):
-            for column in self.column_rows:
-                del column[bisect_left(column, start, key=lambda entry: entry[1]):]
-            del self.positions[start:]
-        heights = [column[-1][0] + self.positions[column[-1][1]][2] + self.gap if column else 0
-                   for column in self.column_rows]
-        for row in range(start, len(items)):
-            item = items[row]
+    def set_display_limit(self, count):
+        self.cards.display_limit = count
+        while len(self.cards.pixmaps) > count:
+            self.cards.pixmaps.popitem(last=False)
+        self.cards.reset_window()
+        self.layout_items = None
+        self.doItemsLayout()
+        self.viewport().update()
+
+    def masonry_page(self, number):
+        if number in self.pages:
+            self.pages.move_to_end(number)
+            return self.pages[number]
+        first = number * self.page_size
+        end = min(first + self.page_size, self.layout_count)
+        heights = [0] * self.columns
+        positions = []
+        for row in range(first, end):
+            item = self.cards.items[row]
             col = heights.index(min(heights))
-            top = heights[col]
             height = max(1, round(self.covers.width * item["height"] / item["width"]))
-            self.column_rows[col].append((top, row))
-            self.positions.append((col, top, height))
+            positions.append((col, heights[col], height))
             heights[col] += height + self.gap
-        self.content_height = max(0, max(heights) - self.gap)
-        self.layout_items = items
-        self.layout_width = width
+        self.pages[number] = positions
+        while len(self.pages) > self.cards.display_limit // self.page_size:
+            self.pages.popitem(last=False)
+        # Retain one height per measured page after evicting its tile positions.
+        delta = max(heights) - (self.page_tops[number + 1] - self.page_tops[number])
+        if delta:
+            offset = self.verticalOffset()
+            bar = self.verticalScrollBar()
+            at_bottom = bar.maximum() > 0 and offset == bar.maximum()
+            before_view = self.page_tops[number + 1] <= offset
+            for i in range(number + 1, len(self.page_tops)):
+                self.page_tops[i] += delta
+            self.content_height = self.page_tops[-1] - self.gap
+            bar.setMaximum(max(0, self.content_height - self.viewport().height()))
+            if at_bottom:
+                bar.setValue(bar.maximum())
+            elif before_view:
+                bar.setValue(offset + delta)
+        return positions
 
     def updateGeometries(self):
         width = max(1, self.viewport().width())
@@ -305,14 +364,24 @@ class MediaGrid(QAbstractItemView):
         self.covers.width = max(1, (width + self.gap) // self.columns - self.gap)
         items = self.cards.items
         if self.covers.masonry:
-            if self.layout_items is not items or self.layout_width != width or len(self.positions) != len(items):
-                self.layout_masonry(items, width)
+            if self.layout_items is not items or self.layout_width != width or self.layout_count != len(items):
+                self.pages.clear()
+                self.page_size = min(128, max(1, self.cards.display_limit // 3))
+                self.layout_items = items
+                self.layout_width = width
+                self.layout_count = len(items)
+                self.page_tops = [0]
+                for start in range(0, len(items), self.page_size):
+                    count = min(self.page_size, len(items) - start)
+                    lines = (count + self.columns - 1) // self.columns
+                    self.page_tops.append(self.page_tops[-1] + lines * self.row_pitch())
+                self.content_height = max(0, self.page_tops[-1] - self.gap)
         else:
             lines = (len(items) + self.columns - 1) // self.columns
             self.content_height = max(0, lines * self.row_pitch() - self.gap)
             self.layout_items = None
-            self.positions = []
-            self.column_rows = []
+            self.pages.clear()
+            self.page_tops.clear()
         bar = self.verticalScrollBar()
         bar.setPageStep(self.viewport().height())
         bar.setSingleStep(max(1, self.row_pitch() // 4))
@@ -335,9 +404,11 @@ class MediaGrid(QAbstractItemView):
             return QRect()
         row = index.row()
         if self.covers.masonry:
-            if self.layout_items is not self.cards.items or len(self.positions) != len(self.cards.items):
+            if self.layout_items is not self.cards.items or self.layout_count != len(self.cards.items):
                 self.updateGeometries()
-            col, top, height = self.positions[row]
+            number, local = divmod(row, self.page_size)
+            col, top, height = self.masonry_page(number)[local]
+            top += self.page_tops[number]
         else:
             line, col = divmod(row, self.columns)
             top = line * self.row_pitch()
@@ -350,11 +421,16 @@ class MediaGrid(QAbstractItemView):
         top = max(0, rect.top() + self.verticalOffset())
         bottom = rect.bottom() + self.verticalOffset()
         if self.covers.masonry:
-            for column in self.column_rows:
-                start = max(0, bisect_right(column, (top, count)) - 1)
-                end = bisect_right(column, (bottom, count))
-                for _, row in column[start:end]:
-                    yield row
+            number = max(0, bisect_right(self.page_tops, top) - 1)
+            while number + 1 < len(self.page_tops) and self.page_tops[number] <= bottom:
+                positions = self.masonry_page(number)
+                page_top = self.page_tops[number]
+                top = rect.top() + self.verticalOffset()
+                bottom = rect.bottom() + self.verticalOffset()
+                for local, (_, y, height) in enumerate(positions):
+                    if page_top + y <= bottom and page_top + y + height > top:
+                        yield number * self.page_size + local
+                number += 1
         else:
             yield from range(top // self.row_pitch() * self.columns,
                              min(count, (bottom // self.row_pitch() + 1) * self.columns))
@@ -373,20 +449,41 @@ class MediaGrid(QAbstractItemView):
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
         selection = self.selectionModel()
         palette = self.palette()
-        visible = []
-        for row in self.rows_in(event.rect()):
-            index = self.cards.index(row)
-            rect = self.visualRect(index)
-            if event.rect().intersects(rect):
-                blob = self.cards.items[row]["thumb"]
-                pixmap = self.cards.pixmaps.get(blob)
-                visible.append(blob)
+        viewport = self.viewport().rect()
+        visible = list(self.rows_in(viewport))
+        composite = len(visible) > self.cards.display_limit
+        key = (self.cards.generation, self.verticalOffset(), self.covers.masonry, viewport.size())
+        if not composite or key != self.viewport_key:
+            self.rendered.clear()
+            self.viewport_image = QPixmap(viewport.size()) if composite else None
+            self.viewport_key = key
+            if composite:
+                self.viewport_image.fill(Qt.transparent)
+        if composite:
+            canvas = QPainter(self.viewport_image)
+            canvas.setRenderHint(QPainter.SmoothPixmapTransform)
+            for row in visible:
+                if row in self.rendered:
+                    continue
+                pixmap = self.cards.pixmaps.get(self.cards.items[row]["thumb"])
+                rect = self.visualRect(self.cards.index(row))
+                self.covers.paint_tile(canvas, rect, palette, False, pixmap)
                 if pixmap is not None:
-                    self.cards.pixmaps.move_to_end(blob)
-                self.covers.paint_tile(painter, rect, palette, selection.isSelected(index), pixmap)
+                    self.rendered.add(row)
+            canvas.end()
+            painter.drawPixmap(0, 0, self.viewport_image)
+            painter.setPen(QPen(palette.highlight(), 3))
+        for row in visible:
+            index = self.cards.index(row)
+            selected = selection.isSelected(index)
+            if composite:
+                if selected:
+                    painter.drawRect(self.visualRect(index).adjusted(1, 1, -2, -2))
+            else:
+                pixmap = self.cards.pixmaps.get(self.cards.items[row]["thumb"])
+                self.covers.paint_tile(painter, self.visualRect(index), palette, selected, pixmap)
         painter.end()
-        self.cards.cache_limit = max(384, len(visible))
-        self.cards.request_images(visible)
+        self.cards.load_window(visible, self.rendered)
 
     def scrollTo(self, index, hint=QAbstractItemView.EnsureVisible):
         self.executeDelayedItemsLayout()
@@ -394,6 +491,18 @@ class MediaGrid(QAbstractItemView):
         if rect.isEmpty():
             return
         height = self.viewport().height()
+        if self.covers.masonry:
+            # Resolve the neighboring page heights before positioning a distant
+            # row. It may share the new viewport with an unmeasured page.
+            number = index.row() // self.page_size
+            for direction in (-1, 1):
+                page = number + direction
+                measured = 0
+                while 0 <= page < len(self.page_tops) - 1 and measured < height:
+                    self.masonry_page(page)
+                    measured += self.page_tops[page + 1] - self.page_tops[page]
+                    page += direction
+            rect = self.visualRect(index)
         if hint == self.ScrollHint.PositionAtCenter:
             delta = rect.center().y() - height // 2
         elif hint == self.ScrollHint.PositionAtTop or rect.top() < 0:

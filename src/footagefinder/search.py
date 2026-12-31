@@ -1,6 +1,6 @@
 import json
 from bisect import bisect_right
-from collections import Counter, defaultdict, deque
+from collections import ChainMap, Counter, defaultdict, deque
 from colorsys import rgb_to_hsv
 from dataclasses import dataclass, field, replace
 from itertools import islice
@@ -850,7 +850,12 @@ class Library(Batch):
         self.people[NO_IDENTITY] = {
             i["media"] for i in self.by_path.values() if not i["has_faces"]
         }
-        for item in items:
+        for row, item in enumerate(items):
+            # Published results may share these catalog rows with the GUI.
+            if "caption" in item:
+                item = item.copy()
+                items[row] = self.by_path[item["path"]] = item
+            item.update(caption="", skin_tones=(), skin_sample=None)
             item["faces"] = self.media_faces[item["media"]]
             # Match only within the same frame and require a unique pairing
             # in both directions. Group IDs can change after regrouping.
@@ -867,6 +872,7 @@ class Library(Batch):
                 dict(sample, face_id=key if counts[key] == 1 else None)
                 for sample, key in zip(item["observations"], matches, strict=True)
             )
+            item["hair"] = tuple(sample.copy() for sample in item["hair"])
             for sample in item["hair"]:
                 x, y, w, h = sample["frame_box"]
                 candidates = []
@@ -993,16 +999,20 @@ class Library(Batch):
                 and (not q.skin_threshold or sample["score"] is not None and sample["score"] >= q.skin_threshold)
             ), None)
             tones = (match_color(best["rgb"]),) if best is not None else ()
-            if q.label_model is not None:
+            fields = {}
+            if q.label_model is not None and (item["detections"] or item["labels_by_model"].get(q.label_model)):
                 hits = {label: (scores[-1], len(scores) - bisect_right(scores, q.label_confidence), seconds)
                         for label, (scores, seconds) in item["labels_by_model"].get(q.label_model, {}).items()
                         if scores[-1] > q.label_confidence}
                 tags = ", ".join(sorted(hits.keys() | self.names[media]))
-                item = dict(item, objects=set(hits), detections={k: v[0] for k, v in hits.items()},
-                            label_hits={k: v[1:] for k, v in hits.items()}, tags=tags,
-                            search=(item["path"] + " " + tags).casefold())
-            candidates.append(dict(item, caption="", hair=hair, skin_tones=tones, skin_sample=best,
-                                   observations=observations))
+                fields.update(objects=set(hits), detections={k: v[0] for k, v in hits.items()},
+                              label_hits={k: v[1:] for k, v in hits.items()}, tags=tags,
+                              search=(item["path"] + " " + tags).casefold())
+            if people:
+                fields.update(hair=hair, observations=observations)
+            if best is not None:
+                fields.update(skin_tones=tones, skin_sample=best)
+            candidates.append(ChainMap(fields, item) if fields else item)
         items = [
             i
             for i in tracked(candidates, q.work, "Applying filters")
@@ -1078,8 +1088,7 @@ class Library(Batch):
                 visible.append(item)
         items = visible
         if q.face is not None and not q.reverse_match and q.reference is None and not (visual or display):
-            for i in items:
-                i["caption"] = f"Cosine {scores[i['media']]:.3f}"
+            items = [ChainMap({"caption": f"Cosine {scores[i['media']]:.3f}"}, i) for i in items]
             if q.order == "Name":
                 items.sort(key=lambda i: (-scores[i["media"]], i["title"].casefold()))
         return items
@@ -1128,15 +1137,13 @@ class Library(Batch):
             vector = self.features[q.reference] * weights
             distances = np.linalg.norm(matrix - vector / np.linalg.norm(vector), axis=1)
             return [
-                dict(items[i], caption=f"Distance {distances[i]:.3f}")
+                ChainMap({"caption": f"Distance {distances[i]:.3f}"}, items[i])
                 for i in np.argsort(distances, kind="stable")
             ]
         if q.order in ("Visual clusters", DISPLAY_CLUSTERS):
             items.sort(key=lambda item: groups.rank[item["path"]])
-            for item in items:
-                key = groups.by_media[str(item["media"])]
-                item["caption"] = index[key]["title"]
-            return items
+            return [ChainMap({"caption": index[groups.by_media[str(item["media"])]]["title"]}, item)
+                    for item in items]
         if q.order == "Default" or (q.order == "Name" and q.face is not None and not q.reverse_match):
             return items
         if q.work:

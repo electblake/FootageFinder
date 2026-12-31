@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.0] - 2026-12-31
+
+### Added
+
+- Grid display limit in Settings controls how many thumbnail tiles the grid keeps ready while browsing.
+
+### Changed
+
+- Grid and masonry views load nearby thumbnails as you scroll and release off-screen tiles. Search, sorting and bulk actions still use the full result set.
+- Large masonry views calculate positions in pages, reducing the time and memory needed to jump through a catalog.
+
 ## [0.69.2] - 2026-12-31
 
 ### Fixed

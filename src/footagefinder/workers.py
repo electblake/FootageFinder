@@ -876,9 +876,9 @@ class Worker(QObject):
 
     @Slot(object)
     def clear_skin_results(self, media):
-        for item in self.library.items:
+        for row, item in enumerate(self.library.items):
             if item["media"] in media:
-                item["observations"] = ()
+                self.library.items[row] = self.library.by_path[item["path"]] = dict(item, observations=())
         self.library.filter_key = None
 
     @Slot(object)

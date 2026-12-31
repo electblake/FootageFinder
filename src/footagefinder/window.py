@@ -399,6 +399,7 @@ class Window(QMainWindow):
             "Swap included and excluded subdirs, identities, skin tones, labels, segments, censorships, audio, overlays, poses, colors, groups and quality filters"
         )
         self.grid = MediaGrid()
+        self.grid.set_display_limit(self.preference("grid/displayLimit", self.grid.cards.display_limit))
         self.grid.moved.connect(self.sources_changed)
         self.display.currentTextChanged.connect(self.grid.set_layout)
         self.display.setCurrentText(self.preference("media/display", "Grid"))
@@ -1182,9 +1183,10 @@ class Window(QMainWindow):
             panel.excluded.clear()
         panel.set_index({})
         targets = set(selected)
-        for item in self.grid.cards.items:
-            if not targets or item["path"] in targets:
-                item.update(skin_sample=None, skin_tones=(), observations=())
+        items = self.grid.cards.items
+        for row, item in enumerate(items):
+            if item["observations"] and (not targets or item["path"] in targets):
+                items[row] = dict(item, skin_sample=None, skin_tones=(), observations=())
         self.selected()
 
     def run_hair(self, selected=()):
@@ -1822,7 +1824,8 @@ class Window(QMainWindow):
         selection = QItemSelection()
         first = None
         range_index = QPersistentModelIndex()
-        for i, item in enumerate(items):
+        restore_selection = selected or current_path or range_path
+        for i, item in enumerate(items if restore_selection else ()):
             path = item["path"]
             if path == current_path:
                 selection_model.setCurrentIndex(model.index(i), QItemSelectionModel.NoUpdate)
