@@ -1319,6 +1319,7 @@ class Window(QMainWindow):
         job.task.stage = ""
         self.scan_phase(self.stop, "Discovering files" if request.missing_only else "Preparing samples", "")
         self.discovery_report = None
+        self.discovery_started = monotonic()
         if request.missing_only:
             job.task.total = 0
         self.activity.display()
@@ -1475,10 +1476,16 @@ class Window(QMainWindow):
             self.scan_job.task.rate = self.dimension_rate.status(done, total, timestamp)
             self.activity.update_task(self.scan_job, done, total)
 
-    def discovery_progress(self, stop, directory, folders, files):
+    def discovery_progress(self, stop, directory, folders, files, sources_done, sources_total, reused):
         if stop is self.stop and not stop.is_set() and self.scanning:
-            message = f"Scanning {log_name(directory)} · Folders {folders} · Media files {files}"
+            rate = files / max(.001, monotonic() - self.discovery_started)
+            message = (f"{log_name(directory)} · Sources {sources_done}/{sources_total} · Folders {folders} · Media files {files} "
+                       f"· {rate:.3g} files/s · Reused folders {reused}")
+            if self.scan_counts:
+                done, total, updated = self.scan_counts
+                message += f" · Reused files {done - updated - self.scan_skips - self.scan_failures} · Queued {total-done} · Updated {updated}"
             self.scan_phase(stop, "Discovering files", message)
+            self.activity.update_task(self.scan_job, sources_done, sources_total)
             if self.discovery_report is None or monotonic() - self.discovery_report >= 5:
                 self.scan_trace(message)
                 self.discovery_report = monotonic()

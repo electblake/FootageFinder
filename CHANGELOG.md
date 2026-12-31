@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.72.0] - 2026-12-31
+
+### Changed
+
+- Refresh Media indexes files while other folders are still being discovered. After an interruption, the next manual refresh reuses completed directory listings, checks file changes and gives unfinished batches priority.
+- Activity shows source progress, folders visited, media found and reused directories during discovery. Overlapping recursive sources share one directory walk.
+
 ## [0.71.0] - 2026-12-31
 
 ### Changed

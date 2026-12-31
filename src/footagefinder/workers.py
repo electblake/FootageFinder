@@ -16,6 +16,7 @@ from send2trash import send2trash
 
 from . import cache
 from .catalog import Catalog, CatalogView, Detections, FileStamp, IMAGES, ScanFile, Target, VIDEOS, in_sources
+from .discovery import finish_discovery, record_batches
 from .jobs import NAMES, QueueJob, WorkItem
 from .pack import pack_file
 from .scan_process import ScanManager
@@ -59,7 +60,7 @@ class Indexer(QObject):
     skin_results_cleared = Signal(object)
     cache_progress = Signal(object, int, int, float)
     metadata_progress = Signal(object, int, int, float)
-    discovery_progress = Signal(object, str, int, int)
+    discovery_progress = Signal(object, str, int, int, int, int, int)
     sample_ready = Signal(object, object)
     cache_sizes_ready = Signal(object, str)
     memory_cleared = Signal(str)
@@ -100,7 +101,7 @@ class Indexer(QObject):
         self.display_request_stop = None
         self.browse_request = None
         self.view_deferred = False
-        self.deferred_paths = set()
+        self.deferred_paths = {}
         self.published_scope = None
 
     def start_tasks(self, cleanup):
@@ -167,6 +168,9 @@ class Indexer(QObject):
         self.kind = "All media"
         self.scan_media = {}
         self.refresh_done = 0
+        self.discovering = False
+        self.checkpoint_roots = ()
+        self.folder_work = Counter()
         self.updated = set()
         self.completed = []
         self.pending = OrderedDict()
@@ -243,80 +247,99 @@ class Indexer(QObject):
         # A network directory read can block even after Stop. Only the filesystem
         # task owns that read, so the indexer can still publish the local catalog.
         pool = ThreadPoolExecutor(max_workers=1)
-        started = monotonic()
-        discovery = pool.submit(self.catalog.tasks.discover, roots, self.scan_threads)
+        discovery = pool.submit(self.catalog.tasks.discover, roots, self.scan_threads, not self.in_memory)
         pool.shutdown(wait=False)
-        same_view = self.request.missing_only and self.published_scope == (self.view_roots, self.distance)
+        same_view = self.published_scope == (self.view_roots, self.distance)
         if same_view:
             self.reuse_scan_view(stop)
-        if not stop.is_set():
-            self.paths = self.scan_media = self.known_paths(roots)
-            self.scan_detail.emit(stop, f"catalog known_paths={len(self.paths)}")
-            if self.paths and not same_view and not stop.is_set():
-                self.snapshot()
-        # Keep catalog edits queued until this scan has its own scope. Stop
-        # wakes the indexer immediately even if directory enumeration is blocked.
-        next_report = started
-        while not discovery.done():
-            if stop.wait(0.04):
-                break
-            self.update_display(stop)
-            if monotonic() >= next_report:
-                position = self.catalog.tasks.discovery_progress()
-                if position:
-                    self.discovery_progress.emit(stop, *position)
-                next_report = monotonic() + 0.5
-        if not stop.is_set():
-            listing = discovery.result()
-            counts = Counter({folder: len(files) for folder, files in listing.items()})
-            self.disk_discovered.emit(roots, counts)
-            self.scan_detail.emit(stop, f"discovery files={counts.total()} planning_cache=True")
-            if self.job.ending == "Clearing":
-                self.total = self.last_processed = len(self.paths)
-                self.last_updated = 0
-                self.snapshot()
-                return
-            planning = monotonic()
-            eligible, missing = self.plan_listing(listing, stop)
-            del listing, discovery
-            dimensions = {}
-            if self.orientation != "All":
-                eligible = self.orientation_matches(eligible, stop, dimensions)
-            cached, pending = self.catalog.plan(eligible, stop, self.frame_count,
-                lambda done, total: self.cache_progress.emit(stop, done, total, monotonic()))
-            self.scan_detail.emit(stop, f"discovery_wall_ms={(planning-started)*1000:.1f} "
-                                  f"plan_ms={(monotonic()-planning)*1000:.1f}")
-        if stop.is_set():
-            self.total = len(self.paths)
-            if not self.paths and not same_view:
-                QTimer.singleShot(0, self, lambda: self.show_known(stop))
-            return
-        # Only a complete directory walk can confirm that a cached path is gone.
-        # Retain the media and analysis by digest for files that return or move.
-        if missing:
-            with self.catalog.db:
-                self.catalog.db.executemany(
-                    "DELETE FROM files WHERE path=?", ((str(path),) for path in missing)
-                )
-            for path in missing:
-                self.scan_detail.emit(stop, f"catalog removed reason=missing filename={path.name} "
-                                            f"media_id={self.scan_media[path]}")
-        # Pending analysis doesn't invalidate a file's existing preview.
-        self.waiting = set(self.paths).intersection(pending)
-        reuse_snapshot = bool(self.paths) and not missing
-        self.paths = dict.fromkeys(cached)
-        self.total = len(cached) + len(pending) + self.unindexed_count
-        self.pending = OrderedDict((path, (eligible[path], dimensions.get(path))) for path in pending)
-        self.last_updated = 0
-        self.last_processed = len(cached) + self.unindexed_count
-        self.progress.emit(stop, self.last_processed, self.total, 0, self.refresh_done, monotonic())
-        if not reuse_snapshot:
+        self.scan_media = self.known_paths(roots)
+        self.paths = self.scan_media.copy()
+        if not same_view:
             self.snapshot()
-        self.published = monotonic()
-
-    def plan_listing(self, listing, stop):
+        self.paths.clear()
         known = {}
-        for path in self.paths:
+        for path in self.scan_media:
+            known.setdefault(path.parent, []).append(path)
+        counts = {}
+        self.total = self.last_processed = self.last_updated = 0
+        self.published = monotonic()
+        self.discovering = True
+        next_report = 0
+        disk_published = False
+        while not stop.is_set():
+            finished = discovery.done()
+            if finished and not self.checkpoint_roots:
+                self.checkpoint_roots = discovery.result()
+            listing, position, more = self.catalog.tasks.discovery_page()
+            if position and ((finished and not more) or monotonic() >= next_report):
+                self.discovery_progress.emit(stop, *position)
+                next_report = monotonic() + .5
+            if listing:
+                counts.update((folder, len(entries)) for folder, entries in listing.items())
+                if finished and not more:
+                    self.disk_discovered.emit(roots, Counter(counts))
+                    disk_published = True
+                if not self.job.ending:
+                    self.plan_directories(listing, known, stop)
+            if self.pending or self.detections.busy():
+                self.index_batch(stop)
+            self.update_display(stop)
+            if finished and not more:
+                break
+            if not listing and (not self.pending or self.job.paused):
+                stop.wait(.04)
+        self.discovering = False
+        if stop.is_set() or self.job.ending:
+            self.paths.update(dict.fromkeys(self.waiting))
+            self.waiting.clear()
+            if self.job.ending == "Clearing":
+                self.pending.clear()
+            return
+        if not disk_published:
+            self.disk_discovered.emit(roots, Counter(counts))
+        # Only a completed walk establishes that a previously indexed directory vanished.
+        self.remove_missing([path for files in known.values() for path in files])
+        self.waiting.intersection_update(self.pending)
+        self.scan_detail.emit(stop, f"discovery files={sum(counts.values())} planning_cache=True")
+        if not counts:
+            self.progress.emit(stop, 0, 0, 0, 0, monotonic())
+        self.last_processed = len(self.paths) + self.unindexed_count
+        self.last_updated = len(self.updated)
+
+    def plan_directories(self, listing, known, stop):
+        checked = [p for folder in listing for p in known.pop(folder, ())]
+        eligible, missing = self.plan_listing(listing, stop, checked)
+        if stop.is_set():
+            return
+        self.remove_missing(missing)
+        dimensions = {}
+        if self.orientation != "All":
+            eligible = self.orientation_matches(eligible, stop, dimensions)
+        cached, pending = self.catalog.plan(eligible, stop, self.frame_count,
+            lambda done, total: self.cache_progress.emit(stop, done, total, monotonic()))
+        if stop.is_set():
+            return
+        self.folder_work.update(path.parent for path in pending)
+        if not self.in_memory:
+            record_batches(self.data / "discovery.sqlite3", {folder: not self.folder_work[folder] for folder in listing})
+        self.waiting.update(path for path in pending if path in self.scan_media)
+        self.paths.update(dict.fromkeys(cached))
+        self.pending.update((path, (eligible[path], dimensions.get(path))) for path in pending)
+        self.total = len(self.paths) + len(self.pending) + self.unindexed_count
+        self.progress.emit(stop, len(self.paths) + self.unindexed_count, self.total,
+                           len(self.updated), self.refresh_done, monotonic())
+
+    def remove_missing(self, paths):
+        if paths:
+            with self.catalog.db:
+                self.catalog.db.executemany("DELETE FROM files WHERE path=?", ((str(p),) for p in paths))
+            self.waiting.difference_update(paths)
+            self.snapshot()
+
+    def plan_listing(self, listing, stop, checked=None):
+        known = {}
+        checked = self.paths if checked is None else checked
+        for path in checked:
             known.setdefault(path.parent, {})[normcase(path.name)] = path
         eligible = {}
         for folder, entries in listing.items():
@@ -334,7 +357,7 @@ class Indexer(QObject):
                 if splitext(name)[1].lower() in extensions:
                     eligible[path if path is not None else folder / name] = FileStamp(size, modified)
         absent = {path for files in known.values() for path in files.values()}
-        return eligible, [path for path in self.paths if path in absent]
+        return eligible, [path for path in checked if path in absent]
 
     def orientation_matches(self, paths, stop, dimensions):
         matches = {}
@@ -354,7 +377,7 @@ class Indexer(QObject):
             elif (size[0] < size[1]) == (self.orientation == "Portrait"):
                 matches[path] = paths[path]
                 dimensions[path] = size
-            if path in self.paths and path not in matches:
+            if path in self.scan_media and path not in matches:
                 stat = paths[path]
                 deferred_indexed.append((str(path), stat.st_size, stat.st_mtime_ns))
             now = monotonic()
@@ -368,7 +391,6 @@ class Indexer(QObject):
                     "DELETE FROM files WHERE path=? AND (size<>? OR modified<>?)", deferred_indexed
                 ).rowcount
             if removed:
-                self.paths = self.known_paths(self.refresh_roots)
                 self.snapshot()
             self.scan_detail.emit(stop, f"orientation={self.orientation} matches={len(matches)} "
                                        f"deferred={total - len(matches) - self.unindexed_count}")
@@ -404,7 +426,7 @@ class Indexer(QObject):
         self.indexed_paths = {name for (name,) in self.catalog.db.execute("SELECT path FROM files")}
         self.directory_counts = Counter(map(dirname, self.indexed_paths))
         self.folder_totals.emit(self.directory_counts.copy())
-        paths = (self.known_paths(self.view_roots) if self.view_roots != self.roots or self.refresh_roots is not None or self.video_only_scan
+        paths = (self.known_paths(self.view_roots) if self.discovering or self.view_roots != self.roots or self.refresh_roots is not None or self.video_only_scan
                  or self.orientation != "All" or self.kind != "All media"
                  else [*self.paths, *self.waiting])
         self.publish_paths(paths, self.distance)
@@ -437,7 +459,7 @@ class Indexer(QObject):
         if browse and browse[0] is stop:
             self.view_roots = browse[1]
         self.view_deferred = False
-        paths, self.deferred_paths = self.deferred_paths, set()
+        paths, self.deferred_paths = self.deferred_paths, {}
         if self.published_scope != (self.view_roots, self.distance):
             self.send_view(self.known_paths(self.view_roots), self.distance)
         elif paths:
@@ -453,7 +475,7 @@ class Indexer(QObject):
                 self.published_scope = None
                 self.deferred_paths.clear()
             elif self.published_scope is not None:
-                self.deferred_paths.update(paths)
+                self.deferred_paths.update(dict.fromkeys(paths))
             if not self.view_deferred:
                 self.view_changed.emit(self.stop)
             self.view_deferred = True
@@ -504,7 +526,6 @@ class Indexer(QObject):
                 self.catalog.feature_seconds = self.publish_seconds = 0.0
                 self.next_report = monotonic() + 5
                 self.drained = set()
-                self.plan_scan(stop)
                 if not stop.is_set() and "faces" in self.request.processors:
                     self.catalog.tasks.configure_faces(self.request.face_device)
                 if not stop.is_set() and "overlays" in self.catalog.processors:
@@ -523,6 +544,7 @@ class Indexer(QObject):
                                                               shared_parsing)
                     if "segments" in self.request.processors and self.request.missing_only:
                         self.catalog.tasks.configure_detector("segments", self.scan_yolo)
+                self.plan_scan(stop)
             else:
                 cleanup.callback(self.stop_tasks)
             if not first or not stop.is_set():
@@ -546,6 +568,8 @@ class Indexer(QObject):
                 self.report_stages(stop)
             if stop.is_set():
                 self.scan_detail.emit(stop, "stopping scan workers")
+            if self.checkpoint_roots and not self.in_memory and not stop.is_set() and not self.job.ending:
+                finish_discovery(self.data / "discovery.sqlite3", self.checkpoint_roots)
             self.stop_tasks(complete=not stop.is_set())
             cleanup.pop_all()
         self.processing = False
@@ -576,7 +600,7 @@ class Indexer(QObject):
             if self.reported.get(queue) != counts:
                 self.reported[queue] = counts
                 self.queue_progress.emit(stop, queue, *counts, monotonic())
-            if (not self.pending or queue.ending) and not queue.waiting and not queue.active:
+            if ((not self.discovering and not self.pending) or queue.ending) and not queue.waiting and not queue.active:
                 if queue not in self.drained:
                     self.drained.add(queue)
                     self.queue_finished.emit(stop, queue)
@@ -642,6 +666,15 @@ class Indexer(QObject):
                 self.completed.append(file.path)
                 if file.indexed:
                     self.updated.add(file.path)
+            if self.request.missing_only:
+                completed_folders = {}
+                for path in paths:
+                    if path not in self.pending:
+                        self.folder_work[path.parent] -= 1
+                        if not self.folder_work[path.parent]:
+                            completed_folders[path.parent] = True
+                if completed_folders and not self.in_memory:
+                    record_batches(self.data / "discovery.sqlite3", completed_folders)
             if monotonic() - self.published >= 0.4:
                 break
         self.updated.update(self.detections.completed)

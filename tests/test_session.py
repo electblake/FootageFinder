@@ -57,7 +57,7 @@ from footagefinder.activity import LoadRate
 from footagefinder.app_settings import ApplicationSettings
 from footagefinder.cache import TABLES, UPDATES, cache_sizes, clear_cache, has_unnamed_runs
 from footagefinder.jobs import Job, ScanJob, ScanRequest, WorkItem, WorkQueue
-from footagefinder.catalog import DATA, Catalog, discover_listing, image_preview, jpeg, segment_frame
+from footagefinder.catalog import DATA, Catalog, image_preview, jpeg, segment_frame
 from footagefinder.gpu import GpuDialog
 from footagefinder.grid import MediaGrid, decode_images, exclusion_brush, thumbnail
 from footagefinder.instance import Instance
@@ -1336,22 +1336,13 @@ class SessionTest(unittest.TestCase):
         roots = panel.enabled_roots()
         panel.folder_menu(panel.roots.visualItemRect(first).center())
         menu = self.app.activePopupWidget()
-        release = Event()
-        plan = Catalog.plan
-
-        def held_plan(catalog, paths, stop, frame_count, progress):
-            release.wait(10)
-            return plan(catalog, paths, stop, frame_count, progress)
-
-        with patch.object(Catalog, "plan", held_plan):
-            next(a for a in menu.actions() if a.text() == "Rescan").trigger()
-            menu.close()
-            self.wait_for(lambda: first.text(panel.DISK) == "1")
-            self.assertEqual(second.text(panel.DISK), "1")
-            self.assertEqual(first.text(panel.TOTAL), "0")
-            self.assertEqual(next(panel.source_items()).text(panel.DISK), "3")
-            release.set()
-            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
+        self.assertEqual(first.text(panel.TOTAL), "0")
+        next(a for a in menu.actions() if a.text() == "Rescan").trigger()
+        menu.close()
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
+        self.assertEqual(first.text(panel.DISK), "1")
+        self.assertEqual(second.text(panel.DISK), "1")
+        self.assertEqual(next(panel.source_items()).text(panel.DISK), "3")
         self.assertEqual(panel.enabled_roots(), roots)
         self.assertEqual(w.request.refresh_roots, {selected: True, hidden: False})
         catalog = Catalog(self.config)
@@ -2489,15 +2480,16 @@ class SessionTest(unittest.TestCase):
 
         started, release = Event(), Event()
 
-        def blocked_read(roots, stop, report, workers):
+        def blocked_read(tasks, roots, workers, persistent):
             started.set()
             release.wait(15)
-            return discover_listing(roots, stop)
+            return original(tasks, roots, workers, persistent)
 
         def visible():
             return {Path(item["path"]) for item in w.grid.cards.items}
 
-        with patch("footagefinder.catalog.discover_listing", blocked_read):
+        original = ScanTasks.discover
+        with patch.object(ScanTasks, "discover", blocked_read):
             w = self.open_window([str(first)], refresh=False)
             self.addCleanup(w.close)
             self.addCleanup(release.set)
@@ -2578,13 +2570,14 @@ class SessionTest(unittest.TestCase):
         entered, release = Event(), Event()
         calls = []
 
-        def discover(roots, stop, report, workers):
+        def discover(tasks, roots, workers, persistent):
             calls.append(dict(roots))
             entered.set()
             release.wait(15)
-            return discover_listing(roots, stop)
+            return original(tasks, roots, workers, persistent)
 
-        with patch("footagefinder.catalog.discover_listing", discover):
+        original = ScanTasks.discover
+        with patch.object(ScanTasks, "discover", discover):
             w.load_media()
             self.wait_for(entered.is_set)
             active = w.scan_job
@@ -2607,6 +2600,62 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(calls[-1], {source: False, other: True})
         self.wait_for(lambda: any(item["title"] == "nested.png" for item in w.grid.cards.items))
 
+    def test_manual_refresh_resumes_directory_batches_after_restart(self):
+        from footagefinder.discovery import scan_folders
+
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        first, last = self.config / "first", self.config / "last"
+        first.mkdir()
+        last.mkdir()
+        unchanged = first / "unchanged"
+        unchanged.mkdir()
+        photo = unchanged / "photo.png"
+        removed = first / "removed.png"
+        original = last / "last.png"
+        for path, color in zip((photo, removed, original), ("red", "blue", "white")):
+            Image.new("RGB", (48, 64), color).save(path)
+        w = self.open_window([str(first), str(last)], refresh=False)
+        w.sources.set_folder_option(list(w.sources.source_items()), w.sources.RECURSIVE, Qt.Checked)
+        entered, released = Event(), Event()
+        self.addCleanup(released.set)
+
+        def slow(root, recursive, journal, stop, deliver, progress):
+            if root == last:
+                entered.set()
+                released.wait(15)
+                return
+            scan_folders(root, recursive, journal, stop, deliver, progress)
+
+        with patch("footagefinder.discovery.scan_folders", slow):
+            w.load_media()
+            self.wait_for(entered.is_set)
+            self.wait_for(lambda: w.scan_counts and w.scan_counts[2] == 2)
+            w.sources.stop.click()
+            self.wait_for(lambda: not w.scanning)
+            released.set()
+        w.close()
+        removed.unlink()
+        Image.new("RGB", (72, 96), "blue").save(photo)
+        added = first / "added.png"
+        Image.new("RGB", (48, 64), "green").save(added)
+        seen = {}
+        def resumed(root, recursive, journal, stop, deliver, progress):
+            def record(source, folder, entries, reused):
+                seen[folder] = reused
+                deliver(source, folder, entries, reused)
+            scan_folders(root, recursive, journal, stop, record, progress)
+        with patch("footagefinder.discovery.scan_folders", resumed):
+            w = self.open_window([], refresh=False)
+            self.assertFalse(seen)
+            w.load_media()
+            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        self.assertTrue(seen[unchanged])
+        self.assertFalse(seen[first])
+        self.assertFalse(seen[last])
+        result = {Path(r["path"]): (r["width"], r["height"]) for r in w.grid.cards.items}
+        self.assertEqual(result, {photo: (72, 96), added: (48, 64), original: (48, 64)})
+
     def test_stop_during_blocked_discovery(self):
         self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
@@ -2622,13 +2671,14 @@ class SessionTest(unittest.TestCase):
         Image.new("RGB", (96, 96), "blue").save(source / "new.png")
         started, release = Event(), Event()
 
-        def blocked_read(roots, stop, report, workers):
-            report(source, 1, 0)
+        def blocked_read(tasks, roots, workers, persistent):
+            tasks.discovery_position = str(source), 1, 0, 0, 1, 0
             started.set()
             release.wait(15)
-            return {}
+            return []
 
-        with patch("footagefinder.catalog.discover_listing", blocked_read):
+        original = ScanTasks.discover
+        with patch.object(ScanTasks, "discover", blocked_read):
             w = Window([str(source)], data=self.config, config=self.config)
             self.addCleanup(w.close)
             self.addCleanup(release.set)
@@ -5572,7 +5622,7 @@ os._exit(9)
                 self.assertEqual((w.activity.bar.value(), w.activity.bar.maximum()), (3, 3))
             self.assertEqual(models.return_value.objects.call_count, 2)
             self.assertEqual(models.return_value.poses.call_count, 2)
-            self.assertEqual(w.grid.cards.rowCount(), 3)
+            self.wait_for(lambda: w.grid.cards.rowCount() == 3)
 
     def test_refresh_pause_clear_and_resume(self):
         self.use_local_tasks()
@@ -5589,10 +5639,10 @@ os._exit(9)
         self.addCleanup(release.set)
         original = ScanTasks.discover
 
-        def discover(tasks, roots, workers):
+        def discover(tasks, roots, workers, persistent):
             started.set()
             release.wait(10)
-            return original(tasks, roots, workers)
+            return original(tasks, roots, workers, persistent)
 
         with patch.object(ScanTasks, "discover", discover):
             w.load_media()

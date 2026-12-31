@@ -1,10 +1,11 @@
 """One killable process per scan. SQLite stays in the indexer."""
 
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property, wraps
 from itertools import chain, cycle, islice
 from multiprocessing.managers import BaseManager
-from threading import Event, Lock
+from threading import Condition, Event, Lock
 from time import perf_counter, sleep
 
 import win32job
@@ -38,6 +39,9 @@ class ScanTasks:
         self.times = Counter()
         self.calls = Counter()
         self.discovery_position = None
+        self.directory_batches = deque()
+        self.discovery_lock = Condition()
+        self.buffered_files = 0
         self.cuda = False
         self.detector_sessions = {}
         self.yolo_locks = {name: Lock() for name in ("objects", "poses", "depth")}
@@ -69,13 +73,57 @@ class ScanTasks:
         return self._catalog.Models(self.data)
 
     @timed
-    def discover(self, roots, workers):
-        def report(directory, folders, files):
-            self.discovery_position = str(directory), folders, files
-        return self._catalog.discover_listing(roots, self.stop, report, workers)
+    def discover(self, roots, workers, persistent=True):
+        from .discovery import scan_folders
 
-    def discovery_progress(self):
-        return self.discovery_position
+        independent = [root for root in roots if not any(roots.get(parent) for parent in root.parents)]
+        journal = self.data / "discovery.sqlite3" if persistent else ":memory:"
+        folders = files = completed = reused = 0
+        active = {}
+
+        def position(folder):
+            self.discovery_position = (str(folder), folders + len(active), files + sum(active.values()),
+                                       completed, len(independent), reused)
+
+        def progress(root, folder, found):
+            with self.discovery_lock:
+                active[root] = found
+                position(folder)
+
+        def deliver(root, folder, entries, cached):
+            nonlocal folders, files, reused
+            with self.discovery_lock:
+                self.discovery_lock.wait_for(lambda: self.buffered_files < 16384 and len(self.directory_batches) < 512)
+                self.buffered_files += len(entries)
+                del active[root]
+                folders += 1
+                reused += cached
+                files += len(entries)
+                self.directory_batches.append((folder, entries))
+                position(folder)
+
+        def scan(root):
+            nonlocal completed
+            scan_folders(root, roots[root], journal, self.stop, deliver, progress)
+            with self.discovery_lock:
+                completed += 1
+                position(root)
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(scan, independent))
+        return independent
+
+    def discovery_page(self):
+        listing = {}
+        files = 0
+        with self.discovery_lock:
+            while self.directory_batches and files < 4096 and len(listing) < 128:
+                folder, entries = self.directory_batches.popleft()
+                listing[folder] = entries
+                files += len(entries)
+            self.buffered_files -= files
+            self.discovery_lock.notify_all()
+            return listing, self.discovery_position, bool(self.directory_batches)
 
     @timed
     def stat(self, path):
@@ -385,7 +433,7 @@ class ScanManager(BaseManager):
 ScanManager.register(
     "tasks", ScanTasks,
     exposed=("cancel", "clear_memory", "timings", "next_samples", "detect",
-             "discover", "discovery_progress", "stat", "dimensions", "digest", "encoding", "preview", "image", "sample",
+             "discover", "discovery_page", "stat", "dimensions", "digest", "encoding", "preview", "image", "sample",
              "depth", "audio", "censorships", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces",
              "skin_tones", "hair", "configure_detector", "configure_faces", "set_label_threshold"),
 )
