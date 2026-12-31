@@ -4063,6 +4063,74 @@ os._exit(9)
         self.assertEqual(panel.model.keys, ["1", "1.80"])
         self.assertEqual(panel.excluded, {"1"})
 
+    def test_shade_groups_on_populated_catalog(self):
+        from footagefinder.catalog import Target
+        from footagefinder.hair import HairSample
+        from footagefinder.skin_tones import CHART_ALIASES
+
+        self.use_local_tasks()
+        source = self.sample_library()
+        catalog = Catalog(self.config)
+        preview = jpeg(Image.new("RGB", (32, 32), "brown"))
+        with catalog.db:
+            for i, (shades, rgb) in enumerate((
+                (("1", "1.80"), (217, 182, 179)),
+                (("1.80",), (214, 170, 163)),
+                (("10",), (110, 87, 88)),
+            ), 1):
+                target = Target(i, source / f"{i}.jpg", 0, False)
+                box = (2, 2, 20, 20)
+                catalog.save_hair(target, (64, 64), [
+                    HairSample(box, .9, rgb, preview, 100, preview, key) for key in shades
+                ])
+                catalog.save_skin_tones(target, (64, 64), [
+                    SkinSample(rgb, .9, preview, box, preview, 100, "")
+                ])
+        catalog.db.close()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning and len(w.hair.index) == 3)
+        hair, skin = w.hair, w.skin_tones
+        def visible():
+            return {item["media"] for item in w.grid.cards.items}
+        hair.toggle("1", False)
+        self.wait_for(lambda: visible() == {1})
+        hair.distance.setValue(3)
+        self.wait_for(lambda: visible() == {1, 2})
+        self.assertEqual(hair.included, {"1", "1.80"})
+        self.assertEqual(hair.index["1.80"]["count"], 2)
+        hair.search.setText("1 black natural")
+        self.assertEqual(hair.model.keys, ["1.80"])
+        hair.search.clear()
+        hair.toggle("1.80", True)
+        self.wait_for(lambda: visible() == {3})
+        hair.distance.setValue(0)
+        self.assertEqual(hair.excluded, {"1", "1.80"})
+        hair.clear.click()
+        self.wait_for(lambda: visible() == {1, 2, 3})
+        fair, light = CHART_ALIASES["Fair"], CHART_ALIASES["Light"]
+        skin.distance.setValue(12)
+        rep = skin.representative[fair]
+        self.assertEqual(set(skin.members[rep]), {fair, light})
+        self.assertEqual(skin.index[rep], 2)
+        skin.toggle(rep, True)
+        self.wait_for(lambda: visible() == {3})
+        skin.toggle(rep, False)
+        self.wait_for(lambda: visible() == {1, 2})
+        skin.toggle("Light", False)
+        self.wait_for(lambda: visible() == {2})
+        skin.clear_section("Skin tone")
+        self.assertEqual(skin.included, {"Light"})
+        skin.distance.setValue(0)
+        skin.clear_filters()
+        self.wait_for(lambda: visible() == {1, 2, 3})
+        self.assertEqual(skin.index[fair], 1)
+        self.assertEqual(skin.index[light], 1)
+        hair.distance.setValue(3)
+        skin.distance.setValue(12)
+        w.close()
+        reopened = self.open_window([])
+        self.assertEqual((reopened.hair.distance.value(), reopened.skin_tones.distance.value()), (3, 12))
+
     def test_hair_cards_scan_select_inspect_and_replace(self):
         from footagefinder.hair import sample_hair
         from footagefinder.skin_inspector import SkinInspector

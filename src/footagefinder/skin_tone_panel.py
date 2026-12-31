@@ -2,12 +2,15 @@ from PySide6.QtCore import QSize
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSpinBox
 
-from .labels import FilterList, FilterModel, YoloFilters
-from .skin_tones import OPTION_COLORS, SECTIONS, SKIN_MODEL
+from .labels import FilterList, FilterModel, GroupedShadeFilters
+from .skin_tones import OPTION_COLORS, SECTIONS, SKIN_MODEL, to_lab
 from .thumbnail_controls import ThumbnailControls
 
 
-class SkinTones(YoloFilters):
+class SkinTones(GroupedShadeFilters):
+    tones = SECTIONS["Skin tone"]
+    lab = dict(zip(tones, to_lab([QColor(OPTION_COLORS[k]).getRgb()[:3] for k in tones])))
+
     def __init__(self, labels, settings):
         super().__init__("skin tone", labels.data, settings)
         self.manage.clicked.connect(labels.manage_models)
@@ -38,6 +41,9 @@ class SkinTones(YoloFilters):
             button.clicked.connect(lambda checked=False, section=title: self.clear_section(section))
             heading.addWidget(button)
             layout.insertLayout(layout.indexOf(view), heading)
+            if title == "Skin tone":
+                self.observed = {}
+                self.add_distance("Color distance", settings, "skin/distance", layout.indexOf(view))
             self.sections[title] = model, button
         self.thumbnails = ThumbnailControls(views)
         layout.insertLayout(layout.indexOf(self.list) - 1, self.thumbnails)
@@ -61,8 +67,20 @@ class SkinTones(YoloFilters):
         self.populate_models(models, SKIN_MODEL)
 
     def set_index(self, index):
-        self.index = index
+        self.observed = index
+        self.regroup()
+
+    def regroup(self):
+        changed = self.group_shades(self.observed, self.lab)
+        self.index = {k: n for k, n in self.observed.items() if k not in self.lab}
+        for rep, group in self.members.items():
+            self.index[rep] = sum(self.observed.get(k, 0) for k in group)
         self.populate()
+        if changed:
+            self.changed.emit()
+
+    def search_text(self, key):
+        return "\n".join(self.members.get(key, (key,)))
 
     def populate(self):
         active = self.included | self.excluded
@@ -71,7 +89,8 @@ class SkinTones(YoloFilters):
         for section, (model, button) in self.sections.items():
             model.beginResetModel()
             model.keys = [key for key in SECTIONS[section]
-                          if key in active or (self.index.get(key, 0) and term in key.casefold())]
+                          if (section != "Skin tone" or key in self.members)
+                          and (key in active or (self.index.get(key, 0) and term in self.search_text(key).casefold()))]
             if self.thumbnails.sort.currentText() == "Matches":
                 model.keys.sort(key=lambda key: -self.index.get(key, 0))
             model.endResetModel()

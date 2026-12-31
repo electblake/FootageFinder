@@ -2333,6 +2333,8 @@ class Window(QMainWindow):
         self.poses.distance.setValue(12)
         self.poses.timer.stop()
         self.color_filters.distance.setValue(12)
+        self.hair.distance.setValue(0)
+        self.skin_tones.distance.setValue(0)
         self.segments.ignore.setChecked(True)
         self.skin_tones.threshold.setValue(0)
         for name, value in {"Radius": 0.25, "Min. neighbors": 3, **WEIGHTS}.items():
@@ -2512,6 +2514,8 @@ class Window(QMainWindow):
         self.settings.setValue("labels/enabled", self.labels.enabled)
         self.settings.setValue("segments/models", sorted(self.labels.segment_models))
         self.settings.setValue("skin/threshold", self.skin_tones.threshold.value())
+        self.settings.setValue("skin/distance", self.skin_tones.distance.value())
+        self.settings.setValue("hair/distance", self.hair.distance.value())
         self.settings.setValue("segments/ignore", self.segments.ignore.isChecked())
         self.settings.setValue("censorships/confidence", self.censorships.confidence.value())
         self.settings.setValue("censorships/enabled", self.censorships.enabled)

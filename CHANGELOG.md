@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.63.0] - 2026-12-31
+
+### Added
+
+- Added independent color distance controls to Hair Color and Skin Tones. Increase the distance to filter nearby shades together, or set it to zero to show individual shades. Group counts show distinct files and use saved detections.
+
 ## [0.62.0] - 2026-12-30
 
 ### Changed

@@ -1041,12 +1041,15 @@ class Library(Batch):
             shades = set()
             for sample in item["hair"]:
                 key = sample["shade"]
-                entry = self.hair_index.setdefault(key, {"count": 0, "confidence": -1})
+                if key not in self.hair_index:
+                    self.hair_index[key] = {"count": 0, "confidence": -1, "files": set()}
+                entry = self.hair_index[key]
                 if sample["confidence"] > entry["confidence"]:
                     entry.update(thumb=sample["preview"], rgb=sample["rgb"], confidence=sample["confidence"])
                 shades.add(key)
             for key in shades:
                 self.hair_index[key]["count"] += 1
+                self.hair_index[key]["files"].add(item["path"])
             if (not q.included_hair or not q.included_hair.isdisjoint(shades)) and q.excluded_hair.isdisjoint(shades):
                 visible.append(item)
         items = visible

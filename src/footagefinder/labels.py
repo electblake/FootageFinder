@@ -47,6 +47,8 @@ class FilterModel(QAbstractListModel):
         panel = self.panel
         if role == Qt.UserRole:
             return key
+        if role == Qt.ToolTipRole and isinstance(panel, GroupedShadeFilters):
+            return panel.search_text(key)
         if role == Qt.DisplayRole:
             caption = panel.caption(key)
             return caption + " (excluded)" if key in panel.excluded else caption
@@ -272,15 +274,36 @@ def color_groups(counts, distance):
     rgb = np.frombuffer(bytes.fromhex("".join(k[1:] for k in keys)), np.uint8)
     lab = cv2.cvtColor(rgb.reshape(-1, 1, 3).astype("f") / 255, cv2.COLOR_RGB2Lab)
     points = lab.reshape(-1, 3)
+    return representative_groups(keys, points, distance)
+
+
+def representative_groups(keys, points, distance):
     tree = cKDTree(points)
     taken = set()
     groups = {}
     for i, key in enumerate(keys):
         if i not in taken:
             neighbors = set(tree.query_ball_point(points[i], distance)) - taken
-            groups[key] = [keys[j] for j in neighbors]
+            groups[key] = [keys[j] for j in sorted(neighbors)]
             taken.update(neighbors)
     return groups
+
+
+def distance_control(layout, position, title, value):
+    row = QHBoxLayout()
+    row.addWidget(QLabel(title))
+    slider = QSlider(Qt.Horizontal)
+    spin = QSpinBox()
+    for widget in (slider, spin):
+        widget.setRange(0, 50)
+        widget.setValue(value)
+        widget.setAccessibleName(title)
+        widget.setToolTip("Maximum CIELAB distance from the displayed swatch.")
+        row.addWidget(widget)
+    slider.valueChanged.connect(spin.setValue)
+    spin.valueChanged.connect(slider.setValue)
+    layout.insertLayout(position, row)
+    return spin
 
 
 class Colors(FilterPanel):
@@ -291,19 +314,7 @@ class Colors(FilterPanel):
         self.members = {}
         self.representative = {}
         self.search.setPlaceholderText("Find a color by hex code…")
-        controls = QHBoxLayout()
-        self.layout().insertLayout(1, controls)
-        controls.addWidget(QLabel("Color distance"))
-        slider = QSlider(Qt.Horizontal)
-        self.distance = QSpinBox()
-        for widget in (slider, self.distance):
-            widget.setRange(0, 50)
-            widget.setValue(distance)
-            widget.setAccessibleName("Color distance")
-            widget.setToolTip("Maximum CIELAB distance from the displayed swatch.")
-            controls.addWidget(widget)
-        slider.valueChanged.connect(self.distance.setValue)
-        self.distance.valueChanged.connect(slider.setValue)
+        self.distance = distance_control(self.layout(), 1, "Color distance", distance)
         self.distance.valueChanged.connect(self.change_distance)
 
     def set_index(self, palettes):
@@ -418,6 +429,43 @@ class YoloFilters(FilterPanel):
     def decoration(self, key):
         if key in self.index and self.index[key]["thumb"] is not None:
             return thumbnail(self.index[key]["thumb"])
+
+
+class GroupedShadeFilters(YoloFilters):
+    def add_distance(self, title, settings, setting, position):
+        self.members = {}
+        self.representative = {}
+        value = settings.value(setting, 0, type=int) if settings is not None else 0
+        self.distance = distance_control(self.layout(), position, title, value)
+        self.distance.valueChanged.connect(self.regroup)
+
+    def group_shades(self, counts, lab):
+        active = self.included | self.excluded
+        keys = sorted((counts.keys() | active) & lab.keys(), key=lambda k: (-counts.get(k, 0), k))
+        if self.distance.value() and keys:
+            self.members = representative_groups(keys, [lab[k] for k in keys], self.distance.value())
+        else:
+            self.members = {k: [k] for k in keys}
+        self.representative = {k: rep for rep, group in self.members.items() for k in group}
+        before = self.included.copy(), self.excluded.copy()
+        for group in self.members.values():
+            if not self.excluded.isdisjoint(group):
+                self.excluded.update(group)
+                self.included.difference_update(group)
+            elif not self.included.isdisjoint(group):
+                self.included.update(group)
+        return before != (self.included, self.excluded)
+
+    def set_filter(self, label, exclude, *, toggle=False):
+        rep = self.representative.get(label, label)
+        members = self.members.get(rep, (label,))
+        target, other = (self.excluded, self.included) if exclude else (self.included, self.excluded)
+        other.difference_update(members)
+        if toggle and rep in target:
+            target.difference_update(members)
+        else:
+            target.update(members)
+        self.apply_filters()
 
 
 class Labels(YoloFilters):
