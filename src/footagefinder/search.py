@@ -23,7 +23,8 @@ WEIGHTS = {
     "Brightness": 0.8,
     "Aspect ratio": 0.25,
 }
-SORTS = ["Default", "Name", "Newest", "Largest", "Hue", "Brightness", "Visual clusters"]
+DISPLAY_CLUSTERS = "Visual cluster (display)"
+SORTS = ["Default", "Name", "Newest", "Largest", "Hue", "Brightness", "Visual clusters", DISPLAY_CLUSTERS]
 
 
 @dataclass
@@ -727,6 +728,8 @@ class Library(Batch):
     def initialize_groups(self, distance, grouping_started):
         self.depth_tree = self.depth_groups = self.depth_distance = None
         self.visual_neighbors = VisualNeighborCache()
+        self.display_params = None
+        self.groups = None
         self.group_params = None
         self.group_index = None
         self.pose_tree = self.pose_groups = None
@@ -737,6 +740,7 @@ class Library(Batch):
 
     def merge(self, batch):
         self.filter_key = None
+        self.display_params = None
         replaced = [
             (self.by_path[item["path"]], item)
             for item in batch.items if item["path"] in self.by_path
@@ -874,7 +878,7 @@ class Library(Batch):
         return media
 
     def search(self, q):
-        simple = q.order != "Visual clusters" and q.face is None and q.reference is None
+        simple = q.order not in ("Visual clusters", DISPLAY_CLUSTERS) and q.face is None and q.reference is None
         key = (replace(q, order="Name", work=None), q.show_groups, q.show_depth, q.show_poses)
         if simple and self.filter_key == key:
             items = self.filtered.copy()
@@ -891,7 +895,9 @@ class Library(Batch):
 
     def filter_items(self, q):
         visual = q.order == "Visual clusters"
-        grouped = visual or q.show_groups or q.included_groups or q.excluded_groups
+        display = q.order == DISPLAY_CLUSTERS
+        group_filter = q.included_groups or q.excluded_groups
+        grouped = not display and (visual or q.show_groups or group_filter)
         if grouped or q.reference is not None:
             weights = np.repeat(np.float32(q.weights), [96, 48, 48, 21, 5, 1])
         self.group_index = None
@@ -904,10 +910,13 @@ class Library(Batch):
                     return []
                 self.groups = groups
                 self.group_params = params
+        # A selected group already has membership. Apply it before building a
+        # display-only cluster matrix, including when switching from the full sort.
+        use_groups = grouped or (display and group_filter and self.groups is not None)
+        if use_groups:
             self.group_index = self.groups.named(q.group_names)
             excluded_groups = self.groups.resolve(q.excluded_groups)
             included_groups = self.groups.resolve(q.included_groups) - excluded_groups
-            allowed = (included_groups or self.group_index.keys()) - excluded_groups
         terms = q.text.casefold().split()
         included_media = self.media_for_faces(q.included_faces)
         excluded_media = self.media_for_faces(q.excluded_faces)
@@ -977,7 +986,8 @@ class Library(Batch):
             and i["media"] not in q.excluded_audio
             and (q.included_overlays is None or i["media"] in q.included_overlays)
             and i["media"] not in q.excluded_overlays
-            and (not grouped or self.groups.by_media[str(i["media"])] in allowed)
+            and (not use_groups or ((group := self.groups.by_media.get(str(i["media"]))) not in excluded_groups
+                                    and (not included_groups or group in included_groups)))
             and (
                 not q.included_labels or not q.included_labels.isdisjoint(i["objects"])
             )
@@ -1040,14 +1050,47 @@ class Library(Batch):
             if (not q.included_hair or not q.included_hair.isdisjoint(shades)) and q.excluded_hair.isdisjoint(shades):
                 visible.append(item)
         items = visible
-        if q.face is not None and not q.reverse_match and q.reference is None and not visual:
+        if q.face is not None and not q.reverse_match and q.reference is None and not (visual or display):
             for i in items:
                 i["caption"] = f"Cosine {scores[i['media']]:.3f}"
             if q.order == "Name":
                 items.sort(key=lambda i: (-scores[i["media"]], i["title"].casefold()))
         return items
 
+    def display_clusters(self, items, q):
+        params = (tuple(item["path"] for item in items), q.weights, q.eps, q.minimum)
+        if self.display_params != params:
+            ordered = sorted(items, key=lambda item: item["title"].casefold())
+            weights = np.repeat(np.float32(q.weights), [96, 48, 48, 21, 5, 1])
+            if not ordered:
+                self.visual_neighbors = VisualNeighborCache()
+            groups = VisualGroups(ordered, self.features, q, weights, self.visual_neighbors)
+            if q.work and q.work.stopped():
+                return
+            self.display_params, self.display_groups = params, groups
+        return self.display_groups
+
     def order_items(self, items, q):
+        if q.order == DISPLAY_CLUSTERS and q.reference is None:
+            groups = self.display_clusters(items, q)
+            if q.work and q.work.stopped():
+                return []
+            if self.group_index is None:
+                # Restore saved group choices against the filtered scope on first load.
+                self.groups = groups
+                self.group_params = None
+                self.group_index = groups.named(q.group_names)
+                excluded = groups.resolve(q.excluded_groups)
+                included = groups.resolve(q.included_groups) - excluded
+                if included or excluded:
+                    allowed = (included or self.group_index.keys()) - excluded
+                    items = [item for item in items if groups.by_media[str(item["media"])] in allowed]
+                    groups = self.display_clusters(items, q)
+                    if q.work and q.work.stopped():
+                        return []
+            index = groups.named(q.group_names)
+        elif q.order == "Visual clusters":
+            groups, index = self.groups, self.group_index
         if not items:
             return []
         if q.reference is not None:
@@ -1061,11 +1104,11 @@ class Library(Batch):
                 dict(items[i], caption=f"Distance {distances[i]:.3f}")
                 for i in np.argsort(distances, kind="stable")
             ]
-        if q.order == "Visual clusters":
-            items.sort(key=lambda item: self.groups.rank[item["path"]])
+        if q.order in ("Visual clusters", DISPLAY_CLUSTERS):
+            items.sort(key=lambda item: groups.rank[item["path"]])
             for item in items:
-                key = self.groups.by_media[str(item["media"])]
-                item["caption"] = self.group_index[key]["title"]
+                key = groups.by_media[str(item["media"])]
+                item["caption"] = index[key]["title"]
             return items
         if q.order == "Default" or (q.order == "Name" and q.face is not None and not q.reverse_match):
             return items

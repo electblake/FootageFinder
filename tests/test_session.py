@@ -323,7 +323,8 @@ class SessionTest(unittest.TestCase):
         self.wait_for(lambda: not w.scanning and "Tree" in w.labels.index)
         w.settings.setValue("test/preserved", "yes")
         help_menu = next(action.menu() for action in w.menuBar().actions() if action.text() == "&Help")
-        next(action for action in help_menu.actions() if action.text() == "Manage Database…").trigger()
+        self.assertEqual(help_menu.actions()[-1].text(), "Manage Database…")
+        help_menu.actions()[-1].trigger()
         dialog = self.app.activeModalWidget()
         self.wait_for(lambda: not dialog.status.text())
         labels = "Label and segment detections"
@@ -2557,6 +2558,27 @@ os._exit(9)
         comparisons = sum(len(call.args[0]) * len(call.args[1]) for call in distances.call_args_list)
         self.assertEqual(comparisons, 4**2 - 3**2)
 
+    def test_display_clusters_only_compares_filtered_grid_items(self):
+        w = self.open_window([str(self.sample_library())])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        w.search.setText("1.jpg")
+        self.wait_for(lambda: w.grid.cards.rowCount() == 1)
+        display = "Visual cluster (display)"
+        self.assertEqual(w.sort.findText(display), w.sort.findText("Visual clusters") + 1)
+        with patch("footagefinder.search.squared_distances", wraps=squared_distances) as distances:
+            w.sort.setCurrentText(display)
+            w.sort.activated.emit(w.sort.currentIndex())
+            self.wait_for(lambda: w.last_query.order == display)
+            self.assertEqual([(len(a.args[0]), len(a.args[1])) for a in distances.call_args_list], [(1, 1)])
+            self.assertEqual(w.grid.cards.items[0]["caption"], "Ungrouped")
+            distances.reset_mock()
+            w.search.setText("no matching filename")
+            self.wait_for(lambda: w.grid.cards.rowCount() == 0)
+            distances.assert_not_called()
+            w.search.clear()
+            self.wait_for(lambda: w.grid.cards.rowCount() == 3)
+            self.assertEqual(w.worker.library.visual_neighbors.matrix.shape[0], 3)
+
     def test_scan_batches_display_pending_visual_sort_before_catching_up(self):
         w = self.open_window([str(self.sample_library())])
         self.wait_for(lambda: not w.scanning)
@@ -3810,6 +3832,12 @@ os._exit(9)
             models.return_value.faces.assert_not_called()
 
     def test_hair_button_uses_catalog_frames_and_keeps_workers_busy(self):
+        self.check_button_uses_catalog_frames_and_keeps_workers_busy("hair")
+
+    def test_skin_tones_button_uses_catalog_frames_and_keeps_workers_busy(self):
+        self.check_button_uses_catalog_frames_and_keeps_workers_busy("skin_tones")
+
+    def check_button_uses_catalog_frames_and_keeps_workers_busy(self, processor):
         self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "clips"
@@ -3820,11 +3848,11 @@ os._exit(9)
         w = self.open_window([str(source)])
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
         w.sources.scan_threads.setValue(1)
-        w.hair.yolo.threads.setValue(2)
+        getattr(w, processor).yolo.threads.setValue(2)
         (source / "unindexed.mp4").write_bytes(b"not in the catalog")
         entered, release = Event(), Event()
         processed = []
-        def hair(tasks, path, blob):
+        def analyze(tasks, path, blob, *settings):
             image = tasks.decode_saved(blob)
             if path.name == "0.mp4":
                 entered.set()
@@ -3832,50 +3860,66 @@ os._exit(9)
             processed.append(path.name)
             return image.shape[:2], []
 
-        with patch.object(ScanTasks, "hair", hair), patch.object(ScanTasks, "discover") as discover, \
+        with patch.object(ScanTasks, processor, analyze), patch.object(ScanTasks, "discover") as discover, \
                 patch.object(ScanTasks, "sample") as sample:
             self.addCleanup(release.set)
-            w.hair.run_all.click()
+            getattr(w, processor).run_all.click()
             self.wait_for(entered.is_set)
-            self.wait_for(lambda: w.queues["hair"].offset == 2)
-            self.assertEqual(w.queues["hair"].limit, 2)
+            self.wait_for(lambda: w.queues[processor].offset == 2)
+            self.assertEqual(w.queues[processor].limit, 2)
             self.assertCountEqual(processed, ["1.mp4", "2.mp4"])
             release.set()
             self.wait_for(lambda: not w.scanning)
             self.assertCountEqual(processed, ["0.mp4", "1.mp4", "2.mp4"])
-            self.assertIn("catalog hair samples=3 workers=2", w.activity.output.toPlainText())
+            self.assertIn(f"catalog {processor} samples=3 workers=2", w.activity.output.toPlainText())
             discover.assert_not_called()
             sample.assert_not_called()
 
     def test_hair_button_resume_processes_only_waiting_samples(self):
+        self.check_button_resume_processes_only_waiting_samples("hair")
+
+    def test_skin_tones_button_resume_processes_only_waiting_samples(self):
+        self.check_button_resume_processes_only_waiting_samples("skin_tones")
+
+    def check_button_resume_processes_only_waiting_samples(self, processor):
         self.use_local_tasks()
-        source = self.sample_library()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "clips"
+        source.mkdir()
+        write_clip(source / "three.mp4")
         (self.config / SKIN_MODEL).touch()
         w = self.open_window([str(source)])
-        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
-        w.hair.yolo.threads.setValue(1)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+        w.sources.frame_count.setValue(3)
+        w.load_media()
+        self.wait_for(lambda: not w.scanning)
+        getattr(w, processor).yolo.threads.setValue(1)
         entered, release = Event(), Event()
         processed = []
-        def hair(tasks, path, blob):
+        def analyze(tasks, path, blob, *settings):
             entered.set()
             release.wait(12)
-            processed.append(path.name)
+            processed.append(path)
             return (64, 64), []
 
-        with patch.object(ScanTasks, "hair", hair):
+        with patch.object(ScanTasks, processor, analyze):
             self.addCleanup(release.set)
-            w.hair.run_all.click()
+            getattr(w, processor).run_all.click()
             self.wait_for(entered.is_set)
-            job = w.manual["hair"]
+            job = w.manual[processor]
             controls = next(c for c in w.activity.controls if c.job is job)
             controls.pause.click()
             release.set()
             self.wait_for(lambda: not w.scanning)
             self.assertEqual(len(processed), 1)
             controls.pause.click()
-            self.wait_for(lambda: "hair" not in w.manual)
-            self.assertCountEqual(processed, ["1.jpg", "2.jpg", "3.jpg"])
+            self.wait_for(lambda: processor not in w.manual)
+            self.assertEqual(processed, [source / "three.mp4"] * 3)
             self.assertIn("3/3 samples processed", w.activity.status.text())
+            catalog = Catalog(self.config)
+            self.addCleanup(catalog.db.close)
+            table = "hair_frames" if processor == "hair" else "skin_runs"
+            self.assertEqual(catalog.db.execute(f"SELECT COUNT(DISTINCT seconds) FROM {table}").fetchone()[0], 3)
 
     def test_hair_threads_parallelize_shade_analysis(self):
         from footagefinder.hair import sample_hair
@@ -4096,6 +4140,8 @@ os._exit(9)
             return SkinSample(rgb, score, image.getvalue(), tuple(box), mask.getvalue(), 48 * 48, "")
 
         first_fair = sample((217, 182, 179), .74, (20, 24))
+        # The mocked detections below are assigned in filename order.
+        w.skin_tones.yolo.threads.setValue(1)
         best_fair = sample(first_fair.rgb, .96, (24, 28))
         tan = sample((187, 145, 123), .65, (20, 24))
         deep = sample((110, 87, 88), .95, (20, 24))
@@ -4193,7 +4239,7 @@ os._exit(9)
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
         w.sources.frame_count.setValue(2)
 
-        def detect(rgb, model, settings):
+        def detect(rgb, model, settings, lock):
             samples = []
             for x in (10, 80):
                 mask = BytesIO()
@@ -4381,6 +4427,61 @@ os._exit(9)
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
         probe.assert_not_called()
         digest.assert_not_called()
+
+    def test_manual_detectors_respect_media_type_and_orientation(self):
+        from footagefinder.jobs import QueueJob
+
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "mixed"
+        source.mkdir()
+        for name, size in (("wide", (128, 96)), ("tall", (96, 128))):
+            Image.new("RGB", size, "red").save(source / f"{name}.png")
+            write_clip(source / f"{name}.mp4", size=size)
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
+        selected = tuple(str(path) for path in source.iterdir())
+        catalog = Catalog(self.config)
+        self.addCleanup(catalog.db.close)
+        with catalog.db:
+            catalog.db.execute("INSERT INTO skin_frames SELECT id,0,'[]' FROM media")
+        pack = self.config / "Twemoji.zip"
+        write_pack(pack, "Twemoji")
+        w.overlays.import_packs([pack])
+        w.overlays.toggle("1f602", False)
+        self.enterContext(patch("footagefinder.censorships.ensure_checkpoint"))
+        with patch.object(QueueJob, "enqueue", autospec=True, return_value=False) as enqueue:
+            for processor, kind, orientation, selection, expected in (
+                ("faces", "Image", "Portrait", (), "tall.png"),
+                ("poses", "Video", "Landscape", selected, "wide.mp4"),
+                ("skin_tones", "Image", "Landscape", selected, "wide.png"),
+                ("hair", "Video", "Portrait", (), "tall.mp4"),
+                ("objects", "Video", "Landscape", selected, "wide.mp4"),
+                ("segments", "Image", "Landscape", selected, "wide.png"),
+                ("overlays", "Image", "Portrait", selected, "tall.png"),
+                ("censorships", "Video", "Portrait", selected, "tall.mp4"),
+                ("depth", "Image", "Landscape", (), "wide.png"),
+                ("audio", "Video", "Landscape", (), "wide.mp4"),
+            ):
+                with self.subTest(processor=processor):
+                    w.kind.setCurrentText(kind)
+                    w.orientation.setCurrentText(orientation)
+                    if processor == "segments":
+                        w.run_segments(selection)
+                    else:
+                        w.scan("Detection", "Detecting", {processor}, selected=selection)
+                    self.wait_for(lambda: processor not in w.manual)
+                    self.assertEqual([call.args[2].path.name for call in enqueue.call_args_list], [expected])
+                    enqueue.reset_mock()
+            remaining = {Path(path).name for path, in catalog.db.execute(
+                "SELECT path FROM files JOIN skin_frames USING(media)")}
+            self.assertEqual(remaining, {"tall.png", "wide.mp4", "tall.mp4"})
+            w.kind.setCurrentText("Video")
+            w.orientation.setCurrentText("Portrait")
+            w.scan("Media refresh", "Loading media", {"audio", "hair", "skin_tones"}, missing_only=True)
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual({(call.args[0].processor, call.args[2].path.name) for call in enqueue.call_args_list},
+                             {(key, "tall.mp4") for key in ("audio", "hair", "skin_tones")})
 
     def test_orientation_refresh_reads_dimensions_before_sampling(self):
         self.use_local_tasks()

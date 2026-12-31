@@ -219,12 +219,12 @@ class Window(QMainWindow):
         self.resizeDocks([self.activity], [190], Qt.Vertical)
         view.addAction(self.activity.toggleViewAction())
         help_menu = self.menuBar().addMenu("&Help")
-        if self.settings is not None:
-            self.database_action = help_menu.addAction("Manage Database…", lambda: ManageDatabase(self).open())
         self.update_dialog = None
         help_menu.addAction("Check for updates…", self.show_updates)
         self.gpu_action = help_menu.addAction("Install GPU support…", self.install_gpu)
         help_menu.addAction("Install in File Explorer", self.install_explorer)
+        if self.settings is not None:
+            self.database_action = help_menu.addAction("Manage Database…", lambda: ManageDatabase(self).open())
         self.stop = Event()
         self.face = self.reference = None
         self.ready = False
@@ -290,6 +290,7 @@ class Window(QMainWindow):
         self.activity.controlled.connect(self.control_delete)
         self.indexer.batch.connect(self.worker.receive)
         self.indexer.reuse_view.connect(self.worker.reuse_view)
+        self.indexer.skin_results_cleared.connect(self.worker.clear_skin_results)
         self.indexer.finished.connect(self.finished)
         self.indexer.finished.connect(self.worker.finish)
 
@@ -1143,8 +1144,8 @@ class Window(QMainWindow):
             censorship_run=self.censorships.yolo.run(self.censorships.detector.currentData()),
             label_confidence=self.labels.confidence.value() / 100,
             refresh_roots=refresh_roots,
-            orientation=self.orientation.currentData() if missing_only else "All",
-            kind=self.kind.currentText() if missing_only else "All media",
+            orientation=self.orientation.currentData(),
+            kind=self.kind.currentText(),
             video_only=frozenset(self.sources.video_only),
             face_device=(self.auto_face_device if self.face_device.currentData() == "Auto"
                          else self.face_device.currentData()),
@@ -1216,7 +1217,7 @@ class Window(QMainWindow):
             self.finish_sort("superseded")
         request = self.request = job.batches.popleft()
         self.scan_job = job
-        if "skin_tones" in request.processors and not request.missing_only:
+        if "skin_tones" in request.processors and not request.missing_only and job.paused_samples is None:
             self.clear_skin_display(request.selected)
         self.task = request.name
         self.action = request.action
@@ -1225,7 +1226,7 @@ class Window(QMainWindow):
         self.stop = Event()
         job.suspended = False
         job.cancel = self.stop.set
-        job.task.stage = "Preparing" if request.selected or request.catalog_hair else "Discovering"
+        job.task.stage = "Preparing" if request.selected or request.catalog_samples else "Discovering"
         self.discovery_report = None
         if request.missing_only:
             job.task.total = 0
@@ -1296,8 +1297,8 @@ class Window(QMainWindow):
             task.stage = "Running"
             unit = "Clips" if queue.processor == "audio" else "Samples"
             self.activity.update_task(self.scan_job, task.done, task.total, (unit, done, total))
-            if self.request.catalog_hair:
-                self.activity.status.setText(f"Detecting hair color {done}/{total} samples")
+            if self.request.catalog_samples:
+                self.activity.status.setText(f"{self.request.action} {done}/{total} samples")
 
     def queue_finished(self, stop, queue):
         if stop is self.stop and queue in self.activity.active:
@@ -1415,10 +1416,10 @@ class Window(QMainWindow):
             state = "cleared" if cleared else "paused"
             self.activity.status.setText(f"{self.task} {state}")
             return
-        if self.request.catalog_hair:
-            queue = self.queues["hair"]
+        if self.request.catalog_samples:
+            queue = self.queues[self.request.queue_key]
             state = "stopped" if stop.is_set() else "complete"
-            message = f"Hair Color {state} ({queue.offset}/{queue.total} samples processed)"
+            message = f"{queue.task.name} {state} ({queue.offset}/{queue.total} samples processed)"
             self.scan_trace(message)
             self.activity.status.setText(message)
             return

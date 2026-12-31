@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.61.0] - 2026-12-30
+
+### Added
+
+- Added Visual cluster (display) sorting to cluster the media matching the current filters.
+
+### Changed
+
+- Updated Skin Tones to reuse saved frames and process samples in parallel with the configured thread count. Paused scans retain completed frames when resumed.
+- Moved Manage Database to the bottom of the Help menu.
+
+### Fixed
+
+- Manual detection now respects the selected media type and orientation. Skin Tone rescans preserve detections outside that scope.
+
 ## [0.60.0] - 2026-12-30
 
 ### Added

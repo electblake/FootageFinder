@@ -160,8 +160,8 @@ class ScanRequest:
     kind: str = "All media"
 
     @property
-    def catalog_hair(self):
-        return not self.missing_only and self.processors == {"hair"}
+    def catalog_samples(self):
+        return not self.missing_only and self.processors in ({"hair"}, {"skin_tones"})
 
     @property
     def queue_key(self):
@@ -179,7 +179,7 @@ class ScanJob(Job):
     def __init__(self, request):
         super().__init__(request.name, background=not request.missing_only)
         self.batches = deque()
-        self.paused_hair = None
+        self.paused_samples = None
         self.append(request)
 
     def append(self, request):
@@ -239,12 +239,12 @@ class QueueJob(Job):
                 for _, future in self.active:
                     future.cancel()
                 self.active.clear()
-            # Each hair result replaces one independent (media, seconds) row.
+            # Each sample result replaces one independent (media, seconds) row.
             # A slow sample must not hold completed samples or idle their workers.
             for _ in range(len(self.active)):
                 items, future = self.active[0]
                 if not future.done():
-                    if self.processor != "hair":
+                    if self.processor not in {"hair", "skin_tones"}:
                         break
                     self.active.rotate(-1)
                     continue

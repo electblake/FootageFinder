@@ -52,6 +52,7 @@ class Indexer(QObject):
     folder_totals = Signal(object)
     disk_discovered = Signal(object, object)
     reuse_view = Signal(object)
+    skin_results_cleared = Signal(object)
     metadata_progress = Signal(object, int, int)
     discovery_progress = Signal(object, str, int, int)
     sample_ready = Signal(object, object)
@@ -187,7 +188,8 @@ class Indexer(QObject):
         scope = request.roots if request.refresh_roots is None else request.refresh_roots
         self.video_only_scan = bool(request.video_only.intersection(scope))
         self.image_roots = {root: recursive for root, recursive in scope.items() if root not in request.video_only}
-        limits = {"faces": request.face_threads, "hair": request.yolo.threads or QThread.idealThreadCount()}
+        parsing_threads = request.yolo.threads or QThread.idealThreadCount()
+        limits = {"faces": request.face_threads, "hair": parsing_threads, "skin_tones": parsing_threads}
         self.queues = {
             name: QueueJob(name, limits.get(name, 1))
             for name in NAMES if name in request.processors
@@ -199,13 +201,6 @@ class Indexer(QObject):
         self.overlays = request.overlays
         self.catalog.missing_only = request.missing_only
         self.catalog.sampling = request.sampling
-        if "skin_tones" in request.processors and not request.missing_only:
-            paths = request.selected or self.known_paths()
-            with self.catalog.db:
-                self.catalog.db.executemany(
-                    "DELETE FROM skin_frames WHERE media=(SELECT media FROM files WHERE path=?)",
-                    ((str(path),) for path in paths if self.scan_includes(Path(path))),
-                )
         self.catalog.object_model = request.yolo.model
         self.catalog.pose_model = request.yolo.pose_model
         self.catalog.segment_model = request.segment_model
@@ -220,8 +215,8 @@ class Indexer(QObject):
         self.advance(stop, first=True)
 
     def plan_scan(self, stop):
-        if self.request.catalog_hair:
-            self.plan_catalog_hair(stop)
+        if self.request.catalog_samples:
+            self.plan_catalog_samples(stop)
             return
         if self.request.selected:
             self.detect_selected(stop)
@@ -448,7 +443,7 @@ class Indexer(QObject):
             if first:
                 self.start_tasks(cleanup)
                 self.pool = ThreadPoolExecutor(max_workers=self.scan_threads)
-                self.detections = Detections(self.catalog, self.queues)
+                self.detections = Detections(self.catalog, self.queues, reset_skin_media=not self.request.catalog_samples)
                 self.reported = {}
                 self.catalog.feature_seconds = self.publish_seconds = 0.0
                 self.next_report = monotonic() + 5
@@ -460,15 +455,16 @@ class Indexer(QObject):
                     self.catalog.tasks.configure_overlays(self.overlays)
                 if not stop.is_set() and self.catalog.processors & {"objects", "poses", "segments", "censorships", "skin_tones", "hair", "depth"}:
                     self.catalog.models.configure_yolo(self.scan_yolo)
-                    if "hair" in self.queues and self.queues["hair"].limit > 1:
-                        self.catalog.tasks.configure_detector("hair", self.scan_yolo)
+                    shared_parsing = {"skin_tones", "hair"} <= self.request.processors
+                    if any(self.queues[key].limit > 1 for key in self.queues.keys() & {"hair", "skin_tones"}):
+                        self.catalog.tasks.configure_detector("hair", self.scan_yolo, shared_parsing)
                     if self.catalog.scan_labels:
                         self.catalog.tasks.set_label_threshold(min(.35, self.catalog.label_confidence))
                     if "censorships" in self.request.processors and self.request.missing_only:
                         self.catalog.tasks.configure_detector("censorships", self.request.censorship_run)
                     if self.request.missing_only and self.request.processors & {"skin_tones", "hair"}:
                         self.catalog.tasks.configure_detector("skin_tones", self.scan_yolo,
-                                                              {"skin_tones", "hair"} <= self.request.processors)
+                                                              shared_parsing)
                     if "segments" in self.request.processors and self.request.missing_only:
                         self.catalog.tasks.configure_detector("segments", self.scan_yolo)
             else:
@@ -481,9 +477,9 @@ class Indexer(QObject):
             if (busy and not self.request.missing_only and self.job.paused
                     and not any(q.active for q in self.queues.values())):
                 self.job.suspended = True
-                if self.request.catalog_hair:
-                    queue = self.queues["hair"]
-                    self.job.paused_hair = queue.offset, {(item.media, item.seconds) for item in queue.waiting}
+                if self.request.catalog_samples:
+                    queue = self.queues[self.request.queue_key]
+                    self.job.paused_samples = queue.offset, {(item.media, item.seconds) for item in queue.waiting}
             elif busy and not stop.is_set():
                 delay = 0 if self.pending and not self.job.paused else 16
                 QTimer.singleShot(delay, self, lambda: self.advance(stop))
@@ -501,9 +497,9 @@ class Indexer(QObject):
         self.finished.emit(stop)
 
     def report_stages(self, stop):
-        if self.request.catalog_hair:
-            queue = self.queues["hair"]
-            self.scan_detail.emit(stop, f"hair samples={queue.offset}/{queue.total} active={len(queue.active)} "
+        if self.request.catalog_samples:
+            queue = self.queues[self.request.queue_key]
+            self.scan_detail.emit(stop, f"{queue.processor} samples={queue.offset}/{queue.total} active={len(queue.active)} "
                                         f"waiting={len(queue.waiting)} workers={queue.limit}")
         self.scan_detail.emit(
             stop, f"stages {self.catalog.tasks.timings()} "
@@ -608,7 +604,7 @@ class Indexer(QObject):
             self.paths.update(dict.fromkeys(self.waiting))
             self.waiting.clear()
             self.pending.clear()
-        publish_due = (not self.request.catalog_hair or stop.is_set() or self.job.ending or self.job.paused
+        publish_due = (not self.request.catalog_samples or stop.is_set() or self.job.ending or self.job.paused
                        or not self.detections.busy() or monotonic() - self.published >= 0.4)
         if self.completed and publish_due:
             started = monotonic()
@@ -696,14 +692,41 @@ class Indexer(QObject):
         ).fetchone()
         self.sample_ready.emit(token, blob)
 
-    def plan_catalog_hair(self, stop):
-        self.paths = self.known_paths()
-        if self.published_scope == (self.roots, self.distance):
-            self.reuse_scan_view(stop)
-        else:
-            self.snapshot()
-        selected = map(Path, self.request.selected) if self.request.selected else self.paths
+    def set_detection_scope(self):
+        selected = set(map(Path, self.request.selected)) if self.request.selected else self.paths
         self.catalog.set_scope(path for path in selected if path in self.paths and self.scan_includes(path))
+        if self.orientation != "All":
+            with self.catalog.db:
+                self.catalog.db.execute("""
+                    DELETE FROM scope WHERE NOT EXISTS (
+                        SELECT 1 FROM files f JOIN media m ON m.id=f.media
+                        WHERE f.path=scope.path AND (m.width < m.height)=?
+                    )""", (self.orientation == "Portrait",))
+
+    def plan_catalog_samples(self, stop):
+        self.paths = self.known_paths()
+        reuse_view = self.published_scope == (self.roots, self.distance)
+        self.set_detection_scope()
+        queue = self.queues[self.request.queue_key]
+        resume = self.job.paused_samples
+        self.job.paused_samples = None
+        if queue.processor == "skin_tones":
+            db = self.catalog.db
+            if resume is None:
+                with db:
+                    cleared = {media for media, in db.execute("""DELETE FROM skin_frames WHERE media IN (
+                        SELECT media FROM scope JOIN files USING(path)) RETURNING media""")}
+                if cleared and reuse_view:
+                    self.skin_results_cleared.emit(cleared)
+            if not self.request.selected:
+                # Only videos whose requested sampling changed need new frames.
+                for path, size, modified in db.execute("""
+                        SELECT min(f.path), f.size, f.modified
+                        FROM scope JOIN files f USING(path) JOIN media m ON m.id=f.media
+                        WHERE m.kind='Video' AND
+                            (SELECT count(*) FROM video_samples WHERE media=m.id) != ?
+                        GROUP BY f.media""", (self.frame_count,)):
+                    self.pending[Path(path)] = (FileStamp(size, modified), None)
         rows = self.catalog.db.execute("""
             WITH sources AS (
                 SELECT f.media, min(f.path) AS path FROM scope CROSS JOIN files f USING(path)
@@ -713,9 +736,6 @@ class Indexer(QObject):
             FROM sources s JOIN media m ON m.id=s.media
             LEFT JOIN video_samples frame ON frame.media=s.media
             WHERE m.kind='Image' OR frame.seconds IS NOT NULL""")
-        queue = self.queues["hair"]
-        resume = self.job.paused_hair
-        self.job.paused_hair = None
         if resume is not None:
             queue.total = queue.offset = resume[0]
         for media, path, kind, seconds in rows:
@@ -723,14 +743,23 @@ class Indexer(QObject):
                 break
             video = kind == "Video"
             target = Target(media, Path(path), seconds if video else 0, video)
+            if target.path in self.pending:
+                continue
             key = media, target.seconds
             if resume is None or key in resume[1]:
                 queue.enqueue(key, target)
-        self.total = self.last_processed = len(self.paths)
+        if reuse_view:
+            self.reuse_scan_view(stop)
+        else:
+            self.snapshot()
+        for path in self.pending:
+            self.paths.pop(path)
+        self.total = len(self.paths) + len(self.pending)
+        self.last_processed = len(self.paths)
         self.last_updated = 0
         self.published = monotonic()
-        self.scan_detail.emit(stop, f"catalog hair samples={queue.total} workers={queue.limit}")
-        self.progress.emit(stop, self.total, self.total, 0, self.refresh_done, monotonic())
+        self.scan_detail.emit(stop, f"catalog {queue.processor} samples={queue.total} workers={queue.limit}")
+        self.progress.emit(stop, self.last_processed, self.total, 0, self.refresh_done, monotonic())
 
     def detect_selected(self, stop):
         # Use saved samples and the same detector queue as full-folder requests.
@@ -738,15 +767,12 @@ class Indexer(QObject):
         self.snapshot()
         self.total = self.last_processed = len(self.paths)
         self.last_updated = 0
-        selected = set(map(Path, self.request.selected))
-        for path in self.paths:
+        self.set_detection_scope()
+        for path, media in self.catalog.db.execute("SELECT path,media FROM scope JOIN files USING(path)"):
             if stop.is_set() or self.job.ending:
                 break
-            if path in selected and self.scan_includes(path):
-                media, = self.catalog.db.execute(
-                    "SELECT media FROM files WHERE path=?", (str(path),)
-                ).fetchone()
-                self.detections.enqueue(media, ScanFile(path, (), None), path.suffix.lower() in VIDEOS)
+            path = Path(path)
+            self.detections.enqueue(media, ScanFile(path, (), None), path.suffix.lower() in VIDEOS)
         self.progress.emit(stop, self.total, self.total, 0, self.refresh_done, monotonic())
 
     @Slot()
@@ -784,6 +810,13 @@ class Worker(QObject):
         self.dirty = False
         self.timer = QTimer(self, singleShot=True, interval=3000)
         self.timer.timeout.connect(self.group)
+
+    @Slot(object)
+    def clear_skin_results(self, media):
+        for item in self.library.items:
+            if item["media"] in media:
+                item["observations"] = ()
+        self.library.filter_key = None
 
     @Slot(object)
     def reuse_view(self, stop):

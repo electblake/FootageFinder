@@ -18,7 +18,7 @@ import onnxruntime as ort
 import win32event
 from PIL import Image, ImageOps
 
-from .skin_tones import Sampling, overlap, sample_faces
+from .skin_tones import SKIN_MODEL, Sampling, overlap, sample_faces
 
 DEFAULT_FACE_CONFIDENCE = 0.55
 FACE_MODELS = Path.home() / ".insightface/models/buffalo_l"
@@ -266,10 +266,8 @@ class Models:
         for label, score, box, _ in self.detections(rgb, self.yolo, self.labels, cutoff):
             yield label, score, box
 
-    def face_segments(self, rgb, model, sampling=Sampling()):
-        if model != self.active_model:
-            self.load_detector(model)
-        segments, samples = self.measure_face_segments(rgb, sampling)
+    def face_segments(self, rgb, model, sampling=Sampling(), lock=nullcontext()):
+        segments, samples = self.measure_face_segments(rgb, sampling, model=model, lock=lock)
         phones = [box for label, _, box in segments if label == "Phone"]
         for i, sample in enumerate(samples):
             if sample.count >= sampling.minimum:
@@ -283,7 +281,7 @@ class Models:
             crop = rgb[top:y + h + h // 2, left:x + w + w // 2]
             # A close crop can cut off the phone that obscured the original face.
             excluded = [(px - left, py - top, pw, ph) for px, py, pw, ph in phones]
-            _, detailed = self.measure_face_segments(crop, sampling, excluded)
+            _, detailed = self.measure_face_segments(crop, sampling, excluded, model=model, lock=lock)
             local_box = (x - left, y - top, w, h)
             matched = max(detailed, key=lambda face: overlap(local_box, face.box), default=None)
             if matched is not None and overlap(local_box, matched.box) >= .5:
@@ -301,21 +299,23 @@ class Models:
             self.previous_parse = rgb, output
         return output
 
-    def hair_segments(self, rgb, model, lock=nullcontext()):
-        from .hair import sample_hair
-
+    def parse_segments(self, rgb, model, lock):
         with lock:
             if model != self.active_model:
                 self.load_detector(model)
-            rows, prototypes, scale, offset = self.parsing_output(rgb)
-            names = self.labels
+            return (*self.parsing_output(rgb), self.labels)
+
+    def hair_segments(self, rgb, model, lock=nullcontext()):
+        from .hair import sample_hair
+
+        rows, prototypes, scale, offset, names = self.parse_segments(rgb, model, lock)
         detections = self.decode(rows, names, scale, offset, .35)
         return list(sample_hair(rgb, detections, prototypes, scale, offset))
 
-    def measure_face_segments(self, rgb, sampling, excluded=()):
-        rows, prototypes, scale, offset = self.parsing_output(rgb)
+    def measure_face_segments(self, rgb, sampling, excluded=(), *, model=SKIN_MODEL, lock=nullcontext()):
+        rows, prototypes, scale, offset, names = self.parse_segments(rgb, model, lock)
         detections = [
-            detection for detection in self.decode(rows, self.labels, scale, offset, sampling.confidence)
+            detection for detection in self.decode(rows, names, scale, offset, sampling.confidence)
             if detection[0] == "Face" or detection[1] >= .35
         ]
         segments = [(label, score, box) for label, score, box, _ in detections]

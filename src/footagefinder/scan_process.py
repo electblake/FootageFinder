@@ -29,7 +29,8 @@ class ScanTasks:
         self.data = data
         self.stop = Event()
         self.face_lock = Lock()
-        self.hair_lanes = cycle(("skin_tones",))
+        self.parsing_lanes = cycle(("skin_tones",))
+        self.shared_parsing_lanes = False
         self.cancelled = {name: Event() for name in NAMES}
         self.censorship_model = None
         self.samples = {}
@@ -306,7 +307,8 @@ class ScanTasks:
         self.yolo_locks[processor] = Lock()
         if processor == "hair":
             # The parsing graph accepts one frame per call. Each lane owns its ONNX session.
-            self.hair_lanes = cycle(("skin_tones", "hair"))
+            self.parsing_lanes = cycle(("skin_tones", "hair"))
+            self.shared_parsing_lanes = share_parsing
 
     def set_label_threshold(self, threshold):
         self._models.label_threshold = threshold
@@ -318,14 +320,19 @@ class ScanTasks:
     def configure_faces(self, device):
         self._models.configure_faces(device)
 
+    def parsing_session(self, path, blob):
+        if self.shared_parsing_lanes:
+            lane = ("skin_tones", "hair")[hash(path if blob is None else blob) % 2]
+        else:
+            lane = next(self.parsing_lanes)
+        return self.detector_sessions.get(lane, self._models), self.yolo_locks.get(lane, self.yolo_locks["objects"])
+
     @timed
     def hair(self, path, blob):
         from .skin_tones import SKIN_MODEL
 
         rgb = self.pixels(path, blob)
-        lane = next(self.hair_lanes)
-        detector = self.detector_sessions.get(lane, self._models)
-        lock = self.yolo_locks.get(lane, self.yolo_locks["objects"])
+        detector, lock = self.parsing_session(path, blob)
         return rgb.shape[:2], detector.hair_segments(rgb, SKIN_MODEL, lock)
 
     @timed
@@ -333,9 +340,8 @@ class ScanTasks:
         from .skin_tones import SKIN_MODEL
 
         rgb = self.pixels(path, blob)
-        detector = self.detector_sessions.get("skin_tones", self._models)
-        with self.yolo_locks.get("skin_tones", self.yolo_locks["objects"]):
-            _, samples = detector.face_segments(rgb, SKIN_MODEL, sampling)
+        detector, lock = self.parsing_session(path, blob)
+        _, samples = detector.face_segments(rgb, SKIN_MODEL, sampling, lock)
         return rgb.shape[:2], samples
 
     @timed

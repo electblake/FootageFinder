@@ -547,13 +547,14 @@ class Target:
 class Detections:
     """Pending jobs retain only references. SQLite stays on the indexer thread."""
 
-    def __init__(self, catalog, queues):
+    def __init__(self, catalog, queues, *, reset_skin_media=True):
         self.catalog = catalog
         self.queues = queues
         self.completed = {}
         self.skipped = []
         self.write_seconds = 0.0
         self.replaced_skin = set()
+        self.reset_skin_media = reset_skin_media
 
     def enqueue(self, media, file, video):
         catalog = self.catalog
@@ -666,7 +667,7 @@ class Detections:
             item, = items
             # Replace a file on the first completed frame. Later frames belong
             # to this run only, even if the video sampling interval changed.
-            if not catalog.missing_only and item.media not in self.replaced_skin:
+            if self.reset_skin_media and not catalog.missing_only and item.media not in self.replaced_skin:
                 db.execute("DELETE FROM skin_frames WHERE media=?", (item.media,))
                 self.replaced_skin.add(item.media)
             catalog.save_skin_tones(item, *results)
