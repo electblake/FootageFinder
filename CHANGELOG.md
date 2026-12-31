@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.69.1] - 2026-12-31
+
+### Changed
+
+- Renamed the source folder counts to Display and Scan. Narrow columns now show Rec, Sub, Img, Dsp, Scn or Dsk and restore their full names when widened.
+
 ## [0.69.0] - 2026-12-31
 
 ### Changed

@@ -1018,8 +1018,8 @@ class SessionTest(unittest.TestCase):
         panel = w.sources
         tree = panel.roots
         column = panel.RESULTS
-        self.assertEqual(tree.headerItem().text(column), "Show")
-        self.assertEqual(tree.headerItem().text(panel.TOTAL), "Total")
+        self.assertEqual(tree.headerItem().text(column), "Display")
+        self.assertEqual(tree.headerItem().text(panel.TOTAL), "Scan")
         self.assertEqual(tree.headerItem().text(panel.DISK), "Disk")
         self.assertEqual([row.text(panel.DISK) for row in panel.source_items()], ["5", "3", "0", "10"])
         parent, child, unused, large = panel.source_items()
@@ -1137,6 +1137,44 @@ class SessionTest(unittest.TestCase):
                     self.assertIsNone(item.data(column, Qt.CheckStateRole))
                 self.wait_for(lambda: not w.scanning)
         self.assertEqual(changed.count(), 2)
+
+    def test_source_headers_follow_individual_widths_and_restore(self):
+        from PySide6.QtWidgets import QStyleOptionHeader
+
+        self.use_local_tasks()
+        w = self.open_window([str(self.sample_library())])
+        self.wait_for(lambda: not w.scanning)
+        panel = w.sources
+        titles = {panel.RESULTS: ("Display", "Dsp"), panel.TOTAL: ("Scan", "Scn"), panel.DISK: ("Disk", "Dsk"),
+                  panel.RECURSIVE: ("Recursive", "Rec"), panel.SUBDIRS: ("Subdirs", "Sub"),
+                  panel.IMAGES: ("Images", "Img")}
+
+        def painted(header, column):
+            option = QStyleOptionHeader()
+            header.initStyleOption(option)
+            header.initStyleOptionForIndex(option, column)
+            return option.text
+
+        header = panel.roots.header()
+        header.setSortIndicator(panel.RESULTS, Qt.DescendingOrder)
+        header.moveSection(header.visualIndex(panel.RESULTS), 1)
+        expected = {}
+        for column, (full, compact) in titles.items():
+            header.resizeSection(column, 220)
+            self.assertEqual(painted(header, column), full)
+            header.resizeSection(column, header.minimumSectionSize())
+            self.assertEqual(painted(header, column), compact)
+            if column in (panel.IMAGES, panel.TOTAL):
+                header.resizeSection(column, 220)
+            expected[column] = (header.sectionSize(column), painted(header, column))
+        w.close()
+        restored = self.open_window([]).sources.roots
+        header = restored.header()
+        self.assertEqual(header.visualIndex(panel.RESULTS), 1)
+        self.assertEqual(header.sortIndicatorSection(), panel.RESULTS)
+        for column, (width, caption) in expected.items():
+            self.assertEqual((header.sectionSize(column), painted(header, column)), (width, caption))
+            self.assertEqual(restored.headerItem().data(column, Qt.AccessibleTextRole), titles[column][0])
 
     def test_upgraded_source_header_scrolls_to_images_and_disk(self):
         self.use_local_tasks()

@@ -5,7 +5,7 @@ from os.path import dirname
 from contextlib import closing
 from pathlib import Path
 
-from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QItemSelectionModel, QRect, QSignalBlocker, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSpinBox,
     QSplitter,
+    QStyle,
+    QStyleOptionHeader,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -42,11 +44,27 @@ def add_folder_actions(menu, paths):
         menu.addAction("Copy path", lambda: QApplication.clipboard().setText(str(path)))
 
 
+class FolderHeader(QHeaderView):
+    compact_titles = {"Recursive": "Rec", "Subdirs": "Sub", "Images": "Img",
+                      "Display": "Dsp", "Scan": "Scn", "Disk": "Dsk"}
+
+    def initStyleOptionForIndex(self, option, column):
+        super().initStyleOptionForIndex(option, column)
+        title = self.model().headerData(column, Qt.Horizontal, Qt.DisplayRole)
+        if title in self.compact_titles:
+            section = QStyleOptionHeader(option)
+            section.rect = QRect(0, 0, self.sectionSize(column), self.height())
+            label = self.style().subElementRect(QStyle.SE_HeaderLabel, section, self)
+            fits = option.fontMetrics.horizontalAdvance(title) <= label.width()
+            option.text = title if fits else self.compact_titles[title]
+
+
 class FolderList(QTreeWidget):
     foldersDropped = Signal(list)
 
     def __init__(self):
         super().__init__()
+        self.setHeader(FolderHeader(Qt.Horizontal, self))
         self.setDragDropMode(QTreeWidget.DropOnly)
         self.fit_columns = True
 
@@ -135,7 +153,12 @@ class SourceFolders(QDockWidget):
         self.roots.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.roots.foldersDropped.connect(self.add_folders)
         self.roots.setRootIsDecorated(False)
-        self.roots.setHeaderLabels(["Use", "Folder", "Recursive", "Subdirs", "Show", "Total", "Disk", "Images"])
+        self.roots.setHeaderLabels(["Use", "Folder", "Recursive", "Subdirs", "Display", "Scan", "Disk", "Images"])
+        titles = self.roots.headerItem()
+        for column in (self.RECURSIVE, self.SUBDIRS, self.IMAGES, self.RESULTS, self.TOTAL, self.DISK):
+            titles.setData(column, Qt.AccessibleTextRole, titles.text(column))
+            if column in (self.RECURSIVE, self.SUBDIRS, self.IMAGES):
+                titles.setToolTip(column, titles.text(column))
         self.roots.headerItem().setToolTip(self.RESULTS, "Items shown in the grid")
         self.roots.headerItem().setToolTip(self.TOTAL, "Items indexed in the database")
         self.roots.headerItem().setToolTip(self.DISK, "Media files found on disk during folder discovery")
