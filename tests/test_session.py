@@ -19,6 +19,7 @@ from PIL import Image
 from PySide6.QtCore import (
     QEvent,
     QMimeData,
+    QItemSelectionModel,
     QPoint,
     QPointF,
     QSettings,
@@ -1432,6 +1433,69 @@ class SessionTest(unittest.TestCase):
         menu.close()
         self.wait_for(lambda: grid.cards.rowCount() == 2)
         self.assertEqual(w.labels.included, {"Hat"})
+
+    def test_display_detection_snapshots_all_filtered_rows(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        first = self.open_window([str(source)])
+        self.wait_for(lambda: not first.scanning)
+        first.close()
+        video = source / "match-video.mp4"
+        db = Catalog(self.config).db
+        with db:
+            for i in range(100):
+                path = video if i == 99 else source / f"match-{i}.jpg"
+                db.execute("""INSERT INTO media(id,kind,width,height,thumb,palette,features)
+                              SELECT ?,?,width,height,thumb,palette,features FROM media WHERE id=1""",
+                           (i + 4, "Video" if path == video else "Image"))
+                db.execute("INSERT INTO files VALUES(?,1,1,?)", (str(path), i + 4))
+        db.close()
+        w = self.open_window([])
+        self.wait_for(lambda: w.grid.cards.rowCount() == 103)
+        w.search.setText("match-")
+        self.wait_for(lambda: w.grid.cards.rowCount() == 100)
+        items = w.grid.cards.items
+        paths = tuple(item["path"] for item in items)
+        w.grid.setFixedSize(512, 400)
+        for i in (3, 7):
+            w.grid.selectionModel().select(w.grid.cards.index(i), QItemSelectionModel.Select)
+        w.grid.scrollToBottom()
+        self.assertLess(len(w.grid.selectedIndexes()), 100)
+        scans = QSignalSpy(w.scanRequested)
+        with patch.object(w, "dispatch"):
+            for panel, original, key in (
+                (w.casting_panel, w.run_casting, "faces"), (w.labels, w.labels.run_all, "objects"),
+                (w.segments, w.segments.run_all, "segments"), (w.hair, w.hair.run_all, "hair"),
+                (w.skin_tones, w.skin_tones.run_all, "skin_tones"), (w.poses, w.poses.run_all, "poses"),
+                (w.audio, w.audio.run_all, "audio"), (w.overlays, w.overlays.run_all, "overlays"),
+                (w.censorships, w.censorships.run_all, "censorships"), (w.depth, w.depth.run_all, "depth"),
+            ):
+                with self.subTest(detector=key):
+                    display = panel.run_display
+                    self.assertEqual(display.text(), original.text() + " (display)")
+                    original.setEnabled(False)
+                    self.assertFalse(display.isEnabled())
+                    original.setEnabled(True)
+                    self.assertTrue(display.isEnabled())
+                    display.click()
+                    original.click()
+                    scoped, full = w.manual[key].batches
+                    expected = paths
+                    if key == "audio":
+                        expected = (str(video),)
+                    elif key == "depth":
+                        expected = tuple(path for path in paths if path != str(video))
+                    self.assertEqual(scoped.selected, expected)
+                    self.assertEqual(full.selected, ())
+            w.search.clear()
+            self.wait_for(lambda: w.grid.cards.rowCount() == 103)
+            self.assertEqual(w.manual["faces"].batches[0].selected, paths)
+            w.search.setText("absent-result")
+            self.wait_for(lambda: not w.grid.cards.rowCount())
+            self.assertFalse(w.casting_panel.run_display.isEnabled())
+            w.casting_panel.run_display.click()
+            self.assertEqual(len(w.manual["faces"].batches), 2)
+        self.assertEqual(scans.count(), 0)
 
     def test_grid_detect_menu_targets(self):
         self.use_local_tasks()
@@ -3441,9 +3505,9 @@ os._exit(9)
             for panel, action in (
                 (w.sources.widget(), w.sources.stop),
                 (w.sources.scroll.widget(), w.sources.show_all),
-                (w.tabs.widget(0), w.run_casting),
-                (w.labels, w.labels.run_all),
-                (w.poses, w.poses.run_all),
+                (w.casting_panel, w.casting_panel.run_display),
+                (w.labels, w.labels.run_display),
+                (w.poses, w.poses.run_display),
             ):
                 layout = panel.layout()
                 self.assertIs(layout.itemAt(layout.count() - 1).widget(), action)

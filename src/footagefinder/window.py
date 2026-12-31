@@ -134,6 +134,35 @@ class FilterMenu(QMenu):
         super().mouseReleaseEvent(event)
 
 
+class DisplayDetectionButton(QPushButton):
+    def __init__(self, original, cards, detect, kind=None):
+        super().__init__(f"{original.text()} (display)", original.parentWidget())
+        self.original = original
+        self.cards = cards
+        self.detect = detect
+        self.kind = kind
+        original.installEventFilter(self)
+        cards.modelReset.connect(self.update_available)
+        cards.rowsInserted.connect(self.update_available)
+        cards.rowsRemoved.connect(self.update_available)
+        self.clicked.connect(self.queue_display)
+        self.update_available()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.EnabledChange:
+            self.update_available()
+        return super().eventFilter(watched, event)
+
+    def update_available(self):
+        self.setEnabled(self.original.isEnabled() and self.cards.rowCount() > 0)
+
+    def queue_display(self):
+        paths = tuple(dict.fromkeys(item["path"] for item in self.cards.items
+                                    if self.kind is None or item["kind"] == self.kind))
+        if paths:
+            self.detect(paths)
+
+
 def button(title, callback):
     widget = QPushButton(title)
     widget.clicked.connect(callback)
@@ -469,7 +498,7 @@ class Window(QMainWindow):
         self.skin_tones = SkinTones(self.labels, self.settings)
         self.skin_tones.run_all.clicked.connect(lambda: self.run_skin_tones())
         self.skin_tones.changed.connect(self.refresh)
-        self.labels.run_all.clicked.connect(self.run_labels)
+        self.labels.run_all.clicked.connect(lambda: self.run_labels())
         self.labels.changed.connect(self.refresh)
         self.color_filters = Colors(self.preference("colors/distance", 12))
         self.color_filters.changed.connect(self.refresh)
@@ -504,21 +533,15 @@ class Window(QMainWindow):
         device.setCurrentIndex(device.findData(self.preference("yolo/device", "Auto")))
         self.labels.yolo.threads.setValue(self.preference("yolo/threads", 4))
         self.depth.changed.connect(self.refresh)
-        self.depth.run_all.clicked.connect(
-            lambda: self.scan("Depth detection", "Detecting depth", {"depth"})
-        )
+        self.depth.run_all.clicked.connect(lambda: self.run_depth())
         self.audio = Audio(self.settings)
         self.overlays = Overlays(
             None if no_profile else data / "overlays", self.preference("overlays/sensitivity", 35)
         )
         self.overlays.changed.connect(self.overlay_changed)
-        self.overlays.run_all.clicked.connect(
-            lambda: self.scan("Overlay detection", "Detecting overlays", {"overlays"})
-        )
+        self.overlays.run_all.clicked.connect(lambda: self.run_overlays())
         self.audio.changed.connect(self.refresh)
-        self.audio.run_all.clicked.connect(
-            lambda: self.scan("Audio detection", "Detecting audio", {"audio"})
-        )
+        self.audio.run_all.clicked.connect(lambda: self.run_audio())
         self.auto_panels = {"depth": self.depth, "hair": self.hair, "skin_tones": self.skin_tones, "segments": self.segments, "audio": self.audio,
                             "overlays": self.overlays, "censorships": self.censorships}
         self.auto_checkboxes = {panel: self.sources.auto_detectors[key] for key, panel in self.auto_panels.items()}
@@ -555,7 +578,7 @@ class Window(QMainWindow):
         for name in dict.fromkeys([*order, *self.filter_panels]):
             index = self.tabs.addTab(self.filter_panels[name], name)
             self.tabs.tabBar().setTabData(index, name)
-        self.poses.run_all.clicked.connect(self.run_poses)
+        self.poses.run_all.clicked.connect(lambda: self.run_poses())
         self.poses.changed.connect(self.refresh)
         if self.settings is not None:
             self.labels.models_changed.connect(self.save_models)
@@ -666,9 +689,25 @@ class Window(QMainWindow):
             "Each worker uses additional memory."
         )
         row(cast, QLabel("Face detection threads"), self.face_threads)
-        self.run_casting = button("Detect Faces", self.run_faces)
+        self.run_casting = button("Detect Faces", lambda: self.run_faces())
         self.run_casting.setToolTip("Find faces in enabled source folders using the chosen confidence.")
         cast.addWidget(self.run_casting)
+        for panel, original, detect, kind in (
+            (self.casting_panel, self.run_casting, self.run_faces, None),
+            (self.labels, self.labels.run_all, self.run_labels, None),
+            (self.segments, self.segments.run_all, self.run_segments, None),
+            (self.hair, self.hair.run_all, self.run_hair, None),
+            (self.skin_tones, self.skin_tones.run_all, self.run_skin_tones, None),
+            (self.poses, self.poses.run_all, self.run_poses, None),
+            (self.audio, self.audio.run_all, self.run_audio, "Video"),
+            (self.overlays, self.overlays.run_all, self.run_overlays, None),
+            (self.censorships, self.censorships.run_all, self.run_censorships, None),
+            (self.depth, self.depth.run_all, self.run_depth, "Image"),
+        ):
+            panel.run_display = DisplayDetectionButton(original, self.grid.cards, detect, kind)
+            layout = panel.layout()
+            position = 1 if panel is self.overlays else layout.indexOf(original) + 1
+            layout.insertWidget(position, panel.run_display)
         self.split.setSizes([780, 368])
         self.split.setStretchFactor(0, 1)
         if not no_profile and self.settings.contains("geometry"):
@@ -1084,10 +1123,10 @@ class Window(QMainWindow):
         self.scan("Media refresh", "Loading media", processors, missing_only=True,
                   refresh_roots=refresh_roots, queue_refresh=queue_refresh)
 
-    def run_faces(self):
+    def run_faces(self, selected=()):
         self.applied_confidence = self.face_confidence.value()
         self.confidence_hint.hide()
-        self.scan("Face detection", "Detecting faces", {"faces"})
+        self.scan("Face detection", "Detecting faces", {"faces"}, selected=selected)
 
     def update_segment_models(self):
         self.indexer.segment_models = frozenset(self.labels.segment_models | {SKIN_MODEL})
@@ -1117,11 +1156,20 @@ class Window(QMainWindow):
     def run_skin_tones(self, selected=()):
         self.scan("Skin Tones", "Detecting skin tones", {"skin_tones"}, selected=selected)
 
-    def run_labels(self):
-        self.scan("Label detection", "Detecting labels", {"objects"})
+    def run_depth(self, selected=()):
+        self.scan("Depth detection", "Detecting depth", {"depth"}, selected=selected)
 
-    def run_poses(self):
-        self.scan("Pose detection", "Detecting poses", {"poses"})
+    def run_audio(self, selected=()):
+        self.scan("Audio detection", "Detecting audio", {"audio"}, selected=selected)
+
+    def run_overlays(self, selected=()):
+        self.scan("Overlay detection", "Detecting overlays", {"overlays"}, selected=selected)
+
+    def run_labels(self, selected=()):
+        self.scan("Label detection", "Detecting labels", {"objects"}, selected=selected)
+
+    def run_poses(self, selected=()):
+        self.scan("Pose detection", "Detecting poses", {"poses"}, selected=selected)
 
     def set_processing(self, active):
         self.scanning = active

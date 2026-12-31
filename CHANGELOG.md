@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.67.0] - 2026-12-31
+
+### Added
+
+- Added a display-scoped Detect button to all ten detector tabs. Each button queues eligible files from the filtered grid as it appeared when clicked, including off-screen results.
+
 ## [0.66.0] - 2026-12-31
 
 ### Added
