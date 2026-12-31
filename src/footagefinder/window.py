@@ -1239,6 +1239,7 @@ class Window(QMainWindow):
         self.scan_failures = 0
         self.scan_skips = 0
         self.load_rate = LoadRate() if request.missing_only else None
+        self.dimension_rate = LoadRate()
         self.pack_action.setEnabled(False)
         self.scan_roots = request.roots
         self.update_subdirs()
@@ -1352,11 +1353,13 @@ class Window(QMainWindow):
                 status = f"Indexed {i}/{total} files. Processing detection queues."
             self.activity.status.setText(status)
 
-    def metadata_progress(self, stop, done, total):
-        if stop is self.stop and self.scanning:
+    def metadata_progress(self, stop, done, total, timestamp):
+        if stop is self.stop and self.scanning and not stop.is_set():
             self.scan_job.task.stage = "Reading dimensions"
             self.activity.update_task(self.scan_job, done, total)
-            self.activity.status.setText(f"Reading dimensions {done}/{total}")
+            status = f"Reading dimensions {done}/{total}"
+            rate = self.dimension_rate.status(done, total, timestamp)
+            self.activity.status.setText(f"{status} ({rate})" if rate else status)
 
     def discovery_progress(self, stop, directory, folders, files):
         if stop is self.stop and not stop.is_set() and self.scanning:

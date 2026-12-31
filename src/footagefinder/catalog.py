@@ -1285,7 +1285,22 @@ class Catalog(CatalogView):
             for table in ("purge_people", "purge_media", "purge_paths"):
                 db.execute(f"DROP TABLE {table}")
 
-    def dimensions(self, paths, pool, stop):
+    def dimensions(self, paths, pool, stop, threads):
+        probes = {}
+
+        def completed():
+            ready, _ = wait(probes, timeout=0.04, return_when=FIRST_COMPLETED)
+            for future in ready:
+                file = probes.pop(future)
+                with file.read_media():
+                    size = future.result()
+                if file.error:
+                    yield file.path, None, file.error
+                else:
+                    self.db.execute("INSERT OR REPLACE INTO source_dimensions VALUES(?,?,?,?,?)",
+                                    (*file.key, *(size if size is not None else (None, None))))
+                    yield file.path, size, None
+
         for batch in batched(paths.items(), 128):
             keys = [(str(path), stat.st_size, stat.st_mtime_ns) for path, stat in batch]
             values = ",".join(["(?,?,?)"] * len(keys))
@@ -1299,28 +1314,22 @@ class Catalog(CatalogView):
                 LEFT JOIN media m ON m.id=f.media WHERE s.path IS NOT NULL OR m.id IS NOT NULL""",
                 tuple(chain.from_iterable(keys)),
             )}
-            probes = []
-            for (path, _), key in zip(batch, keys):
-                if stop.is_set():
-                    return
-                size = sizes.get(key[0])
-                if size is None:
-                    file = ScanFile(path, key, None)
-                    probes.append((file, pool.submit(self.tasks.dimensions, path)))
-                else:
-                    yield path, size if size[0] is not None else None, None
             with self.db:
-                for file, future in probes:
-                    with file.read_media():
-                        size = scan_result(future, stop)
+                for (path, _), key in zip(batch, keys):
                     if stop.is_set():
                         return
-                    if file.error:
-                        yield file.path, None, file.error
-                    else:
-                        self.db.execute("INSERT OR REPLACE INTO source_dimensions VALUES(?,?,?,?,?)",
-                                        (*file.key, *(size if size is not None else (None, None))))
-                        yield file.path, size, None
+                    if key[0] in sizes:
+                        size = sizes[key[0]]
+                        yield path, size if size[0] is not None else None, None
+                        continue
+                    while len(probes) >= threads:
+                        if stop.is_set():
+                            return
+                        yield from completed()
+                    probes[pool.submit(self.tasks.dimensions, path)] = ScanFile(path, key, None)
+        with self.db:
+            while probes and not stop.is_set():
+                yield from completed()
 
     def plan(self, paths, stop, frame_count):
         """Separate cache hits before starting any model work."""

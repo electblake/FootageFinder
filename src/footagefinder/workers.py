@@ -53,7 +53,7 @@ class Indexer(QObject):
     disk_discovered = Signal(object, object)
     reuse_view = Signal(object)
     skin_results_cleared = Signal(object)
-    metadata_progress = Signal(object, int, int)
+    metadata_progress = Signal(object, int, int, float)
     discovery_progress = Signal(object, str, int, int)
     sample_ready = Signal(object, object)
     cache_sizes_ready = Signal(object, str)
@@ -320,9 +320,10 @@ class Indexer(QObject):
         matches = {}
         deferred_indexed = []
         total = len(paths)
-        self.metadata_progress.emit(stop, 0, total)
         last_report = monotonic()
-        for done, (path, size, error) in enumerate(self.catalog.dimensions(paths, self.pool, stop), 1):
+        self.metadata_progress.emit(stop, 0, total, last_report)
+        results = self.catalog.dimensions(paths, self.pool, stop, self.scan_threads)
+        for done, (path, size, error) in enumerate(results, 1):
             if error or size is None:
                 self.unindexed_count += 1
                 metadata = log_fields(file_metadata(path, paths[path].st_size, size, self.scan_media.get(path)))
@@ -336,9 +337,10 @@ class Indexer(QObject):
             if path in self.paths and path not in matches:
                 stat = paths[path]
                 deferred_indexed.append((str(path), stat.st_size, stat.st_mtime_ns))
-            if done == total or monotonic() - last_report >= 0.2:
-                self.metadata_progress.emit(stop, done, total)
-                last_report = monotonic()
+            now = monotonic()
+            if done == total or now - last_report >= 0.2:
+                self.metadata_progress.emit(stop, done, total, now)
+                last_report = now
         if not stop.is_set():
             with self.catalog.db:
                 removed = self.catalog.db.executemany(

@@ -8,7 +8,7 @@ import unittest
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Barrier, Event, get_ident
+from threading import Barrier, Event, Lock, get_ident
 from time import monotonic
 from unittest.mock import patch
 
@@ -4515,6 +4515,45 @@ os._exit(9)
         self.assertEqual([call.args[1] for call in sample.call_args_list], [portrait, landscape])
         self.assertEqual(Path(w.grid.cards.items[0]["path"]), landscape)
         self.assertEqual(w.scan_counts, (1, 1, 1))
+
+    def test_dimension_progress_with_slow_first_probe(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "mixed"
+        source.mkdir()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        w.sources.scan_threads.setValue(2)
+        w.orientation.setCurrentText("Portrait")
+        for n in range(130):
+            (source / f"{n}.png").touch()
+
+        threads, calls = set(), []
+        lock, slow, second = Lock(), Event(), Event()
+        def probe(tasks, path):
+            with lock:
+                calls.append(path)
+                index = len(calls)
+                threads.add(get_ident())
+            if index == 1:
+                slow.wait(10)
+            elif index == 2:
+                second.wait(10)
+            return (128, 64)
+
+        with patch.object(ScanTasks, "dimensions", probe):
+            self.addCleanup(slow.set)
+            self.addCleanup(second.set)
+            w.load_media()
+            self.wait_for(lambda: len(calls) == 2)
+            QTest.qWait(250)
+            second.set()
+            self.wait_for(lambda: len(calls) == 130 and "files/s" in w.activity.status.text())
+            self.assertIn("Reading dimensions", w.activity.status.text())
+            self.assertIn("remaining", w.activity.status.text())
+            self.assertEqual(len(threads), 2)
+            slow.set()
+            self.wait_for(lambda: not w.scanning)
 
     def test_portrait_refresh_rechecks_changed_files_after_restart(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))

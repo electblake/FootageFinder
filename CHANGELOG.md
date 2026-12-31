@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.61.1] - 2026-12-30
+
+### Fixed
+
+- Kept dimension reads moving across batches when a file was slow. Activity now reports files per second and estimated time remaining for this phase.
+
 ## [0.61.0] - 2026-12-30
 
 ### Added
