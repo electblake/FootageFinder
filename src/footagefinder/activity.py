@@ -56,7 +56,7 @@ class Trace:
 
     def __call__(self, message):
         elapsed = (monotonic() - self.started) * 1000
-        self.activity.log(f"{self.task} id={self.id} {message} run_ms={elapsed:.2f}")
+        self.activity.diagnose(f"{self.task} id={self.id} {message} run_ms={elapsed:.2f}")
 
 
 class QueueControls(QWidget):
@@ -131,10 +131,13 @@ class Activity(QDockWidget):
         controls.addWidget(self.copy)
         controls.addWidget(self.clear)
 
+        self.diagnostics = deque(maxlen=8192)
         self.output = QPlainTextEdit(readOnly=True)
         self.output.setAccessibleName("Activity log")
         self.output.setLineWrapMode(QPlainTextEdit.NoWrap)
         layout.addWidget(self.output, 1)
+        self.copy.setContextMenuPolicy(Qt.ActionsContextMenu)
+        self.copy.addAction("Copy diagnostics", self.copy_diagnostics)
         self.copy.clicked.connect(self.copy_output)
         self.clear.clicked.connect(self.clear_logs)
 
@@ -142,8 +145,10 @@ class Activity(QDockWidget):
         if job is None or not job.task.dismissed:
             self.status_job = job
             self.status.setText(message)
+            self.status.setVisible(bool(message))
 
     def clear_logs(self):
+        self.diagnostics.clear()
         self.output.clear()
         self.status.clear()
         if not any(not job.task.log_only for job in self.active):
@@ -292,7 +297,14 @@ class Activity(QDockWidget):
     def copy_output(self):
         QApplication.clipboard().setText(self.output.toPlainText())
 
+    def diagnose(self, message):
+        self.diagnostics.append(f"{datetime.now().isoformat(timespec='milliseconds')}  {message}")
+
+    def copy_diagnostics(self):
+        QApplication.clipboard().setText("\n".join(self.diagnostics))
+
     def log(self, message):
+        self.diagnose(message)
         self.output.appendPlainText(f"{datetime.now().isoformat(timespec='milliseconds')}  {message}")
 
     def progress(self, done, total, format_text="%v / %m  (%p%)"):

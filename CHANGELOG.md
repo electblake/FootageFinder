@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.71.0] - 2026-12-31
+
+### Changed
+
+- Media refresh shows discovery, cache checks, dimension reads and indexing in Activity. Progress bars show throughput and time remaining, and detector rows show when they are waiting for work.
+- Activity now shows phase changes, file failures and outcomes. Right-click Copy output and choose Copy diagnostics for detailed scan and queue logs.
+
 ## [0.70.1] - 2026-12-31
 
 ### Fixed

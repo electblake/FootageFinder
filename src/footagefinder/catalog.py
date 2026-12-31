@@ -1333,12 +1333,17 @@ class Catalog(CatalogView):
             while probes and not stop.is_set():
                 yield from completed()
 
-    def plan(self, paths, stop, frame_count):
+    def plan(self, paths, stop, frame_count, progress=None):
         """Separate cache hits before starting any model work."""
         cached, pending = [], []
-        for path, stat in paths.items():
+        next_report = 0
+        total = len(paths)
+        for done, (path, stat) in enumerate(paths.items()):
             if stop.is_set():
                 break
+            if progress and perf_counter() >= next_report:
+                progress(done, total)
+                next_report = perf_counter() + 0.25
             hit = self.db.execute(
                 """SELECT f.media FROM files f
                 WHERE f.path=? AND f.size=? AND f.modified=?
@@ -1387,6 +1392,8 @@ class Catalog(CatalogView):
                 pending.append(path)
         if not stop.is_set():
             pending.sort()
+            if progress:
+                progress(total, total)
         return cached, pending
 
     def scan(self, roots, progress, stop, frame_count=1):

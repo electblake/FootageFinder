@@ -57,6 +57,7 @@ class Indexer(QObject):
     view_changed = Signal(object)
     retarget_view = Signal(object)
     skin_results_cleared = Signal(object)
+    cache_progress = Signal(object, int, int, float)
     metadata_progress = Signal(object, int, int, float)
     discovery_progress = Signal(object, str, int, int)
     sample_ready = Signal(object, object)
@@ -75,6 +76,8 @@ class Indexer(QObject):
     queue_progress = Signal(object, object, int, int, float)
     file_failed = Signal(object, object, str, str)
     no_video = Signal(object, object, str)
+    scan_phase = Signal(object, str, str)
+    scan_problem = Signal(object, str)
     scan_detail = Signal(object, str)
     deleted = Signal(str, int, object)
     removed = Signal(object)
@@ -279,7 +282,8 @@ class Indexer(QObject):
             dimensions = {}
             if self.orientation != "All":
                 eligible = self.orientation_matches(eligible, stop, dimensions)
-            cached, pending = self.catalog.plan(eligible, stop, self.frame_count)
+            cached, pending = self.catalog.plan(eligible, stop, self.frame_count,
+                lambda done, total: self.cache_progress.emit(stop, done, total, monotonic()))
             self.scan_detail.emit(stop, f"discovery_wall_ms={(planning-started)*1000:.1f} "
                                   f"plan_ms={(monotonic()-planning)*1000:.1f}")
         if stop.is_set():
@@ -486,7 +490,7 @@ class Indexer(QObject):
                 for name in (error.filename, error.filename2):
                     if name:
                         reason = compact_reason(reason, Path(name))
-            self.scan_detail.emit(stop, f"{exc_type.__name__}: {reason}")
+            self.scan_problem.emit(stop, f"{exc_type.__name__}: {reason}")
             self.processing = False
             self.released.emit(stop)
 
@@ -563,8 +567,9 @@ class Indexer(QObject):
     def pump(self, stop):
         self.detections.pump()
         for name, item, reason in self.detections.skipped:
-            self.scan_detail.emit(stop, f"Skipped {name} at {item.seconds:g}s for {item.path.name} "
-                                        f"media_id={item.media}: {compact_reason(reason, item.path)}")
+            message = f"Skipped {name} at {item.seconds:g}s for {item.path.name}"
+            self.scan_problem.emit(stop, f"{message}: {compact_reason(reason, item.path)}")
+            self.scan_detail.emit(stop, f"{message} media_id={item.media}: {compact_reason(reason, item.path)}")
         self.detections.skipped.clear()
         for queue in self.queues.values():
             counts = queue.offset, queue.total
@@ -581,6 +586,10 @@ class Indexer(QObject):
         self.pump(stop)
         while self.pending and not stop.is_set() and not self.job.paused and not self.job.ending:
             paths = list(islice(self.pending, self.scan_threads))
+            if self.request.missing_only:
+                kinds = {path.suffix.lower() in VIDEOS for path in paths}
+                phase = {True: "Indexing videos", False: "Indexing images"}[kinds.pop()] if len(kinds) == 1 else "Indexing media"
+                self.scan_phase.emit(stop, phase, paths[0].name)
             first = len(self.paths) + self.unindexed_count + 1
             batch = []
             for path in paths:
@@ -609,10 +618,10 @@ class Indexer(QObject):
                 if file.error or file.no_video:
                     del self.pending[file.path]
                     self.unindexed_count += 1
+                    self.refresh_done += 1
                     if file.no_video:
                         self.no_video.emit(stop, file.path, metadata)
                     else:
-                        self.refresh_done += 1
                         reason = compact_reason(file.error, file.duplicate.path) if file.duplicate else file.error
                         self.file_failed.emit(stop, file.path, reason, metadata)
                     if file.path in self.waiting:
@@ -629,7 +638,7 @@ class Indexer(QObject):
                 del self.pending[file.path]
                 self.waiting.discard(file.path)
                 self.paths[file.path] = None
-                self.refresh_done += int(bool(changed))
+                self.refresh_done += 1
                 self.completed.append(file.path)
                 if file.indexed:
                     self.updated.add(file.path)

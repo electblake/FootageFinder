@@ -313,8 +313,11 @@ class Window(QMainWindow):
         self.indexer.progress.connect(self.progress)
         self.indexer.file_failed.connect(self.file_failed)
         self.indexer.no_video.connect(self.no_video)
+        self.indexer.cache_progress.connect(self.cache_progress)
         self.indexer.metadata_progress.connect(self.metadata_progress)
         self.indexer.discovery_progress.connect(self.discovery_progress)
+        self.indexer.scan_phase.connect(self.scan_phase)
+        self.indexer.scan_problem.connect(self.scan_problem)
         self.indexer.scan_detail.connect(self.scan_detail)
         self.indexer.queues_started.connect(self.queues_started)
         self.indexer.queue_progress.connect(self.queue_progress)
@@ -1313,7 +1316,8 @@ class Window(QMainWindow):
         self.stop = Event()
         job.suspended = False
         job.cancel = self.stop.set
-        job.task.stage = "Preparing" if request.selected or request.catalog_samples else "Discovering"
+        job.task.stage = ""
+        self.scan_phase(self.stop, "Discovering files" if request.missing_only else "Preparing samples", "")
         self.discovery_report = None
         if request.missing_only:
             job.task.total = 0
@@ -1321,11 +1325,11 @@ class Window(QMainWindow):
         self.queues = {}
         self.set_processing(True)
         self.activity.cancel.setText(f"Stop {self.task.lower()}")
-        self.activity.set_status(self.scan_job, f"{self.task} ({job.task.stage.lower()})")
         self.scan_counts = None
         self.scan_failures = 0
         self.scan_skips = 0
         self.load_rate = LoadRate() if request.missing_only else None
+        self.cache_rate = LoadRate()
         self.dimension_rate = LoadRate()
         self.sample_rate = LoadRate()
         job.task.step_rate = ""
@@ -1376,28 +1380,26 @@ class Window(QMainWindow):
             self.queues = queues
             if self.request.missing_only:
                 for queue in queues.values():
+                    queue.task.stage = "Waiting"
                     self.activity.begin(queue)
 
     def queue_progress(self, stop, queue, done, total, timestamp):
         if stop is not self.stop:
             return
         if queue in self.activity.active:
+            if total:
+                queue.task.stage = "Detecting"
             self.activity.update_task(queue, done, total)
         elif not self.request.missing_only and total:
             task = self.scan_job.task
-            task.stage = "Running"
+            self.scan_phase(stop, self.action, "")
             unit = "Clips" if queue.processor == "audio" else "Samples"
             if unit == "Samples":
                 self.scan_job.sample_queue = queue
             if queue.processor == "hair":
                 if not (queue.paused or queue.ending or self.scan_job.paused or self.scan_job.ending):
                     task.step_rate = self.sample_rate.status(done, total, timestamp, "it/s")
-                status = self.activity.status
-                if status.text() == f"{self.task} (preparing)" or status.text().startswith(self.action + " "):
-                    status.clear()
             self.activity.update_task(self.scan_job, task.done, task.total, (unit, done, total))
-            if self.request.catalog_samples and queue.processor != "hair":
-                self.activity.set_status(self.scan_job, f"{self.request.action} {done}/{total} samples")
 
     def queue_finished(self, stop, queue):
         if stop is self.stop and queue in self.activity.active:
@@ -1412,12 +1414,28 @@ class Window(QMainWindow):
     def no_video(self, stop, path, metadata):
         if stop is self.stop:
             self.scan_skips += 1
+            self.activity.log(f"{self.task}: Skipped {path.name} (no video stream)")
             self.scan_trace(f"Skipped {path.name} (no video stream) {metadata}")
 
     def file_failed(self, stop, path, reason, metadata):
         if stop is self.stop:
             self.scan_failures += 1
+            self.activity.log(f"{self.task}: Failed {path.name}: {compact_reason(reason, path)}")
             self.scan_trace(f"Failed {path.name}: {compact_reason(reason, path)} {metadata}")
+
+    def scan_problem(self, stop, message):
+        if stop is self.stop:
+            self.activity.log(f"{self.task}: {message}")
+
+    def scan_phase(self, stop, phase, context):
+        if stop is self.stop and not stop.is_set():
+            task = self.scan_job.task
+            if task.stage != phase:
+                task.stage = phase
+                task.rate = ""
+                self.activity.log(f"{task.name}: {phase}")
+                self.activity.display()
+            self.activity.set_status(self.scan_job, context)
 
     def scan_detail(self, stop, message):
         if stop is self.stop:
@@ -1433,36 +1451,34 @@ class Window(QMainWindow):
         advanced = self.scan_counts is None or self.scan_counts[:2] != (i, total)
         self.scan_counts = i, total, new
         task = self.scan_job.task
-        task.stage = "Running"
         if self.request.missing_only:
             remaining = total - i
             i, total = refresh_done, refresh_done + remaining
+            if remaining == 0 and any(queue.task.total > queue.task.done for queue in self.queues.values()):
+                self.scan_phase(stop, "Waiting for detectors", "")
+            if advanced:
+                task.rate = self.load_rate.status(i, total, timestamp)
             self.activity.update_task(self.scan_job, i, total)
-        else:
-            if task.step is None or task.step[0] == "Files":
-                self.activity.update_task(self.scan_job, task.done, task.total, ("Files", i, total))
-        if advanced and not stop.is_set() and not (self.request.processors == {"hair"} and task.step and task.step[0] == "Samples"):
-            status = f"{self.action} {i}/{total}"
-            if self.load_rate is not None:
-                rate = self.load_rate.status(i, total, timestamp)
-                if rate:
-                    status += f" ({rate})"
-            if i == total and any(queue in self.activity.active for queue in self.queues.values()):
-                status = f"Indexed {i}/{total} files. Processing detection queues."
-            self.activity.set_status(self.scan_job, status)
+            return
+        if task.step is None or task.step[0] == "Files":
+            self.activity.update_task(self.scan_job, task.done, task.total, ("Files", i, total))
+
+    def cache_progress(self, stop, done, total, timestamp):
+        if stop is self.stop and self.scanning and not stop.is_set():
+            self.scan_phase(stop, "Checking cached files", "")
+            self.scan_job.task.rate = self.cache_rate.status(done, total, timestamp)
+            self.activity.update_task(self.scan_job, done, total)
 
     def metadata_progress(self, stop, done, total, timestamp):
         if stop is self.stop and self.scanning and not stop.is_set():
-            self.scan_job.task.stage = "Reading dimensions"
+            self.scan_phase(stop, "Reading dimensions", "")
+            self.scan_job.task.rate = self.dimension_rate.status(done, total, timestamp)
             self.activity.update_task(self.scan_job, done, total)
-            status = f"Reading dimensions {done}/{total}"
-            rate = self.dimension_rate.status(done, total, timestamp)
-            self.activity.set_status(self.scan_job, f"{status} ({rate})" if rate else status)
 
     def discovery_progress(self, stop, directory, folders, files):
         if stop is self.stop and not stop.is_set() and self.scanning:
             message = f"Scanning {log_name(directory)} · Folders {folders} · Media files {files}"
-            self.activity.set_status(self.scan_job, message)
+            self.scan_phase(stop, "Discovering files", message)
             if self.discovery_report is None or monotonic() - self.discovery_report >= 5:
                 self.scan_trace(message)
                 self.discovery_report = monotonic()
@@ -1521,7 +1537,9 @@ class Window(QMainWindow):
             queue = self.queues[self.request.queue_key]
             state = {"Stopping": "stopped", "Clearing": "cleared"}.get(queue.ending, "stopped" if stop.is_set() else "complete")
             message = f"{queue.task.name} {state} ({queue.offset}/{queue.total} samples processed)"
-            self.scan_trace(message)
+            if state == "complete" and not queue.total:
+                message = f"{queue.task.name} complete (no pending samples)"
+            self.activity.log(message)
             self.activity.set_status(job, message)
             return
         if self.scan_counts is None:
@@ -1544,9 +1562,9 @@ class Window(QMainWindow):
             f"result={'stopped' if stop.is_set() else 'complete'} processed={done}/{total} "
             f"updated={updated} reused={reused}{failed_detail}{skip_detail} unprocessed={total - done}"
         )
-        self.activity.set_status(job,
-            f"{state} ({updated} updated, {reused} reused{failures}{skipped})"
-        )
+        summary = f"{state} ({updated} updated, {reused} reused{failures}{skipped})"
+        self.activity.log(summary)
+        self.activity.set_status(job, summary)
 
     def loaded(
         self, stop, identities, faces, objects, colors, quality_counts, media_ids,
