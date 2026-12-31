@@ -691,6 +691,41 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(restored.audio.labels, panel.labels)
         self.assertEqual(restored.audio.excluded, {"Speech"})
 
+    def test_grid_max_depth_uses_enabled_sources_without_scanning(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "Projects" / "Shoot"
+        day = source / "Day1"
+        clips = day / "Clips"
+        clips.mkdir(parents=True)
+        Image.new("RGB", (80, 72), "red").save(source / "a.jpg")
+        Image.new("RGB", (80, 72), "blue").save(day / "b.jpg")
+        write_clip(clips / "c.mp4")
+
+        def check_depth(window, depth, expected):
+            window.max_depth.setValue(depth)
+            self.wait_for(lambda: {i["title"] for i in window.grid.cards.items} == set(expected))
+            self.assertEqual(window.count.text(), str(len(expected)))
+
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        self.assertEqual(w.max_depth.value(), -1)
+        scans = QSignalSpy(w.scanRequested)
+        for depth, count in ((0, 1), (1, 2), (2, 3), (-1, 3)):
+            check_depth(w, depth, ["a.jpg", "b.jpg", "c.mp4"][:count])
+            self.assertEqual(next(w.sources.source_items()).text(w.sources.RESULTS), str(count))
+        for clear in (w.clear_all, w.reset):
+            check_depth(w, 0, ["a.jpg"])
+            clear.click()
+            self.wait_for(lambda: w.grid.cards.rowCount() == 3)
+            self.assertEqual(w.max_depth.value(), -1)
+        self.assertEqual(scans.count(), 0)
+        w.close()
+        w = self.open_window([str(source), str(day)])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        check_depth(w, 0, ["a.jpg", "b.jpg"])
+        check_depth(w, 1, ["a.jpg", "b.jpg", "c.mp4"])
+
     def test_nested_source_results_use_media_identity(self):
         self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))

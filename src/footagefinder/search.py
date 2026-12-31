@@ -3,6 +3,8 @@ from bisect import bisect_right
 from collections import Counter, defaultdict, deque
 from colorsys import rgb_to_hsv
 from dataclasses import dataclass, field, replace
+from itertools import islice
+from os.path import dirname
 from pathlib import Path
 
 import numpy as np
@@ -81,6 +83,8 @@ class Query:
     skin_threshold: float = 0.0
     included_skin_tones: frozenset[str] = frozenset()
     excluded_skin_tones: frozenset[str] = frozenset()
+    max_depth: int = -1
+    source_roots: frozenset[Path] = frozenset()
     work: object = field(default=None, compare=False, repr=False)
 
     def matches_subdirs(self, path):
@@ -941,6 +945,7 @@ class Library(Batch):
         if q.face is not None and not q.reverse_match:
             people.add(self.person_for(q.face))
         candidates = []
+        depth_matches = {}
         for item in tracked(self.items, q.work, "Reading items"):
             media = item["media"]
             if q.kind != "All media" and item["kind"] != q.kind:
@@ -948,6 +953,15 @@ class Library(Batch):
             if q.orientation != "All":
                 orientation = "Portrait" if item["width"] < item["height"] else "Landscape"
                 if orientation != q.orientation:
+                    continue
+            if q.max_depth >= 0:
+                folder = dirname(item["path"])
+                if folder not in depth_matches:
+                    parent = Path(folder)
+                    depth_matches[folder] = parent in q.source_roots or not q.source_roots.isdisjoint(
+                        islice(parent.parents, q.max_depth)
+                    )
+                if not depth_matches[folder]:
                     continue
             if not q.matches_subdirs(item["path"]) or not q.quality.matches(item):
                 continue

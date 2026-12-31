@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.65.0] - 2026-12-31
+
+### Added
+
+- Added Max depth beside grid search to filter by folder levels below any enabled source. Zero shows files directly in a source folder. The default of -1 shows all depths.
+
 ## [0.64.1] - 2026-12-31
 
 ### Changed

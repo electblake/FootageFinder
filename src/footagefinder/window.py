@@ -404,7 +404,12 @@ class Window(QMainWindow):
         pack_button = QToolButton()
         pack_button.setDefaultAction(self.pack_action)
         pack_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        row(middle, self.search, pack_button).setStretch(0, 1)
+        self.max_depth = QSpinBox()
+        self.max_depth.setRange(-1, 32767)
+        self.max_depth.setValue(-1)
+        self.max_depth.setAccessibleName("Max depth")
+        self.max_depth.setToolTip("Folder levels below an enabled source. −1 is unlimited.")
+        row(middle, self.search, QLabel("Max depth"), self.max_depth, pack_button).setStretch(0, 1)
         row(
             middle,
             button("Select all", self.grid.selectAll),
@@ -682,6 +687,7 @@ class Window(QMainWindow):
         for control in self.controls.values():
             control.valueChanged.connect(lambda: self.timer.start())
         self.search.textChanged.connect(lambda: self.timer.start())
+        self.max_depth.valueChanged.connect(self.refresh)
         self.sort.activated.connect(self.change_order)
         self.kind.currentIndexChanged.connect(self.refresh)
         self.orientation.currentIndexChanged.connect(self.refresh)
@@ -827,6 +833,7 @@ class Window(QMainWindow):
             self.sources.roots.topLevelItem(s.value("session/folderRow", type=int))
         )
         self.search.setText(s.value("session/search", type=str))
+        self.max_depth.setValue(s.value("session/maxDepth", -1, type=int))
         self.subdirs.included = set(self.preference("session/includedSubdirs", []))
         self.subdirs.excluded = set(self.preference("session/excludedSubdirs", []))
         self.kind.setCurrentText(s.value("session/kind", type=str))
@@ -912,6 +919,7 @@ class Window(QMainWindow):
             s.setValue("session/allIdentities", self.all_identities)
         s.setValue("session/folderRow", self.sources.roots.indexOfTopLevelItem(self.sources.roots.currentItem()))
         s.setValue("session/search", self.search.text())
+        s.setValue("session/maxDepth", self.max_depth.value())
         s.setValue("session/includedSubdirs", sorted(self.subdirs.included))
         s.setValue("session/excludedSubdirs", sorted(self.subdirs.excluded))
         s.setValue("session/kind", self.kind.currentText())
@@ -1555,6 +1563,8 @@ class Window(QMainWindow):
                 tuple(self.included_faces),
                 self.face,
                 self.threshold.value(),
+                max_depth=self.max_depth.value(),
+                source_roots=frozenset(self.sources.enabled_roots()) if self.max_depth.value() >= 0 else frozenset(),
                 censorship_model=self.censorships.detector.currentData(),
                 censorship_confidence=self.censorships.confidence.value() / 100,
                 included_censorships=frozenset(self.censorships.included),
@@ -1977,7 +1987,7 @@ class Window(QMainWindow):
 
     def set_packing(self, active):
         self.packing = active
-        for control in (self.search, self.sort, self.kind, self.orientation, self.invert_all, self.similar,
+        for control in (self.search, self.max_depth, self.sort, self.kind, self.orientation, self.invert_all, self.similar,
                         self.clear_all, self.reset):
             control.setEnabled(not active)
         for i in range(self.tabs.count()):
@@ -2403,11 +2413,12 @@ class Window(QMainWindow):
     def clear_all_filters(self, *, defaults=False):
         # Publish one query after the widgets and their filter sets agree.
         with ExitStack() as stack:
-            for widget in (self.search, self.kind, self.orientation, self.invert_all,
+            for widget in (self.search, self.max_depth, self.kind, self.orientation, self.invert_all,
                            self.threshold, *self.controls.values(), *self.filter_controls()):
                 stack.enter_context(QSignalBlocker(widget))
             self.timer.stop()
             self.search.clear()
+            self.max_depth.setValue(-1)
             self.kind.setCurrentIndex(0)
             self.orientation.setCurrentIndex(0)
             self.invert_all.setChecked(False)
