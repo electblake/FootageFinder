@@ -361,7 +361,6 @@ class Window(QMainWindow):
         self.sort.setAccessibleName("Sort by")
         self.sort.setCurrentText(self.preference("sort", "Default"))
         self.update_display = QPushButton("Update display")
-        self.update_display.setEnabled(False)
         self.update_display.clicked.connect(self.request_display)
         self.invert_all = QCheckBox("Invert filters")
         self.invert_all.setToolTip(
@@ -716,7 +715,6 @@ class Window(QMainWindow):
     def restore_sources(self, removed=()):
         self.stop = Event()
         self.pending_display_data = False
-        self.update_display.setEnabled(False)
         self.scan_roots = self.sources.enabled_roots()
         self.restore_job = self.activity.observe("Catalog restore", "Opening saved catalog")
         if removed:
@@ -1240,8 +1238,6 @@ class Window(QMainWindow):
         self.task = request.name
         self.action = request.action
         self.scan_trace = Trace(self.activity, self.task)
-        if self.pending_grid_stop is self.stop:
-            self.update_display.setEnabled(True)
         self.stop.set()
         self.stop = Event()
         job.suspended = False
@@ -1534,10 +1530,10 @@ class Window(QMainWindow):
     def display_changed(self, stop):
         if stop is self.stop:
             self.pending_display_data = True
-            self.update_display.setEnabled(True)
 
     def request_display(self):
-        self.update_display.setEnabled(False)
+        if not self.ready and not self.pending_display_data:
+            return
         if not self.pending_display_data and self.active is self.stop:
             self.refresh(from_batch=True)
             return
@@ -1550,7 +1546,6 @@ class Window(QMainWindow):
             self.update_filter_tabs()
             self.update_preview_filters()
             if self.scanning and not from_batch:
-                self.update_display.setEnabled(True)
                 return
             query = Query(
                 self.search.text(),
@@ -2513,7 +2508,6 @@ class Window(QMainWindow):
     def change_order(self):
         self.reference = None
         if self.scanning:
-            self.update_display.setEnabled(True)
             return
         if self.sort_trace and self.sort_job.ending:
             self.finish_sort(self.sort_job.ending)

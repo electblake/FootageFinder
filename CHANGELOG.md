@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.65.1] - 2026-12-31
+
+### Fixed
+
+- Kept **Update display** available on launch, after catalog restore and after each manual grid update. Clicking it displays available results without starting a scan.
+
 ## [0.65.0] - 2026-12-31
 
 ### Added

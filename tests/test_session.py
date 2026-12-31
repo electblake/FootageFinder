@@ -233,13 +233,16 @@ class SessionTest(unittest.TestCase):
 
     def wait_for(self, condition, *, timeout=15, update_display=True):
         deadline = monotonic() + timeout
+        requested = set()
         while not condition():
             self.app.processEvents()
             # Drive the manual display action in workflows that inspect the refreshed grid.
             if update_display:
                 for window in self.app.topLevelWidgets():
-                    if isinstance(window, Window) and not window.closing_work.is_set() and window.update_display.isEnabled():
+                    if (isinstance(window, Window) and not window.closing_work.is_set()
+                            and (window.pending_display_data or window.scanning and window.ready and window not in requested)):
                         window.update_display.click()
+                        requested.add(window)
             self.assertLess(monotonic(), deadline)
             QTest.qWait(5)
 
@@ -2691,12 +2694,40 @@ os._exit(9)
         self.assertEqual((activity.bar.value(), activity.bar.maximum()), (2, 8))
         activity.finish(queue)
 
+    def test_manual_display_on_empty_launch_and_catalog_restore(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        empty = self.tray_window(self.config)
+        self.assertTrue(empty.update_display.isEnabled())
+        scans = QSignalSpy(empty.scanRequested)
+        publications = QSignalSpy(empty.updateDisplayRequested)
+        empty.update_display.click()
+        self.app.processEvents()
+        self.assertEqual(empty.grid.cards.rowCount(), 0)
+        self.assertEqual(scans.count(), 0)
+        self.assertEqual(publications.count(), 0)
+        empty.close()
+
+        populated = self.open_window([str(source)])
+        self.wait_for(lambda: not populated.scanning and populated.grid.cards.rowCount() == 3)
+        populated.close()
+        restored = self.open_window([])
+        scans = QSignalSpy(restored.scanRequested)
+        queries = QSignalSpy(restored.queryRequested)
+        for count in (1, 2):
+            self.assertTrue(restored.update_display.isEnabled())
+            restored.update_display.click()
+            self.wait_for(lambda: queries.count() == count and restored.pending_grid_stop is None,
+                          update_display=False)
+            self.assertEqual(restored.grid.cards.rowCount(), 3)
+        self.assertEqual(scans.count(), 0)
+
     def test_update_display_applies_pending_changes_once(self):
         self.use_local_tasks()
         source = self.sample_library()
         w = self.open_window([str(source)])
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
-        self.assertFalse(w.update_display.isEnabled())
+        self.assertTrue(w.update_display.isEnabled())
         Image.new("RGB", (64, 64), "blue").save(source / "extra.png")
         batches = QSignalSpy(w.indexer.batch)
         queries = QSignalSpy(w.queryRequested)
@@ -2706,11 +2737,11 @@ os._exit(9)
         self.assertEqual((batches.count(), queries.count()), (0, 0))
         w.update_display.click()
         self.wait_for(lambda: w.grid.cards.rowCount() == 4, update_display=False)
-        self.assertFalse(w.update_display.isEnabled())
+        self.assertTrue(w.update_display.isEnabled())
         self.assertEqual((batches.count(), queries.count()), (1, 1))
         w.sources.refresh_media.click()
         self.wait_for(lambda: not w.scanning, update_display=False)
-        self.assertFalse(w.update_display.isEnabled())
+        self.assertTrue(w.update_display.isEnabled())
         Image.new("RGB", (64, 64), "green").save(source / "another.png")
         w.sources.refresh_media.click()
         w.scan_job.paused = True
@@ -2720,13 +2751,13 @@ os._exit(9)
         w.update_display.click()
         self.wait_for(lambda: w.last_query.order == "Name", update_display=False)
         self.assertTrue(w.scanning)
-        self.assertFalse(w.update_display.isEnabled())
+        self.assertTrue(w.update_display.isEnabled())
         w.scan_job.paused = False
         self.wait_for(lambda: not w.scanning and w.update_display.isEnabled(), update_display=False)
         self.assertEqual(w.grid.cards.rowCount(), 4)
         w.update_display.click()
         self.wait_for(lambda: w.grid.cards.rowCount() == 5, update_display=False)
-        self.assertFalse(w.update_display.isEnabled())
+        self.assertTrue(w.update_display.isEnabled())
 
     def test_rescan_reuses_visual_neighbors_on_display_update(self):
         self.use_local_tasks()
@@ -2841,7 +2872,7 @@ os._exit(9)
 
     def test_sort_queue_buttons(self):
         w = self.open_window([str(self.sample_library())])
-        self.wait_for(lambda: not w.scanning and not w.update_display.isEnabled()
+        self.wait_for(lambda: not w.scanning and not w.pending_display_data
                       and w.pending_grid_stop is None)
         entered, release = Event(), Event()
         self.addCleanup(release.set)
