@@ -775,8 +775,8 @@ class Indexer(QObject):
                         SELECT media FROM scope JOIN files USING(path)) RETURNING media""")}
                 if cleared and reuse_view:
                     self.skin_results_cleared.emit(cleared)
-            if not self.request.selected:
-                self.plan_video_samples()
+        if queue.processor == "hair" or not self.request.selected:
+            self.plan_video_samples()
         rows = self.catalog.db.execute("""
             WITH sources AS (
                 SELECT f.media, min(f.path) AS path FROM scope CROSS JOIN files f USING(path)

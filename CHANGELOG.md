@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.1] - 2026-12-31
+
+### Fixed
+
+- Detect Hair Colors now honors changes to Frames per video for enabled folders, filtered results and selected clips. Repeating detection reuses completed timestamps.
+
 ## [0.70.0] - 2026-12-31
 
 ### Added
