@@ -163,6 +163,7 @@ class Window(QMainWindow):
     nameRequested = Signal(object, str)
     scanRequested = Signal(object, object, object)
     queryRequested = Signal(object, object)
+    updateDisplayRequested = Signal(object)
     closing = Signal()
 
     def preference(self, key, default):
@@ -230,7 +231,7 @@ class Window(QMainWindow):
         self.ready = False
         self.active = None
         self.scanning = False
-        self.deferred_refresh = False
+        self.pending_display_data = False
         self.manual = {}
         self.pending_refresh = None
         self.scan_job = None
@@ -247,7 +248,7 @@ class Window(QMainWindow):
         self.group_jobs = {}
         self.worker = Worker(self.preference("faceDistance", DEFAULT_DISTANCE), self.closing_work)
         distance = self.worker.distance
-        self.indexer = Indexer(data, in_memory=no_profile, auto_update=self.preference("media/autoUpdate", True))
+        self.indexer = Indexer(data, in_memory=no_profile)
         self.grouper = Grouper()
         self.threads = []
         for task in (self.indexer, self.worker, self.grouper):
@@ -290,6 +291,10 @@ class Window(QMainWindow):
         self.activity.controlled.connect(self.control_delete)
         self.indexer.batch.connect(self.worker.receive)
         self.indexer.reuse_view.connect(self.worker.reuse_view)
+        self.indexer.retarget_view.connect(self.worker.retarget_view)
+        self.worker.view_retargeted.connect(self.view_retargeted)
+        self.indexer.view_changed.connect(self.display_changed)
+        self.updateDisplayRequested.connect(self.indexer.update_display)
         self.indexer.skin_results_cleared.connect(self.worker.clear_skin_results)
         self.indexer.finished.connect(self.finished)
         self.indexer.finished.connect(self.worker.finish)
@@ -351,10 +356,9 @@ class Window(QMainWindow):
         self.sort = combo(SORTS)
         self.sort.setAccessibleName("Sort by")
         self.sort.setCurrentText(self.preference("sort", "Default"))
-        self.auto_update = QCheckBox("Auto-Update")
-        self.auto_update.setChecked(self.indexer.auto_update)
-        self.auto_update.toggled.connect(self.indexer.set_auto_update)
-        self.auto_update.toggled.connect(self.auto_update_changed)
+        self.update_display = QPushButton("Update display")
+        self.update_display.setEnabled(False)
+        self.update_display.clicked.connect(self.request_display)
         self.invert_all = QCheckBox("Invert filters")
         self.invert_all.setToolTip(
             "Swap included and excluded subdirs, identities, skin tones, labels, segments, censorships, audio, overlays, poses, colors, groups and quality filters"
@@ -376,7 +380,7 @@ class Window(QMainWindow):
             self.kind,
             self.orientation,
             self.sort,
-            self.auto_update,
+            self.update_display,
             self.invert_all,
             self.select_mode,
         )
@@ -701,6 +705,8 @@ class Window(QMainWindow):
 
     def restore_sources(self, removed=()):
         self.stop = Event()
+        self.pending_display_data = False
+        self.update_display.setEnabled(False)
         self.scan_roots = self.sources.enabled_roots()
         self.restore_job = self.activity.observe("Catalog restore", "Opening saved catalog")
         if removed:
@@ -1222,6 +1228,8 @@ class Window(QMainWindow):
         self.task = request.name
         self.action = request.action
         self.scan_trace = Trace(self.activity, self.task)
+        if self.pending_grid_stop is self.stop:
+            self.update_display.setEnabled(True)
         self.stop.set()
         self.stop = Event()
         job.suspended = False
@@ -1393,9 +1401,6 @@ class Window(QMainWindow):
             self.finish_queues("Stopped" if stop.is_set() else result)
         self.scan_job = None
         self.set_processing(False)
-        if self.deferred_refresh and self.active is stop:
-            self.refresh()
-        self.deferred_refresh = False
         self.update_pack_action()
         self.activity.cancel.setText("Stop")
         self.scan_trace("scan worker released")
@@ -1510,29 +1515,31 @@ class Window(QMainWindow):
                 self.tabs.indexOf(panel), f"{name} ({active})" if active else name
             )
 
-    def auto_update_changed(self, enabled):
-        if self.settings is not None:
-            self.settings.setValue("media/autoUpdate", enabled)
-        if self.scanning and not enabled:
-            self.grid_refresh_due = False
-            self.pending_grid_stop = None
-            self.latest_query = None
-            if self.auto_sort is not None:
-                self.auto_sort.current.cancel()
-            if self.sort_trace:
-                self.finish_sort("superseded")
-            self.deferred_refresh = True
-        elif self.scanning and self.deferred_refresh and self.active is self.stop:
-            self.refresh()
+    def view_retargeted(self, stop):
+        if stop is self.stop:
+            self.active = stop
+
+    def display_changed(self, stop):
+        if stop is self.stop:
+            self.pending_display_data = True
+            self.update_display.setEnabled(True)
+
+    def request_display(self):
+        self.update_display.setEnabled(False)
+        if not self.pending_display_data and self.active is self.stop:
+            self.refresh(from_batch=True)
+            return
+        self.pending_display_data = False
+        self.indexer.request_display(self.stop)
+        self.updateDisplayRequested.emit(self.stop)
 
     def refresh(self, *, from_batch=False):
-        if self.scanning and not self.auto_update.isChecked():
-            self.deferred_refresh = True
-            return
-        self.deferred_refresh = False
         if self.ready and not (self.restoring and self.subdirs.poll.isActive()):
             self.update_filter_tabs()
             self.update_preview_filters()
+            if self.scanning and not from_batch:
+                self.update_display.setEnabled(True)
+                return
             query = Query(
                 self.search.text(),
                 self.kind.currentText(),
@@ -1626,10 +1633,6 @@ class Window(QMainWindow):
         if stop is not self.stop:
             return
         if query is not self.latest_query:
-            return
-        if self.scanning and not self.auto_update.isChecked():
-            self.pending_grid_stop = None
-            self.deferred_refresh = True
             return
         self.pending_grid_stop = None
         refresh_due = self.grid_refresh_due
@@ -2395,8 +2398,8 @@ class Window(QMainWindow):
 
     def change_order(self):
         self.reference = None
-        if self.scanning and not self.auto_update.isChecked():
-            self.deferred_refresh = True
+        if self.scanning:
+            self.update_display.setEnabled(True)
             return
         if self.sort_trace and self.sort_job.ending:
             self.finish_sort(self.sort_job.ending)

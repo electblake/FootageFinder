@@ -8,6 +8,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
+from threading import Lock
 from time import monotonic
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
@@ -52,6 +53,8 @@ class Indexer(QObject):
     folder_totals = Signal(object)
     disk_discovered = Signal(object, object)
     reuse_view = Signal(object)
+    view_changed = Signal(object)
+    retarget_view = Signal(object)
     skin_results_cleared = Signal(object)
     metadata_progress = Signal(object, int, int, float)
     discovery_progress = Signal(object, str, int, int)
@@ -75,7 +78,7 @@ class Indexer(QObject):
     removed = Signal(object)
     packed = Signal(str, object)
 
-    def __init__(self, data, *, in_memory=False, auto_update=True):
+    def __init__(self, data, *, in_memory=False):
         super().__init__()
         self.data = data
         self.in_memory = in_memory
@@ -86,9 +89,11 @@ class Indexer(QObject):
         self.unindexed_count = 0
         self.paths = {}
 
-        self.auto_update = auto_update
         self.processing = False
+        self.display_request_lock = Lock()
+        self.display_request_stop = None
         self.view_deferred = False
+        self.deferred_paths = set()
         self.published_scope = None
 
     def start_tasks(self, cleanup):
@@ -144,7 +149,6 @@ class Indexer(QObject):
 
     def begin(self, roots, stop, distance):
         self.open_catalog()
-        self.view_deferred = False
         self.stop = stop
         self.distance = distance
         self.roots = roots
@@ -182,6 +186,8 @@ class Indexer(QObject):
         self.job = job
         self.scan_threads = request.scan_threads
         self.begin(request.roots, stop, request.distance)
+        if self.view_deferred:
+            self.view_changed.emit(stop)
         self.refresh_roots = request.refresh_roots
         self.orientation = request.orientation
         self.kind = request.kind
@@ -242,6 +248,7 @@ class Indexer(QObject):
         while not discovery.done():
             if stop.wait(0.04):
                 break
+            self.update_display(stop)
             if monotonic() >= next_report:
                 position = self.catalog.tasks.discovery_progress()
                 if position:
@@ -339,6 +346,7 @@ class Indexer(QObject):
                 deferred_indexed.append((str(path), stat.st_size, stat.st_mtime_ns))
             now = monotonic()
             if done == total or now - last_report >= 0.2:
+                self.update_display(stop)
                 self.metadata_progress.emit(stop, done, total, now)
                 last_report = now
         if not stop.is_set():
@@ -390,30 +398,46 @@ class Indexer(QObject):
         self.completed.clear()
 
     def reuse_scan_view(self, stop):
-        if self.auto_update:
-            self.reuse_view.emit(stop)
+        self.retarget_view.emit(stop)
+
+    def request_display(self, stop):
+        with self.display_request_lock:
+            self.display_request_stop = stop
+
+    @Slot(object)
+    def update_display(self, stop):
+        if stop is not self.stop:
+            return
+        with self.display_request_lock:
+            if self.display_request_stop is not stop:
+                return
+            self.display_request_stop = None
+        self.view_deferred = False
+        paths, self.deferred_paths = self.deferred_paths, set()
+        if self.published_scope != (self.roots, self.distance):
+            self.send_view(self.known_paths(), self.distance)
+        elif paths:
+            self.send_view(paths, None)
         else:
-            self.view_deferred = True
-
-    @Slot(bool)
-    def set_auto_update(self, enabled):
-        self.auto_update = enabled
-        if enabled:
-            self.flush_deferred_view()
-
-    def flush_deferred_view(self):
-        if self.view_deferred:
-            self.view_deferred = False
-            if self.published_scope == (self.roots, self.distance):
-                self.reuse_view.emit(self.stop)
-            else:
-                self.publish_paths(self.known_paths(), self.distance)
+            self.reuse_view.emit(stop)
 
     def publish_paths(self, paths, distance):
-        if self.processing and not self.auto_update:
+        if self.processing:
+            if distance is not None:
+                self.published_scope = None
+                self.deferred_paths.clear()
+            elif self.published_scope is not None:
+                self.deferred_paths.update(paths)
+            if not self.view_deferred:
+                self.view_changed.emit(self.stop)
             self.view_deferred = True
-            self.published_scope = None
             return
+        if distance is not None:
+            self.view_deferred = False
+            self.deferred_paths.clear()
+        self.send_view(paths, distance)
+
+    def send_view(self, paths, distance):
         # Persistent catalogs have an independent WAL reader on the view thread.
         # A private in-memory database instead passes its rows across by value.
         if self.in_memory:
@@ -495,7 +519,6 @@ class Indexer(QObject):
             self.stop_tasks(complete=not stop.is_set())
             cleanup.pop_all()
         self.processing = False
-        self.flush_deferred_view()
         self.finished.emit(stop)
 
     def report_stages(self, stop):
@@ -795,6 +818,7 @@ class Grouper(QObject):
 
 
 class Worker(QObject):
+    view_retargeted = Signal(object)
     loaded = Signal(object, object, object, object, object, object, object, object, int, object, object, int)
     results = Signal(object, object, object, object, object, object, object, object, object, object)
     cluster = Signal(object, object, object)
@@ -819,6 +843,11 @@ class Worker(QObject):
             if item["media"] in media:
                 item["observations"] = ()
         self.library.filter_key = None
+
+    @Slot(object)
+    def retarget_view(self, stop):
+        self.stop = stop
+        self.view_retargeted.emit(stop)
 
     @Slot(object)
     def reuse_view(self, stop):

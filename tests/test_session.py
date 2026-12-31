@@ -229,10 +229,15 @@ class SessionTest(unittest.TestCase):
         self.app.sendPostedEvents(w, QEvent.Type.MetaCall)
         show.assert_not_called()
 
-    def wait_for(self, condition, *, timeout=15):
+    def wait_for(self, condition, *, timeout=15, update_display=True):
         deadline = monotonic() + timeout
         while not condition():
             self.app.processEvents()
+            # Drive the manual display action in workflows that inspect the refreshed grid.
+            if update_display:
+                for window in self.app.topLevelWidgets():
+                    if isinstance(window, Window) and not window.closing_work.is_set() and window.update_display.isEnabled():
+                        window.update_display.click()
             self.assertLess(monotonic(), deadline)
             QTest.qWait(5)
 
@@ -2143,7 +2148,7 @@ class SessionTest(unittest.TestCase):
             release.set()
             self.wait_for(lambda: len(calls) == 2 and not w.scanning)
         self.assertEqual(calls[-1], {source: False, other: True})
-        self.assertIn("nested.png", {item["title"] for item in w.grid.cards.items})
+        self.wait_for(lambda: any(item["title"] == "nested.png" for item in w.grid.cards.items))
 
     def test_stop_during_blocked_discovery(self):
         self.use_local_tasks()
@@ -2496,50 +2501,44 @@ os._exit(9)
         self.assertEqual((activity.bar.value(), activity.bar.maximum()), (2, 8))
         activity.finish(queue)
 
-    def test_auto_update_defers_scan_publication_and_sort(self):
+    def test_update_display_applies_pending_changes_once(self):
         self.use_local_tasks()
         source = self.sample_library()
         w = self.open_window([str(source)])
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        self.assertFalse(w.update_display.isEnabled())
         Image.new("RGB", (64, 64), "blue").save(source / "extra.png")
-        w.auto_update.click()
-        entered, release = Event(), Event()
-
-        def discover(roots, stop, report, workers):
-            entered.set()
-            release.wait(15)
-            return discover_listing(roots, stop)
-
         batches = QSignalSpy(w.indexer.batch)
         queries = QSignalSpy(w.queryRequested)
-        with patch("footagefinder.catalog.discover_listing", discover):
-            w.sources.refresh_media.click()
-            self.wait_for(entered.is_set)
-            w.sort.setCurrentText("Hue")
-            w.sort.activated.emit(w.sort.currentIndex())
-            self.assertEqual(queries.count(), 0)
-            self.assertEqual(w.grid.cards.rowCount(), 3)
-            release.set()
-            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
-        self.assertEqual(w.last_query.order, "Hue")
-        self.assertEqual(batches.count(), 1)
-        self.assertEqual(queries.count(), 1)
-        w.close()
-        reopened = self.open_window([str(source)])
-        self.assertFalse(reopened.auto_update.isChecked())
-        self.assertEqual(reopened.grid.cards.rowCount(), 4)
+        w.sources.refresh_media.click()
+        self.wait_for(lambda: not w.scanning and w.update_display.isEnabled(), update_display=False)
+        self.assertEqual(w.grid.cards.rowCount(), 3)
+        self.assertEqual((batches.count(), queries.count()), (0, 0))
+        w.update_display.click()
+        self.wait_for(lambda: w.grid.cards.rowCount() == 4, update_display=False)
+        self.assertFalse(w.update_display.isEnabled())
+        self.assertEqual((batches.count(), queries.count()), (1, 1))
+        w.sources.refresh_media.click()
+        self.wait_for(lambda: not w.scanning, update_display=False)
+        self.assertFalse(w.update_display.isEnabled())
         Image.new("RGB", (64, 64), "green").save(source / "another.png")
-        reopened.sources.refresh_media.click()
-        reopened.scan_job.paused = True
-        reopened.sort.setCurrentText("Name")
-        reopened.sort.activated.emit(reopened.sort.currentIndex())
-        reopened.auto_update.click()
-        self.wait_for(lambda: reopened.last_query.order == "Name")
-        self.assertTrue(reopened.scanning)
-        reopened.scan_job.paused = False
-        self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 5)
+        w.sources.refresh_media.click()
+        w.scan_job.paused = True
+        w.sort.setCurrentText("Name")
+        w.sort.activated.emit(w.sort.currentIndex())
+        self.assertTrue(w.update_display.isEnabled())
+        w.update_display.click()
+        self.wait_for(lambda: w.last_query.order == "Name", update_display=False)
+        self.assertTrue(w.scanning)
+        self.assertFalse(w.update_display.isEnabled())
+        w.scan_job.paused = False
+        self.wait_for(lambda: not w.scanning and w.update_display.isEnabled(), update_display=False)
+        self.assertEqual(w.grid.cards.rowCount(), 4)
+        w.update_display.click()
+        self.wait_for(lambda: w.grid.cards.rowCount() == 5, update_display=False)
+        self.assertFalse(w.update_display.isEnabled())
 
-    def test_rescan_reuses_visual_neighbors_across_view_replacement(self):
+    def test_rescan_reuses_visual_neighbors_on_display_update(self):
         self.use_local_tasks()
         source = self.sample_library()
         w = self.open_window([str(source)])
@@ -2548,12 +2547,11 @@ os._exit(9)
         w.sort.activated.emit(w.sort.currentIndex())
         self.wait_for(lambda: w.last_query.order == "Visual clusters")
         original = w.worker.library
-        w.auto_update.click()
         Image.new("RGB", (64, 64), "blue").save(source / "0.png")
         with patch("footagefinder.search.squared_distances", wraps=squared_distances) as distances:
             w.sources.refresh_media.click()
             self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
-        self.assertIsNot(w.worker.library, original)
+        self.assertIs(w.worker.library, original)
         self.assertIs(w.worker.library.visual_neighbors, original.visual_neighbors)
         comparisons = sum(len(call.args[0]) * len(call.args[1]) for call in distances.call_args_list)
         self.assertEqual(comparisons, 4**2 - 3**2)
@@ -2653,6 +2651,8 @@ os._exit(9)
 
     def test_sort_queue_buttons(self):
         w = self.open_window([str(self.sample_library())])
+        self.wait_for(lambda: not w.scanning and not w.update_display.isEnabled()
+                      and w.pending_grid_stop is None)
         entered, release = Event(), Event()
         self.addCleanup(release.set)
         search = Library.search
@@ -4416,7 +4416,7 @@ os._exit(9)
                 folder.setCheckState(w.sources.IMAGES, Qt.Checked)
             else:
                 w.load_media()
-            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+            self.wait_for(lambda: not w.scanning and [i["path"] for i in w.grid.cards.items] == [str(path)])
             self.assertEqual([call.args[1] for call in probe.call_args_list], [path])
             self.assertEqual([call.args[1] for call in digest.call_args_list], [path])
             self.assertEqual(Path(w.grid.cards.items[0]["path"]), path)
@@ -4510,7 +4510,7 @@ os._exit(9)
         probe.reset_mock()
         w.orientation.setCurrentText("Landscape")
         w.load_media()
-        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+        self.wait_for(lambda: not w.scanning and [i["path"] for i in w.grid.cards.items] == [str(landscape)])
         probe.assert_not_called()
         self.assertEqual([call.args[1] for call in sample.call_args_list], [portrait, landscape])
         self.assertEqual(Path(w.grid.cards.items[0]["path"]), landscape)
