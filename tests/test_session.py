@@ -1794,6 +1794,51 @@ class SessionTest(unittest.TestCase):
             self.wait_for(lambda: grid.cards.active_batches == 0)
         self.assertEqual({Path(i["path"]).name for i in grid.cards.items}, {"1.jpg", "2.jpg", "3.jpg", "fresh.png"})
 
+    def test_grid_selection_tracks_latest_paths_across_refresh_and_reorder(self):
+        w = self.open_window([str(self.sample_library())])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        grid = w.grid
+        a, b, c = grid.cards.items
+        d = dict(c, path=str(self.config / "fourth.jpg"))
+        grid.set_select_mode(False)
+
+        def click(item, modifier=Qt.NoModifier):
+            index = grid.cards.index(grid.cards.items.index(item))
+            grid.scrollTo(index)
+            QTest.mouseClick(grid.viewport(), Qt.LeftButton, modifier, grid.visualRect(index).center())
+
+        def selected_paths():
+            return {index.data(Qt.UserRole)["path"] for index in grid.selectedIndexes()}
+
+        click(a)
+        click(c, Qt.ControlModifier)
+        w.display_items([d, a, b, c], preserve=True)
+        self.assertEqual(selected_paths(), {a["path"], c["path"]})
+        click(a, Qt.ControlModifier)
+        click(b, Qt.ControlModifier)
+        click(c, Qt.ShiftModifier)
+        self.assertEqual(selected_paths(), {b["path"], c["path"]})
+        w.display_items([c, d, b, a], preserve=False)
+        self.assertEqual(grid.current()["path"], c["path"])
+        self.assertEqual(grid.anchor.data(Qt.UserRole)["path"], b["path"])
+        self.assertEqual(selected_paths(), {b["path"], c["path"]})
+        grid.copy_files()
+        self.assertEqual({url.toLocalFile() for url in QApplication.clipboard().mimeData().urls()},
+                         {Path(p).as_posix() for p in selected_paths()})
+        with patch("footagefinder.grid.drag_files", return_value=0) as dragged:
+            grid.startDrag(Qt.CopyAction)
+        self.assertEqual(set(map(str, dragged.call_args.args[1])), selected_paths())
+        grid.scrollTo(grid.cards.index(0))
+        w.media_menu(grid.visualRect(grid.cards.index(0)).center())
+        menu = QApplication.activePopupWidget()
+        next(action for action in menu.actions() if action.text() == "Copy file paths").trigger()
+        self.assertEqual(set(QApplication.clipboard().text().splitlines()), selected_paths())
+        menu.close()
+        w.display_items([a, d, b], preserve=True)
+        self.assertEqual(selected_paths(), {b["path"]})
+        click(a, Qt.ShiftModifier)
+        self.assertEqual(selected_paths(), {a["path"], d["path"], b["path"]})
+
     def test_interleaved_grid_batch_preserves_selection_and_masonry_positions(self):
         w = self.open_window([str(self.sample_library())])
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)

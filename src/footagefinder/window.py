@@ -14,6 +14,7 @@ from PySide6.QtCore import (
     QEvent,
     QItemSelection,
     QItemSelectionModel,
+    QPersistentModelIndex,
     QSettings,
     QSignalBlocker,
     Qt,
@@ -428,7 +429,6 @@ class Window(QMainWindow):
             "Clear all filters and restore default sorting, thresholds and grouping. "
             "Keep sources, analyses, models and layout."
         )
-        self.keep_selection = False
         pack_button = QToolButton()
         pack_button.setDefaultAction(self.pack_action)
         pack_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
@@ -1772,7 +1772,6 @@ class Window(QMainWindow):
         self.count.setText(str(len(items)))
         self.update_pack_action()
         if preserve and anchor is None and self.grid.cards.insert_new(items):
-            self.keep_selection = False
             if previous and (
                 moved is not None or previous != self.grid.current()
             ):
@@ -1781,41 +1780,42 @@ class Window(QMainWindow):
                 self.labels.update_run()
                 self.segments.update_run()
             return
-        selected = None
-        if self.keep_selection or preserve:
-            selected = {
-                self.grid.cards.items[row]["path"]
-                for span in self.grid.selectionModel().selection()
-                for row in range(span.top(), span.bottom() + 1)
-            }
-            self.keep_selection = False
-        self.grid.cards.replace(items)
+        model = self.grid.cards
+        selection_model = self.grid.selectionModel()
+        selected = {model.items[row]["path"] for span in selection_model.selection()
+                    for row in range(span.top(), span.bottom() + 1)}
+        current_path = previous["path"] if previous else None
+        if self.restoring:
+            current_path = self.settings.value("session/path", type=str)
+        range_path = self.grid.anchor.data(Qt.UserRole)["path"] if self.grid.anchor.isValid() else None
+        if moved:
+            current_path = moved.get(current_path, current_path)
+            range_path = moved.get(range_path, range_path)
+            selected = {moved.get(path, path) for path in selected}
+        model.replace(items)
         self.update_pack_action()
-        if self.restoring or previous:
-            path = (
-                self.settings.value("session/path", type=str)
-                if self.restoring
-                else previous["path"]
-            )
-            if moved:
-                path = moved.get(path, path)
-            for i, item in enumerate(items):
-                if item["path"] == path:
-                    self.grid.setCurrentIndex(self.grid.cards.index(i))
-                    break
-        if selected is not None:
-            selection = QItemSelection()
-            start = None
-            for row_number, item in enumerate(items):
-                if item["path"] in selected:
-                    if start is None:
-                        start = row_number
-                elif start is not None:
-                    selection.select(self.grid.cards.index(start), self.grid.cards.index(row_number - 1))
-                    start = None
-            if start is not None:
-                selection.select(self.grid.cards.index(start), self.grid.cards.index(len(items) - 1))
-            self.grid.selectionModel().select(selection, QItemSelectionModel.ClearAndSelect)
+        selection = QItemSelection()
+        first = None
+        range_index = QPersistentModelIndex()
+        for i, item in enumerate(items):
+            path = item["path"]
+            if path == current_path:
+                selection_model.setCurrentIndex(model.index(i), QItemSelectionModel.NoUpdate)
+                if self.restoring:
+                    selected.add(path)
+            if path == range_path:
+                range_index = QPersistentModelIndex(model.index(i))
+            if path in selected:
+                if first is None:
+                    first = i
+            elif first is not None:
+                selection.select(model.index(first), model.index(i - 1))
+                first = None
+        if first is not None:
+            selection.select(model.index(first), model.index(len(items) - 1))
+        selection_model.select(selection, QItemSelectionModel.ClearAndSelect)
+        if range_index.isValid():
+            self.grid.anchor = range_index
         self.selected()
         if self.restoring:
             self.restoring = False
@@ -2480,7 +2480,6 @@ class Window(QMainWindow):
                 panel.clear_filters()
             if defaults:
                 self.restore_filter_defaults()
-        self.keep_selection = True
         self.clear_face()
 
     def reset_filters(self):

@@ -525,7 +525,7 @@ class MediaGrid(QAbstractItemView):
             return
         if event.button() == Qt.LeftButton and index.isValid() and not event.modifiers():
             if self.selectionMode() == QListView.MultiSelection or self.selectionModel().isSelected(index):
-                self.press = (event.position().toPoint(), index)
+                self.press = (event.position().toPoint(), QPersistentModelIndex(index))
                 return
         super().mousePressEvent(event)
 
@@ -534,6 +534,8 @@ class MediaGrid(QAbstractItemView):
             start, index = self.press
             if (event.position().toPoint() - start).manhattanLength() >= QApplication.startDragDistance():
                 self.press = None
+                if not index.isValid():
+                    return
                 if not self.selectionModel().isSelected(index):
                     self.selectionModel().setCurrentIndex(index, QItemSelectionModel.ClearAndSelect)
                 self.startDrag(Qt.CopyAction)
@@ -544,6 +546,8 @@ class MediaGrid(QAbstractItemView):
         if self.press is not None and event.button() == Qt.LeftButton:
             _, index = self.press
             self.press = None
+            if not index.isValid():
+                return
             command = (QItemSelectionModel.Toggle if self.selectionMode() == QListView.MultiSelection
                        else QItemSelectionModel.ClearAndSelect)
             self.selectionModel().setCurrentIndex(index, command)

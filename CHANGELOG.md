@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.67.1] - 2026-12-31
+
+### Fixed
+
+- Preserved selected files, the current file and the Shift-selection anchor when grid results are refreshed, reordered or filtered.
+
 ## [0.67.0] - 2026-12-31
 
 ### Added
