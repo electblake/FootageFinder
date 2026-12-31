@@ -46,10 +46,11 @@ class DepthPanel(FilterPanel):
         }
         self.populate()
 
-    def set_filter(self, key, exclude, *, toggle=False):
+    def change_filter(self, key, exclude, *, toggle=False):
         for selected in (self.included, self.excluded):
-            selected.difference_update({k for k in selected if k != key and self.by_media[k] == self.by_media[key]})
-        super().set_filter(key, exclude, toggle=toggle)
+            selected.difference_update({k for k in selected if k != key and
+                                        self.by_media.get(k, k) == self.by_media.get(key, key)})
+        super().change_filter(key, exclude, toggle=toggle)
 
     def search_text(self, key):
         return self.index[key]["title"]

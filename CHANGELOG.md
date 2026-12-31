@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.64.0] - 2026-12-31
+
+### Added
+
+- Added Include and Exclude to the media grid’s right-click menu. Apply all detected values for one field across the selection, or pick an individual value. Hair and skin selections use the groups shown in their filter tabs.
+
+### Changed
+
+- Moved the six grid detection commands into a single Detect… submenu.
+
+### Fixed
+
+- Fixed a shutdown race that could close the catalog view while a grid update was still queued.
+
 ## [0.63.0] - 2026-12-31
 
 ### Added

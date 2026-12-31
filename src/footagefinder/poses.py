@@ -137,13 +137,13 @@ class Poses(FilterControls):
         self.invert.setEnabled(bool(self.included or self.excluded))
         self.clear.setEnabled(self.invert.isEnabled())
 
-    def set_filter(self, key, exclude, *, toggle=False):
+    def change_filter(self, key, exclude, *, toggle=False):
         # A click changes the whole visible group, including any merged selections.
-        if self.included or self.excluded:
+        if self.groups is not None and (self.included or self.excluded):
             by_pose = self.groups.by_pose
             for selected in (self.included, self.excluded):
                 selected.difference_update({k for k in selected if k != key and by_pose[k] == by_pose[key]})
-        super().set_filter(key, exclude, toggle=toggle)
+        super().change_filter(key, exclude, toggle=toggle)
 
     def caption(self, key):
         count = self.index[key]["count"]

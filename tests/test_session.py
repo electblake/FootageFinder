@@ -21,6 +21,7 @@ from PySide6.QtCore import (
     QPoint,
     QPointF,
     QSettings,
+    QSignalBlocker,
     QSize,
     Qt,
     QTimer,
@@ -1315,6 +1316,120 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(table.rowHeight(1), table.rowHeight(0))
         self.assertEqual(table.item(1, 1).toolTip(), path)
 
+    def test_grid_menu_filters_selected_detections(self):
+        from footagefinder.catalog import Target
+        from footagefinder.hair import HairSample
+        from footagefinder.skin_tones import CHART_ALIASES
+
+        self.use_local_tasks()
+        source = self.sample_library()
+        Image.new("RGB", (64, 64), "green").save(source / "4.png")
+        catalog = Catalog(self.config)
+        preview = jpeg(Image.new("RGB", (32, 32), "brown"))
+        with catalog.db:
+            for media, (shades, rgb, labels, pose) in enumerate((
+                (("1", "1.80"), (217, 182, 179), ("Hat", "Coat"), standing_pose()),
+                (("10",), (200, 143, 120), ("Hat",), raised_arm()),
+                (("1",), (200, 143, 120), ("Coat",), standing_pose()),
+            ), 1):
+                target = Target(media, source / f"{media}.jpg", 0, False)
+                box = (2, 2, 20, 20)
+                catalog.save_hair(target, (64, 64), [
+                    HairSample(box, .9, rgb, preview, 100, preview, key) for key in shades
+                ])
+                catalog.save_skin_tones(target, (64, 64), [
+                    SkinSample(rgb, .9, preview, box, preview, 100, "")
+                ])
+                for label in labels:
+                    catalog.db.execute("INSERT INTO objects VALUES(?,0,?,0.9,'[]',?)", (media, label, OBJECT_MODEL))
+                person = dict(score=.9, box=[0, 0, 80, 80], points=pose.tolist())
+                catalog.db.execute("INSERT INTO pose_frames VALUES(?,'pose',0,?)", (media, json.dumps([person])))
+        catalog.db.close()
+        w = self.open_window([str(source)])
+        grid = w.grid
+        self.wait_for(lambda: not w.scanning and grid.cards.rowCount() == 4)
+        w.hair.distance.setValue(3)
+
+        def open_menu(name):
+            row = next(i for i, item in enumerate(grid.cards.items) if item["title"] == name)
+            w.media_menu(grid.visualRect(grid.cards.index(row)).center())
+            return self.app.activePopupWidget()
+
+        def action(menu, name):
+            return next(a for a in menu.actions() if a.text() == name)
+
+        for field, panel, expected in (
+            ("Hair color", w.hair, {"1", "1.80", "10"}),
+            ("Skin tone category", w.skin_tones, {"Fair", "Tan"}),
+            ("Skin tone", w.skin_tones, {CHART_ALIASES["Fair"], CHART_ALIASES["Tan"]}),
+            ("Undertone", w.skin_tones, {"Cool", "Warm"}),
+            ("Label", w.labels, {"Hat", "Coat"}),
+        ):
+            for exclude in (False, True):
+                with self.subTest(field=field, exclude=exclude):
+                    grid.selectAll()
+                    menu = open_menu("4.png")
+                    choices = action(action(menu, "Exclude" if exclude else "Include").menu(), field).menu()
+                    choices.aboutToShow.emit()
+                    self.assertEqual(len([a for a in choices.actions() if not a.isSeparator()]), 3)
+                    emitted = QSignalSpy(panel.changed)
+                    action(choices, "All").trigger()
+                    menu.close()
+                    self.assertEqual(emitted.count(), 1)
+                    self.assertEqual(panel.excluded if exclude else panel.included, expected)
+                    self.assertFalse(w.poses.included or w.poses.excluded)
+                    self.wait_for(lambda: grid.cards.rowCount() == (1 if exclude else 3))
+                    panel.clear_filters()
+                    self.wait_for(lambda: grid.cards.rowCount() == 4)
+        grid.clearSelection()
+        menu = open_menu("4.png")
+        includes = action(menu, "Include").menu()
+        self.assertFalse({"Hair color", "Label", "Undertone"}.intersection(a.text() for a in includes.actions()))
+        menu.close()
+        menu = open_menu("1.jpg")
+        choices = action(action(menu, "Include").menu(), "Label").menu()
+        choices.aboutToShow.emit()
+        action(choices, "Hat").trigger()
+        menu.close()
+        self.wait_for(lambda: grid.cards.rowCount() == 2)
+        self.assertEqual(w.labels.included, {"Hat"})
+
+    def test_grid_detect_menu_targets(self):
+        self.use_local_tasks()
+        w = self.open_window([str(self.sample_library())])
+        grid = w.grid
+        self.wait_for(lambda: not w.scanning and grid.cards.rowCount() == 3)
+        point = grid.visualRect(grid.cards.index(2)).center()
+        panels = (w.labels, w.segments, w.hair, w.skin_tones, w.censorships, w.poses)
+        for panel in panels:
+            with QSignalBlocker(panel.detector):
+                panel.detector.clear()
+        w.media_menu(point)
+        menu = self.app.activePopupWidget()
+        self.assertNotIn("Detect…", [a.text() for a in menu.actions()])
+        menu.close()
+        for panel in panels:
+            with QSignalBlocker(panel.detector):
+                panel.detector.addItem("Enabled")
+        names = ["Labels", "Segments", "Hair Colors", "Skin Tones", "Censorships", "Poses"]
+        with patch.object(w, "scan") as scan:
+            for multiple in (False, True):
+                if multiple:
+                    grid.selectAll()
+                else:
+                    grid.setCurrentIndex(grid.cards.index(0))
+                w.media_menu(point)
+                menu = self.app.activePopupWidget()
+                detect = next(a.menu() for a in menu.actions() if a.text() == "Detect…")
+                self.assertEqual([a.text() for a in detect.actions()], names)
+                expected = [i["path"] for i in (grid.cards.items if multiple else grid.cards.items[2:3])]
+                for action, processor in zip(detect.actions(), ("objects", "objects", "hair", "skin_tones", "censorships", "poses")):
+                    action.trigger()
+                    self.assertEqual(scan.call_args.args[2], {processor})
+                    self.assertEqual(scan.call_args.kwargs["selected"], expected)
+                    self.assertEqual(scan.call_args.kwargs.get("segments", False), action.text() == "Segments")
+                menu.close()
+
     def test_file_drag_menu(self):
         self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
@@ -1327,6 +1442,9 @@ class SessionTest(unittest.TestCase):
         w = self.open_window([str(source)])
         grid = w.grid
         self.wait_for(lambda: not w.scanning and grid.cards.rowCount() == 3)
+        # The row-based clicks below expect filename order; Default keeps catalog order.
+        w.restore_order()
+        self.wait_for(lambda: [Path(item["path"]) for item in grid.cards.items] == paths)
         clip = QApplication.clipboard()
         for mode in (False, True):
             grid.set_select_mode(mode)

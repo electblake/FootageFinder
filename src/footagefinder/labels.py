@@ -105,6 +105,15 @@ class FilterControls(QWidget):
         self.set_filter(label, exclude, toggle=True)
 
     def set_filter(self, label, exclude, *, toggle=False):
+        self.change_filter(label, exclude, toggle=toggle)
+        self.apply_filters()
+
+    def set_filters(self, labels, exclude):
+        for label in labels:
+            self.change_filter(label, exclude)
+        self.apply_filters()
+
+    def change_filter(self, label, exclude, *, toggle=False):
         target, other = (
             (self.excluded, self.included)
             if exclude
@@ -115,7 +124,6 @@ class FilterControls(QWidget):
             target.remove(label)
         else:
             target.add(label)
-        self.apply_filters()
 
     def swap(self):
         self.included, self.excluded = self.excluded, self.included
@@ -456,7 +464,7 @@ class GroupedShadeFilters(YoloFilters):
                 self.included.update(group)
         return before != (self.included, self.excluded)
 
-    def set_filter(self, label, exclude, *, toggle=False):
+    def change_filter(self, label, exclude, *, toggle=False):
         rep = self.representative.get(label, label)
         members = self.members.get(rep, (label,))
         target, other = (self.excluded, self.included) if exclude else (self.included, self.excluded)
@@ -465,7 +473,6 @@ class GroupedShadeFilters(YoloFilters):
             target.difference_update(members)
         else:
             target.update(members)
-        self.apply_filters()
 
 
 class Labels(YoloFilters):

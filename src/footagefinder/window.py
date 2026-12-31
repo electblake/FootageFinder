@@ -1,5 +1,6 @@
 from contextlib import ExitStack
-from collections import Counter
+from collections import Counter, defaultdict
+from functools import partial
 from os.path import dirname
 from pathlib import Path
 from subprocess import Popen
@@ -270,7 +271,8 @@ class Window(QMainWindow):
         self.indexer.packed.connect(self.pack_finished)
         self.queryRequested.connect(self.worker.search)
         self.closing.connect(self.indexer.close)
-        self.closing.connect(self.worker.close)
+        # Drain the indexer's queued view updates before closing the view database.
+        self.indexer.thread().finished.connect(self.worker.close)
         for owner in (self.indexer, self.worker):
             owner.grouping.connect(self.group_started)
             owner.grouped_count.connect(self.group_finished)
@@ -2105,35 +2107,112 @@ class Window(QMainWindow):
         selection = self.grid.selectionModel()
         if not selection.isSelected(index):
             selection.setCurrentIndex(index, QItemSelectionModel.ClearAndSelect)
-        paths = list(map(str, self.grid.cards.paths(selection.selectedIndexes())))
+        indexes = selection.selectedIndexes()
+        paths = list(map(str, self.grid.cards.paths(indexes)))
         title = "Delete Files" if len(paths) == 1 else f"Delete Files ({len(paths)})"
         menu = QMenu(self.grid)
         menu.addAction(title, lambda: self.delete_files(paths)).setEnabled(not self.packing)
         menu.addAction("Copy files", self.grid.copy_files)
         menu.addAction("Copy file paths", lambda: QApplication.clipboard().setText("\n".join(paths)))
         menu.addAction(self.pack_action)
+        self.add_grid_filters(menu, (self.grid.cards.items[i.row()] for i in indexes))
+        detect = QMenu("Detect…", menu)
         if not self.packing and self.labels.detector.count():
-            menu.addAction("Detect Labels", lambda: self.scan(
+            detect.addAction("Labels", lambda: self.scan(
                 "Label detection", "Detecting labels", {"objects"}, selected=paths
             ))
         if not self.packing and self.segments.detector.count():
-            menu.addAction("Detect Segments", lambda: self.run_segments(paths))
+            detect.addAction("Segments", lambda: self.run_segments(paths))
         if not self.packing and self.hair.detector.count():
-            menu.addAction("Detect Hair Colors", lambda: self.run_hair(paths))
+            detect.addAction("Hair Colors", lambda: self.run_hair(paths))
         if not self.packing and self.skin_tones.detector.count():
-            menu.addAction("Detect Skin Tones", lambda: self.run_skin_tones(paths))
+            detect.addAction("Skin Tones", lambda: self.run_skin_tones(paths))
         if not self.packing and self.censorships.detector.count():
-            menu.addAction("Detect Censorships", lambda: self.run_censorships(paths))
+            detect.addAction("Censorships", lambda: self.run_censorships(paths))
         if not self.packing and self.poses.detector.count():
-            menu.addAction("Detect Poses", lambda: self.scan(
+            detect.addAction("Poses", lambda: self.scan(
                 "Pose detection", "Detecting poses", {"poses"}, selected=paths
             ))
+        if not detect.isEmpty():
+            menu.addMenu(detect)
         path = str(Path(index.data(Qt.UserRole)["path"]).absolute())
         menu.addAction(
             "Reveal in File Explorer", lambda: Popen(["explorer.exe", "/select,", path])
         )
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.grid.viewport().mapToGlobal(position))
+
+    def grid_filter_values(self, item):
+        for sample in item["hair"]:
+            key = self.hair.representative.get(sample["shade"], sample["shade"])
+            yield "Hair color", self.hair, key, self.hair.shade_name(key)
+        for match in item["skin_tones"]:
+            category, tone, undertone = MATCH_OPTIONS[match]
+            tone = self.skin_tones.representative.get(tone, tone)
+            for field, key in (("Skin tone category", category), ("Skin tone", tone), ("Undertone", undertone)):
+                yield field, self.skin_tones, key, key
+        for face in item["faces"]:
+            yield "Identity", self.casting_panel, face["person"], face["title"]
+        for key in item["detections"]:
+            yield "Label", self.labels, key, key
+        for key in item["segments"].get(self.segments.detector.currentData(), ()):
+            if not self.segments.ignore.isChecked() or not self.segments.ignored(key):
+                yield "Segment", self.segments, key, self.segments.search_text(key)
+        for key in self.color_filters.group_keys(item["color_keys"]):
+            yield "Color", self.color_filters, key, key
+        groups = self.poses.groups
+        for key, pose in item["poses"].items():
+            name = f"{Path(item['path']).name} · Pose {pose['number']} · {pose['seconds']:g} s"
+            if groups is None:
+                yield "Pose", self.poses, key, name
+            elif key in groups.by_pose:
+                yield "Pose", self.poses, groups.by_pose[key], name
+        media = item["media"]
+        if item["depth_profile"] is not None:
+            key = str(media)
+            rep = self.depth.by_media.get(key, key)
+            yield "Depth", self.depth, rep, Path(item["path"]).name
+        for key, matches in self.audio.matches.items():
+            if media in matches:
+                yield "Audio", self.audio, key, key
+        for key in self.overlays.best.get(media, ()):
+            if media in self.overlays.matches[key]:
+                yield "Overlay", self.overlays, key, self.overlays.names[key]
+        for key, score in item["censorships"].get(self.censorships.detector.currentData(), {}).items():
+            if score >= self.censorships.confidence.value() / 100:
+                yield "Censorship", self.censorships, key, key
+
+    def add_grid_filters(self, menu, items):
+        fields = defaultdict(dict)
+        for item in items:
+            for field, panel, key, title in self.grid_filter_values(item):
+                fields[field, panel][key] = title
+        if not fields:
+            return
+        for action, exclude in (("Include", False), ("Exclude", True)):
+            submenu = menu.addMenu(action)
+            for (field, panel), values in sorted(fields.items(), key=lambda pair: pair[0][0]):
+                apply = partial(self.apply_grid_filter, panel, exclude)
+                if len(values) == 1:
+                    submenu.addAction(field, partial(apply, tuple(values)))
+                else:
+                    choices = submenu.addMenu(field)
+                    choices.addAction("All", partial(apply, tuple(values)))
+                    choices.aboutToShow.connect(partial(self.populate_grid_choices, choices, values, apply))
+
+    @staticmethod
+    def populate_grid_choices(menu, values, apply):
+        if len(menu.actions()) == 1:
+            menu.addSeparator()
+            for key, title in sorted(values.items(), key=lambda pair: pair[1].casefold()):
+                menu.addAction(title.replace("&", "&&"), partial(apply, (key,)))
+
+    def apply_grid_filter(self, panel, exclude, keys):
+        if panel is self.casting_panel:
+            people = set(keys)
+            self.set_identity_filters([i for i in self.identities if i["person"] in people], exclude)
+        else:
+            panel.set_filters(keys, exclude)
 
     def delete_files(self, paths):
         if self.delete_job is not None and self.delete_job.ending:
@@ -2270,6 +2349,9 @@ class Window(QMainWindow):
         self.set_identity_filter(item, True, toggle=True)
 
     def set_identity_filter(self, item, exclude, *, toggle=False):
+        self.set_identity_filters([item], exclude, toggle=toggle)
+
+    def set_identity_filters(self, items, exclude, *, toggle=False):
         self.expand_match()
         if self.all_identities is not None:
             anchors = (
@@ -2280,13 +2362,13 @@ class Window(QMainWindow):
         if not exclude:
             self.face = None
         target = self.excluded_faces if exclude else self.included_faces
-        selected = item["person"] in self.people_for(target)
+        selected = self.people_for(target) if toggle else set()
+        people = {item["person"] for item in items}
         for anchors in (self.included_faces, self.excluded_faces):
             anchors.difference_update(
-                {i for i in anchors if self.face_by_id[i]["person"] == item["person"]}
+                {i for i in anchors if self.face_by_id[i]["person"] in people}
             )
-        if not toggle or not selected:
-            target.add(item["id"])
+        target.update(item["id"] for item in items if item["person"] not in selected)
         self.apply_cast()
 
     def apply_cast(self):
