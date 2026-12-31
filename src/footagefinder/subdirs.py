@@ -1,25 +1,12 @@
-import os
-from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QModelIndex, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QModelIndex, QSize, Qt, Signal
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QStyle, QVBoxLayout
 
 from .labels import FilterControls, FilterList, FilterModel
 from .file_drag import COPY, LINK, MOVE
 from .themes import compact
-
-
-def group_subdirs(roots):
-    groups = defaultdict(list)
-    for root in roots:
-        with os.scandir(root) as entries:
-            for entry in entries:
-                if entry.is_dir(follow_symlinks=False):
-                    groups[entry.name.casefold()].append(Path(entry.path))
-    return dict(groups)
 
 
 class SubdirModel(FilterModel):
@@ -105,8 +92,6 @@ class Subdirs(FilterControls):
     def __init__(self):
         super().__init__()
         self.groups = {}
-        self.poll = QTimer(self, interval=25)
-        self.poll.timeout.connect(self.finish)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(3)
@@ -153,21 +138,6 @@ class Subdirs(FilterControls):
         height = self.list.fontMetrics().height() + 6
         self.list.setGridSize(QSize(width // columns, height))
         self.list.setFixedHeight(rows * height + frame)
-
-    def scan(self, roots):
-        self.poll.stop()
-        if roots:
-            pool = ThreadPoolExecutor(max_workers=1)
-            self.pending = pool.submit(group_subdirs, roots)
-            pool.shutdown(wait=False)
-            self.poll.start()
-        elif self.groups or self.included or self.excluded:
-            self.set_groups({})
-
-    def finish(self):
-        if self.pending.done():
-            self.poll.stop()
-            self.set_groups(self.pending.result())
 
     def set_groups(self, groups):
         self.model.beginResetModel()

@@ -185,8 +185,8 @@ def row(layout, *widgets):
 
 
 class Window(QMainWindow):
-    restoreRequested = Signal(object, object, int)
-    purgeRequested = Signal(object, object, object, int)
+    restoreRequested = Signal(object, object, int, float)
+    purgeRequested = Signal(object, object, object, int, float)
     packRequested = Signal(object, object, object)
     publishPack = Signal()
     deleteRequested = Signal(object, object)
@@ -265,7 +265,6 @@ class Window(QMainWindow):
         self.scanning = False
         self.pending_display_data = False
         self.manual = {}
-        self.pending_refresh = None
         self.scan_job = None
         self.last_query = None
         self.empty_grid_anchor = None
@@ -355,8 +354,7 @@ class Window(QMainWindow):
         if self.settings is not None:
             self.sources.scan_threads.valueChanged.connect(self.save_scan_threads)
         self.sources.changed.connect(self.sources_changed)
-        self.sources.recursive_changed.connect(lambda: self.load_media(queue_refresh=True))
-        self.sources.images_changed.connect(lambda: self.load_media(queue_refresh=True))
+        self.sources.recursive_changed.connect(self.sources_changed)
         self.purgeRequested.connect(self.indexer.purge_folders)
         self.sources.purge_requested.connect(self.restore_sources)
         self.sources.auto_faces.setChecked(self.preference("autoDetectFaces", False))
@@ -364,7 +362,9 @@ class Window(QMainWindow):
         self.sources.auto_poses.setChecked(self.preference("autoDetectPoses", False))
         self.sources.refresh_media.clicked.connect(self.load_media)
         self.indexer.folder_totals.connect(self.sources.set_totals)
+        self.indexer.folder_totals.connect(self.update_subdirs)
         self.indexer.disk_discovered.connect(self.sources.update_disk_counts)
+        self.indexer.disk_discovered.connect(self.update_subdirs)
         self.sources.rescan_requested.connect(lambda roots: self.load_media(refresh_roots=roots))
         self.activity.cancel.clicked.connect(self.stop_scan)
         self.activity.controlled.connect(self.control_scan)
@@ -397,7 +397,7 @@ class Window(QMainWindow):
             "Swap included and excluded subdirs, identities, skin tones, labels, segments, censorships, audio, overlays, poses, colors, groups and quality filters"
         )
         self.grid = MediaGrid()
-        self.grid.moved.connect(self.load_media)
+        self.grid.moved.connect(self.sources_changed)
         self.display.currentTextChanged.connect(self.grid.set_layout)
         self.display.setCurrentText(self.preference("media/display", "Grid"))
         self.select_mode = QCheckBox("Select")
@@ -746,32 +746,26 @@ class Window(QMainWindow):
                     controls.remember(self.settings, name)
         self.selected()
         self.show_cast()
-        if roots:
-            self.load_media()
-        elif saved_folders:
+        if roots or saved_folders:
             self.restore_sources()
 
     def restore_sources(self, removed=()):
+        if self.restore_job is not None:
+            self.activity.finish(self.restore_job, "Superseded")
         self.stop = Event()
         self.pending_display_data = False
         self.scan_roots = self.sources.enabled_roots()
         self.restore_job = self.activity.observe("Catalog restore", "Opening saved catalog")
         if removed:
-            self.purgeRequested.emit(removed, self.scan_roots, self.stop, self.distance.value())
+            self.purgeRequested.emit(removed, self.scan_roots, self.stop, self.distance.value(), self.applied_confidence)
         else:
-            self.restoreRequested.emit(self.scan_roots, self.stop, self.distance.value())
+            self.restoreRequested.emit(self.scan_roots, self.stop, self.distance.value(), self.applied_confidence)
 
     def catalog_restored(self, stop, paths):
         if stop is not self.stop:
             return
         self.sources.refresh_history()
-        groups = {}
-        for root in self.sources.subdir_roots():
-            children = {root / p.relative_to(root).parts[0] for p in paths
-                        if root in p.parents and root != p.parent}
-            for child in sorted(children):
-                groups.setdefault(child.name.casefold(), []).append(child)
-        self.subdirs.set_groups(groups)
+        self.update_subdirs()
         self.restore_job.task.stage = "Loading saved media"
         self.activity.update_task(self.restore_job, 0, len(paths))
 
@@ -1095,23 +1089,48 @@ class Window(QMainWindow):
         self.activity.display()
 
     def update_subdirs(self):
-        self.subdirs.scan(self.sources.subdir_roots())
+        roots = self.sources.subdir_roots()
+        if not roots:
+            if self.subdirs.groups:
+                self.subdirs.set_groups({})
+            return
+        directories = set()
+        for column in (self.sources.TOTAL, self.sources.DISK):
+            if column in self.sources.counts:
+                directories.update(self.sources.counts[column][0])
+        groups = {}
+        for root in roots:
+            children = {root / folder.relative_to(root).parts[0] for folder in directories if root in folder.parents}
+            for child in sorted(children):
+                groups.setdefault(child.name.casefold(), []).append(child)
+        if groups != self.subdirs.groups:
+            self.subdirs.set_groups(groups)
 
     def sources_changed(self):
-        self.load_media()
-        # Hide removed paths immediately, while discovery runs in the indexer.
-        items = [
-            item for item in self.grid.cards.items
-            if in_sources(Path(item["path"]), self.scan_roots)
-        ]
-        if len(items) != self.grid.cards.rowCount():
-            self.display_items(items, preserve=True)
+        roots = self.sources.enabled_roots()
+        directories = {}
+        visible = []
+        for item in self.grid.cards.items:
+            directory = dirname(item["path"])
+            if directory not in directories:
+                directories[directory] = in_sources(Path(item["path"]), roots)
+            if directories[directory]:
+                visible.append(item)
+        if len(visible) != self.grid.cards.rowCount():
+            self.display_items(visible, preserve=True)
+        self.update_subdirs()
+        if self.scanning:
+            self.scan_roots = roots
+            self.indexer.request_browse(self.stop, self.scan_roots)
+            self.updateDisplayRequested.emit(self.stop)
+        else:
+            self.restore_sources()
 
     def update_auto_detectors(self):
         for key, panel in self.auto_panels.items():
             self.sources.auto_detectors[key].setEnabled(panel.run_all.isEnabled())
 
-    def load_media(self, *, refresh_roots=None, queue_refresh=False):
+    def load_media(self, *, refresh_roots=None):
         processors = {key for key, check in self.sources.auto_detectors.items()
                       if check.isEnabled() and check.isChecked()}
         if self.sources.auto_faces.isChecked():
@@ -1121,7 +1140,7 @@ class Window(QMainWindow):
         if self.poses.detector.count() and self.sources.auto_poses.isChecked():
             processors.add("poses")
         self.scan("Media refresh", "Loading media", processors, missing_only=True,
-                  refresh_roots=refresh_roots, queue_refresh=queue_refresh)
+                  refresh_roots=refresh_roots)
 
     def run_faces(self, selected=()):
         self.applied_confidence = self.face_confidence.value()
@@ -1185,7 +1204,7 @@ class Window(QMainWindow):
         self.audio.manage.setEnabled(not active)
 
     def scan(self, task, action, processors, *, missing_only=False, selected=(), segments=False,
-             refresh_roots=None, queue_refresh=False):
+             refresh_roots=None):
         panel = self.segments if segments else self.labels
         model = panel.detector.currentData() if "objects" in processors else None
         pose_model = self.poses.detector.currentData() if "poses" in processors else None
@@ -1225,19 +1244,6 @@ class Window(QMainWindow):
             self.dispatch()
             return
 
-        if queue_refresh:
-            if self.pending_refresh is None:
-                self.pending_refresh = ScanJob(request)
-                self.activity.begin(self.pending_refresh)
-            else:
-                self.pending_refresh.batches[0] = request
-            self.dispatch()
-            return
-
-        if self.pending_refresh is not None and refresh_roots is None:
-            self.activity.finish(self.pending_refresh, "Superseded")
-            self.pending_refresh = None
-        # A source change invalidates requests captured under the previous scope.
         if self.scanning:
             self.scan_trace(f"superseded by={task!r}")
             self.stop.set()
@@ -1258,10 +1264,6 @@ class Window(QMainWindow):
             if not job.paused:
                 self.start_scan(job)
                 return
-        if self.pending_refresh is not None and not self.pending_refresh.paused:
-            job, self.pending_refresh = self.pending_refresh, None
-            self.start_scan(job)
-            return
         self.update_pack_action()
 
     def start_scan(self, job):
@@ -1286,6 +1288,7 @@ class Window(QMainWindow):
         self.task = request.name
         self.action = request.action
         self.scan_trace = Trace(self.activity, self.task)
+        job.publish_cached_view = self.active is not self.stop or self.last_query is None
         self.stop.set()
         self.stop = Event()
         job.suspended = False
@@ -1307,7 +1310,7 @@ class Window(QMainWindow):
         self.sample_rate = LoadRate()
         job.task.step_rate = ""
         self.pack_action.setEnabled(False)
-        self.scan_roots = request.roots
+        self.scan_roots = job.view_roots = self.sources.enabled_roots()
         self.update_subdirs()
         discovery_roots = request.roots if request.refresh_roots is None else request.refresh_roots
         self.scan_trace(
@@ -1323,9 +1326,6 @@ class Window(QMainWindow):
         self.scanRequested.emit(request, self.stop, job)
 
     def stop_scan(self):
-        if self.request.missing_only and self.pending_refresh is not None:
-            self.activity.finish(self.pending_refresh, "Stopped")
-            self.pending_refresh = None
         self.scan_job.stop()
         self.activity.display()
         self.control_scan(self.scan_job)
@@ -1339,8 +1339,6 @@ class Window(QMainWindow):
             if isinstance(job, ScanJob):
                 if job.ending:
                     self.activity.finish(job)
-                    if job is self.pending_refresh:
-                        self.pending_refresh = None
                     self.manual = {k: v for k, v in self.manual.items() if v is not job}
                 self.dispatch()
             return
@@ -1608,7 +1606,7 @@ class Window(QMainWindow):
         self.updateDisplayRequested.emit(self.stop)
 
     def refresh(self, *, from_batch=False):
-        if self.ready and not (self.restoring and self.subdirs.poll.isActive()):
+        if self.ready:
             self.update_filter_tabs()
             self.update_preview_filters()
             if self.scanning and not from_batch:

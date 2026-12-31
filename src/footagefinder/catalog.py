@@ -512,6 +512,8 @@ def discover_listing(roots, stop, progress=None, workers=1):
             stat = entry.stat()
             listing.setdefault(directory, []).append((entry.name, stat.st_size, stat.st_mtime_ns))
             count += 1
+        for folder in visited:
+            listing.setdefault(folder, [])
         if progress:
             report(root)
         return listing

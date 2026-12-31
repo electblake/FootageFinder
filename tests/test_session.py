@@ -104,7 +104,7 @@ class SessionTest(unittest.TestCase):
         manager = self.enterContext(patch("footagefinder.workers.ScanManager"))
         manager.return_value.tasks.side_effect = ScanTasks
 
-    def open_window(self, folders):
+    def open_window(self, folders, *, refresh=True):
         window = Window(folders, data=self.config, config=self.config)
         # Drop the native widget tree after the test's window.close cleanups.
         self.addCleanup(self.app.sendPostedEvents, window, QEvent.Type.DeferredDelete)
@@ -112,6 +112,8 @@ class SessionTest(unittest.TestCase):
         self.addCleanup(window.close)
         window.setAttribute(Qt.WA_DontShowOnScreen)
         window.show()
+        if folders and refresh:
+            window.sources.refresh_media.click()
         self.wait_for(lambda: window.last_query is not None)
         self.app.processEvents()
         self.assertTrue(window.ready)
@@ -264,6 +266,7 @@ class SessionTest(unittest.TestCase):
             shutil.copyfile(DATA / OBJECT_MODEL, root / OBJECT_MODEL)
             window = Window([str(source)], data=root, config=config, no_profile=True)
             self.addCleanup(window.close)
+            window.sources.refresh_media.click()
             self.wait_for(lambda: len(window.grid.cards.items) == 1)
             self.assertEqual(window.sources.frame_count.value(), 1)
             self.assertEqual(window.sources.folders(), [str(source)])
@@ -1066,7 +1069,7 @@ class SessionTest(unittest.TestCase):
         parent, nested = panel.source_items()
         header = panel.roots.header()
         self.assertEqual(header.visualIndex(panel.IMAGES) + 1, header.visualIndex(panel.SUBDIRS))
-        self.wait_for(lambda: not w.scanning)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
         photo.save(root / "skipped.png")
         photo.save(child / "included.png")
         write_clip(root / "clip.mp4")
@@ -1078,6 +1081,8 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(parent.text(panel.IMAGES), "✓")
         panel.set_folder_option([parent], panel.IMAGES, Qt.Unchecked)
         self.assertEqual(parent.checkState(panel.IMAGES), Qt.Unchecked)
+        self.assertEqual(w.grid.cards.rowCount(), 1)
+        w.sources.refresh_media.click()
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
         self.assertEqual({Path(item["path"]).name for item in w.grid.cards.items},
                          {"indexed.png", "included.png", "clip.mp4"})
@@ -1089,6 +1094,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(parent.checkState(panel.IMAGES), Qt.Unchecked)
         self.assertEqual(nested.checkState(panel.IMAGES), Qt.Checked)
         parent.setCheckState(panel.IMAGES, Qt.Checked)
+        reopened.sources.refresh_media.click()
         self.wait_for(lambda: not reopened.scanning and reopened.grid.cards.rowCount() == 4)
 
     def test_source_option_symbols_and_bulk_menu(self):
@@ -1211,6 +1217,9 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(changes.count(), 1)
         self.assertEqual(w.sources.folders(), [str(first), str(second), str(third)])
         self.assertEqual(w.scan_roots, {first: True, second: False, third: False})
+        self.assertFalse(w.scanning)
+        self.assertEqual(w.grid.cards.rowCount(), 0)
+        w.sources.refresh_media.click()
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
         mime.setUrls([QUrl.fromLocalFile(str(photo)), QUrl("https://example.org/")])
         event = QDragEnterEvent(*args)
@@ -2361,7 +2370,7 @@ class SessionTest(unittest.TestCase):
         self.addCleanup(second.close)
         self.assertEqual(second.sources.scan_threads.value(), 15)
 
-    def test_cached_grid_before_discovery_on_startup_and_add(self):
+    def test_startup_and_added_sources_only_browse_the_catalog(self):
         self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
         first, second = self.config / "first", self.config / "second"
@@ -2388,12 +2397,14 @@ class SessionTest(unittest.TestCase):
             return {Path(item["path"]) for item in w.grid.cards.items}
 
         with patch("footagefinder.catalog.discover_listing", blocked_read):
-            w = self.open_window([str(first)])
+            w = self.open_window([str(first)], refresh=False)
             self.addCleanup(w.close)
             self.addCleanup(release.set)
-            self.wait_for(started.is_set)
-            self.assertTrue(w.scanning)
+            self.assertFalse(started.is_set())
+            self.assertFalse(w.scanning)
             self.assertEqual(visible(), {first / "red.png", first / "blue.png"})
+            w.sources.refresh_media.click()
+            self.wait_for(started.is_set)
             release.set()
             self.wait_for(lambda: not w.scanning and visible() == {first / "blue.png"})
 
@@ -2403,14 +2414,54 @@ class SessionTest(unittest.TestCase):
                 "footagefinder.sources.QFileDialog.getExistingDirectory", return_value=str(second)
             ):
                 w.add_source.trigger()
-            self.wait_for(lambda: started.is_set() and len(visible()) == 3)
-            self.assertTrue(w.scanning)
+            self.wait_for(lambda: len(visible()) == 3)
+            self.assertFalse(started.is_set())
+            self.assertFalse(w.scanning)
             remaining = {first / "blue.png", second / "blue.png"}
             self.assertEqual(visible(), remaining | {second / "red.png"})
+            w.sources.refresh_media.click()
+            self.wait_for(started.is_set)
             release.set()
             self.wait_for(lambda: not w.scanning and visible() == remaining)
 
-    def test_bulk_recursive_changes_wait_for_running_scan(self):
+    def test_source_browsing_and_manual_detection_do_not_discover_media(self):
+        self.use_local_tasks()
+        cached = self.sample_library()
+        fresh = self.config / "fresh"
+        fresh.mkdir()
+        Image.new("RGB", (64, 64), "red").save(fresh / "new.png")
+        with patch.object(ScanTasks, "discover", autospec=True, side_effect=ScanTasks.discover) as discover:
+            w = self.open_window([str(cached)], refresh=False)
+            scans = QSignalSpy(w.scanRequested)
+            w.sources.auto_faces.setChecked(True)
+            w.sources.add_folders([str(fresh)])
+            rows = list(w.sources.source_items())
+            for state in (Qt.Unchecked, Qt.Checked, Qt.Unchecked):
+                w.sources.set_folder_option(rows, w.sources.RECURSIVE, state)
+                w.sources.set_folder_option(rows, w.sources.SUBDIRS, state)
+            rows[0].setCheckState(w.sources.ENABLED, Qt.Unchecked)
+            self.wait_for(lambda: w.restore_job is None and w.grid.cards.rowCount() == 0)
+            rows[0].setCheckState(w.sources.ENABLED, Qt.Checked)
+            self.wait_for(lambda: w.restore_job is None and w.grid.cards.rowCount() == 3)
+            w.grid.moved.emit()
+            w.sources.show_all.click()
+            w.update_display.click()
+            self.wait_for(lambda: w.restore_job is None)
+            self.assertEqual(scans.count(), 0)
+            w.close()
+            restored = self.open_window([])
+            self.assertEqual(restored.grid.cards.rowCount(), 3)
+            with patch("footagefinder.catalog.Models") as models:
+                models.return_value.faces.return_value = []
+                restored.run_casting.click()
+                self.wait_for(lambda: not restored.scanning)
+                self.assertEqual(models.return_value.faces.call_count, 3)
+                discover.assert_not_called()
+                restored.sources.refresh_media.click()
+                self.wait_for(lambda: not restored.scanning and restored.grid.cards.rowCount() == 4)
+                self.assertEqual(discover.call_count, 1)
+
+    def test_bulk_recursive_changes_apply_to_next_manual_scan(self):
         self.use_local_tasks()
         source = self.sample_library()
         other = source.parent / "other"
@@ -2440,14 +2491,17 @@ class SessionTest(unittest.TestCase):
             menu = self.app.activePopupWidget()
             next(a for a in menu.actions() if a.text() == "Disable Recursive").trigger()
             menu.close()
-            pending = w.pending_refresh
-            self.assertIsNotNone(pending)
             self.assertTrue(all(row.checkState(panel.RECURSIVE) == Qt.Unchecked for row in rows))
+            self.wait_for(lambda: all(item["title"] != "nested.png" for item in w.grid.cards.items))
             rows[1].setCheckState(panel.RECURSIVE, Qt.Checked)
-            self.assertIs(w.pending_refresh, pending)
+            self.wait_for(lambda: any(item["title"] == "nested.png" for item in w.grid.cards.items))
+            self.assertFalse(release.is_set())
             self.assertIs(w.scan_job, active)
             self.assertFalse(w.stop.is_set())
             release.set()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(len(calls), 1)
+            w.sources.refresh_media.click()
             self.wait_for(lambda: len(calls) == 2 and not w.scanning)
         self.assertEqual(calls[-1], {source: False, other: True})
         self.wait_for(lambda: any(item["title"] == "nested.png" for item in w.grid.cards.items))
@@ -2477,16 +2531,14 @@ class SessionTest(unittest.TestCase):
             w = Window([str(source)], data=self.config, config=self.config)
             self.addCleanup(w.close)
             self.addCleanup(release.set)
+            w.sources.refresh_media.click()
             self.wait_for(lambda: started.is_set() and w.grid.cards.rowCount() == 1)
             self.assertTrue(w.scanning)
             w.grid.setCurrentIndex(w.grid.cards.index(0))
             self.assertTrue(w.sources.stop.isEnabled())
             self.wait_for(lambda: "Folders 1 · Media files 0" in w.activity.status.text())
-            w.load_media(queue_refresh=True)
-            self.assertIsNotNone(w.pending_refresh)
             started_stop = monotonic()
             w.sources.stop.click()
-            self.assertIsNone(w.pending_refresh)
             self.assertFalse(w.activity.cancel.isEnabled())
             self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
             self.assertLess(monotonic() - started_stop, 2)
@@ -3053,7 +3105,7 @@ os._exit(9)
         dock = w.activity
         self.assertEqual(w.windowTitle(), f"FootageFinder v{version('footagefinder')}")
         self.assertEqual(w.dockWidgetArea(dock), Qt.BottomDockWidgetArea)
-        self.assertEqual(w.findChildren(QProgressBar), [dock.bar])
+        self.assertEqual([bar for bar in w.findChildren(QProgressBar) if bar.isVisible()], [dock.bar])
         self.assertEqual(dock.bar.text(), "0 / 0")
         output = dock.output.toPlainText()
         self.assertIn(f"Media refresh id={w.scan_trace.id} start sources=1", output)
@@ -3368,7 +3420,8 @@ os._exit(9)
         self.assertEqual(scans.count(), 0)
         previous.setCheckState(w.sources.ENABLED, Qt.Checked)
         self.wait_for(lambda: not w.scanning)
-        self.assertIn(empty, w.request.video_only)
+        self.assertIn(empty, w.sources.video_only)
+        self.assertEqual(scans.count(), 0)
         w.sources.show_all.click()
         self.assertCountEqual(w.sources.folders(), [str(source), str(empty), str(disabled)])
         self.assertEqual(w.sources.roots.topLevelItemCount(), 3)
@@ -3496,7 +3549,7 @@ os._exit(9)
         item = next(i for i in panel.source_items() if Path(i.text(panel.FOLDER)) == source)
         panel.roots.setCurrentItem(item)
         panel.remove_folder()
-        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 1)
+        self.wait_for(lambda: w.restore_job is None and w.grid.cards.rowCount() == 1)
         item = next(i for i in panel.all_rows() if Path(i.text(panel.FOLDER)) == source)
         point = panel.roots.visualItemRect(item).center()
         for answer in (QMessageBox.Cancel, QMessageBox.Yes):
@@ -3568,14 +3621,8 @@ os._exit(9)
             self.assertIn(f"processors=['objects'] model={OBJECT_MODEL!r}", log)
             self.assertIn("result=updated index_ms=", log)
             detection_log = log.split(f"Label detection id={w.scan_trace.id} start", 1)[1]
-            catalog_ids = {Path(item["path"]).name: item["media"] for item in w.grid.cards.items}
-            starts = [line for line in detection_log.splitlines() if "index start files=" in line]
-            self.assertTrue(starts)
-            for line in starts:
-                for entry in json.loads(line.split("media=", 1)[1].rsplit(" run_ms=", 1)[0]):
-                    self.assertEqual(entry["media_id"], catalog_ids[entry["filename"]])
-                    self.assertNotIn("path", entry)
-            self.assertRegex(detection_log, r"ext=\.png dimensions=96x96 media_id=\d+ filename=red\.png")
+            self.assertNotIn("index start files=", detection_log)
+            self.assertNotIn("discovery files=", detection_log)
             self.assertNotIn(str(source), detection_log)
             dimension_probe.assert_not_called()
             models.return_value.faces.assert_not_called()
@@ -4844,6 +4891,7 @@ os._exit(9)
 
         with patch("footagefinder.catalog.image_preview", side_effect=preview) as prepare:
             w.sources.add_folders([str(source)])
+            w.sources.refresh_media.click()
             self.assertTrue(w.sources.stop.isEnabled())
             self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
             self.assertEqual(prepare.call_count, 3)
@@ -4897,8 +4945,7 @@ os._exit(9)
             w.kind.setCurrentText(kind)
             if kind == "Image":
                 folder.setCheckState(w.sources.IMAGES, Qt.Checked)
-            else:
-                w.load_media()
+            w.load_media()
             self.wait_for(lambda: not w.scanning and [i["path"] for i in w.grid.cards.items] == [str(path)])
             self.assertEqual([call.args[1] for call in probe.call_args_list], [path])
             self.assertEqual([call.args[1] for call in digest.call_args_list], [path])
@@ -5137,6 +5184,7 @@ os._exit(9)
         self.addCleanup(window.close)
         window.sources.scan_threads.setValue(3)
         window.sources.add_folders([str(source)])
+        window.sources.refresh_media.click()
         self.wait_for(lambda: not window.scanning and window.grid.cards.rowCount() == 2)
         self.assertIn(f"Failed {invalid.name}", window.activity.output.toPlainText())
         log = window.activity.output.toPlainText()

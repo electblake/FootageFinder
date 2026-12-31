@@ -353,7 +353,7 @@ class LibraryTest(unittest.TestCase):
         with patch("footagefinder.catalog.os.scandir", wraps=os.scandir) as scan:
             listing = discover_listing(roots, Event(), lambda *pos: positions.append(pos), workers=4)
         self.assertCountEqual([call.args[0] for call in scan.call_args_list], [parent, child, other])
-        self.assertEqual(listing, {f.parent: [(f.name, 5, f.stat().st_mtime_ns)] for f in files})
+        self.assertEqual(listing, {parent: []} | {f.parent: [(f.name, 5, f.stat().st_mtime_ns)] for f in files})
         self.assertEqual(positions[-1][1:], (3, 2))
 
     def test_visual_neighbors_match_dbscan_and_exact_greedy_order(self):

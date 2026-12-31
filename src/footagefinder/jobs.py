@@ -181,6 +181,8 @@ class ScanJob(Job):
         super().__init__(request.name, background=not request.missing_only)
         self.batches = deque()
         self.sample_queue = None
+        self.view_roots = request.roots
+        self.publish_cached_view = True
         self.paused_samples = None
         self.append(request)
 

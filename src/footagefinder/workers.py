@@ -92,6 +92,7 @@ class Indexer(QObject):
         self.processing = False
         self.display_request_lock = Lock()
         self.display_request_stop = None
+        self.browse_request = None
         self.view_deferred = False
         self.deferred_paths = set()
         self.published_scope = None
@@ -152,6 +153,7 @@ class Indexer(QObject):
         self.stop = stop
         self.distance = distance
         self.roots = roots
+        self.view_roots = roots
         self.refresh_roots = None
         self.video_only_scan = False
         self.orientation = "All"
@@ -165,15 +167,16 @@ class Indexer(QObject):
         self.unindexed_count = 0
         self.paths = {}
 
-    @Slot(object, object, object, int)
-    def purge_folders(self, folders, roots, stop, distance):
+    @Slot(object, object, object, int, float)
+    def purge_folders(self, folders, roots, stop, distance, confidence):
         self.open_catalog()
         self.catalog.purge_folders(folders)
-        self.restore(roots, stop, distance)
+        self.restore(roots, stop, distance, confidence)
 
-    @Slot(object, object, int)
-    def restore(self, roots, stop, distance):
+    @Slot(object, object, int, float)
+    def restore(self, roots, stop, distance, confidence):
         self.begin(roots, stop, distance)
+        self.catalog.face_confidence = confidence
         self.paths = self.known_paths()
         self.total = len(self.paths)
         self.restored.emit(stop, tuple(self.paths))
@@ -186,6 +189,7 @@ class Indexer(QObject):
         self.job = job
         self.scan_threads = request.scan_threads
         self.begin(request.roots, stop, request.distance)
+        self.view_roots = job.view_roots
         if self.view_deferred:
             self.view_changed.emit(stop)
         self.refresh_roots = request.refresh_roots
@@ -224,7 +228,7 @@ class Indexer(QObject):
         if self.request.catalog_samples:
             self.plan_catalog_samples(stop)
             return
-        if self.request.selected:
+        if not self.request.missing_only:
             self.detect_selected(stop)
             return
         roots = self.roots if self.refresh_roots is None else self.refresh_roots
@@ -234,7 +238,7 @@ class Indexer(QObject):
         started = monotonic()
         discovery = pool.submit(self.catalog.tasks.discover, roots, self.scan_threads)
         pool.shutdown(wait=False)
-        same_view = self.request.missing_only and self.published_scope == (self.roots, self.distance)
+        same_view = self.request.missing_only and self.published_scope == (self.view_roots, self.distance)
         if same_view:
             self.reuse_scan_view(stop)
         if not stop.is_set():
@@ -391,14 +395,22 @@ class Indexer(QObject):
         self.indexed_paths = {name for (name,) in self.catalog.db.execute("SELECT path FROM files")}
         self.directory_counts = Counter(map(dirname, self.indexed_paths))
         self.folder_totals.emit(self.directory_counts.copy())
-        paths = (self.known_paths() if self.refresh_roots is not None or self.video_only_scan
+        paths = (self.known_paths(self.view_roots) if self.view_roots != self.roots or self.refresh_roots is not None or self.video_only_scan
                  or self.orientation != "All" or self.kind != "All media"
                  else [*self.paths, *self.waiting])
         self.publish_paths(paths, self.distance)
         self.completed.clear()
 
     def reuse_scan_view(self, stop):
-        self.retarget_view.emit(stop)
+        if self.job.publish_cached_view:
+            self.reuse_view.emit(stop)
+        else:
+            self.retarget_view.emit(stop)
+
+    def request_browse(self, stop, roots):
+        with self.display_request_lock:
+            self.browse_request = stop, roots
+            self.display_request_stop = stop
 
     def request_display(self, stop):
         with self.display_request_lock:
@@ -412,11 +424,16 @@ class Indexer(QObject):
             if self.display_request_stop is not stop:
                 return
             self.display_request_stop = None
+            browse, self.browse_request = self.browse_request, None
+        if browse and browse[0] is stop:
+            self.view_roots = browse[1]
         self.view_deferred = False
         paths, self.deferred_paths = self.deferred_paths, set()
-        if self.published_scope != (self.roots, self.distance):
-            self.send_view(self.known_paths(), self.distance)
+        if self.published_scope != (self.view_roots, self.distance):
+            self.send_view(self.known_paths(self.view_roots), self.distance)
         elif paths:
+            if self.view_roots != self.roots:
+                paths = [p for p in paths if in_sources(p, self.view_roots)]
             self.send_view(paths, None)
         else:
             self.reuse_view.emit(stop)
@@ -449,7 +466,7 @@ class Indexer(QObject):
                                 self.segment_models)
         self.batch.emit(self.stop, update, distance)
         if distance is not None:
-            self.published_scope = self.roots, distance
+            self.published_scope = self.view_roots, distance
 
     def advance(self, stop, *, first=False):
         if stop is not self.stop:
@@ -724,9 +741,19 @@ class Indexer(QObject):
                         WHERE f.path=scope.path AND (m.width < m.height)=?
                     )""", (self.orientation == "Portrait",))
 
+    def plan_video_samples(self):
+        # Only videos whose requested sampling changed need new frames.
+        for path, size, modified in self.catalog.db.execute("""
+                SELECT min(f.path), f.size, f.modified
+                FROM scope JOIN files f USING(path) JOIN media m ON m.id=f.media
+                WHERE m.kind='Video' AND
+                    (SELECT count(*) FROM video_samples WHERE media=m.id) != ?
+                GROUP BY f.media""", (self.frame_count,)):
+            self.pending[Path(path)] = (FileStamp(size, modified), None)
+
     def plan_catalog_samples(self, stop):
         self.paths = self.known_paths()
-        reuse_view = self.published_scope == (self.roots, self.distance)
+        reuse_view = self.published_scope == (self.view_roots, self.distance)
         self.set_detection_scope()
         queue = self.queues[self.request.queue_key]
         resume = self.job.paused_samples
@@ -740,14 +767,7 @@ class Indexer(QObject):
                 if cleared and reuse_view:
                     self.skin_results_cleared.emit(cleared)
             if not self.request.selected:
-                # Only videos whose requested sampling changed need new frames.
-                for path, size, modified in db.execute("""
-                        SELECT min(f.path), f.size, f.modified
-                        FROM scope JOIN files f USING(path) JOIN media m ON m.id=f.media
-                        WHERE m.kind='Video' AND
-                            (SELECT count(*) FROM video_samples WHERE media=m.id) != ?
-                        GROUP BY f.media""", (self.frame_count,)):
-                    self.pending[Path(path)] = (FileStamp(size, modified), None)
+                self.plan_video_samples()
         rows = self.catalog.db.execute("""
             WITH sources AS (
                 SELECT f.media, min(f.path) AS path FROM scope CROSS JOIN files f USING(path)
@@ -784,17 +804,24 @@ class Indexer(QObject):
 
     def detect_selected(self, stop):
         # Use saved samples and the same detector queue as full-folder requests.
-        self.paths = self.scan_media = self.known_paths()
+        self.paths = self.known_paths()
+        self.scan_media = self.paths.copy()
         self.snapshot()
         self.total = self.last_processed = len(self.paths)
         self.last_updated = 0
         self.set_detection_scope()
+        if not self.request.selected and not self.request.processors.intersection({"depth", "audio"}):
+            self.plan_video_samples()
         for path, media in self.catalog.db.execute("SELECT path,media FROM scope JOIN files USING(path)"):
             if stop.is_set() or self.job.ending:
                 break
             path = Path(path)
-            self.detections.enqueue(media, ScanFile(path, (), None), path.suffix.lower() in VIDEOS)
-        self.progress.emit(stop, self.total, self.total, 0, self.refresh_done, monotonic())
+            if path not in self.pending:
+                self.detections.enqueue(media, ScanFile(path, (), None), path.suffix.lower() in VIDEOS)
+        for path in self.pending:
+            self.paths.pop(path)
+        self.last_processed = len(self.paths)
+        self.progress.emit(stop, self.last_processed, self.total, 0, self.refresh_done, monotonic())
 
     @Slot()
     def close(self):

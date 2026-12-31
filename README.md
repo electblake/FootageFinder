@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.68.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.68.0/FootageFinder-Windows-x64-Setup-0.68.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
+[Download FootageFinder-Windows-x64-Setup-0.69.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.69.0/FootageFinder-Windows-x64-Setup-0.69.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -69,7 +69,7 @@ Open **View > Source folders** to show the dock. Drag one or more folders from F
 
 New folders start enabled. Uncheck **Use** to hide a source from the grid and skip it during scans. Check it again to bring it back. Right-click anywhere in the list and choose **Enable All** or **Disable All** to change every source at once. FootageFinder remembers your choices between sessions.
 
-**File > Add folder** scans only files directly in the folder. Check **Recursive** to include all its subfolders. To include just a few subfolders, leave **Recursive** unchecked on the parent and add those subfolders as separate rows. A disabled subfolder still appears if an enabled parent includes it recursively.
+**File > Add folder** adds a source. By default, a manual refresh scans only files directly in that folder. Check **Recursive** to include all its subfolders. To include just a few subfolders, leave **Recursive** unchecked on the parent and add those subfolders as separate rows. A disabled subfolder still appears if an enabled parent includes it recursively.
 
 **Results** counts grid items before filters. Each video counts once, regardless of how many frames you sample. A file in overlapping sources counts once in each matching row and appears once in the grid. Disabled and empty folders show zero.
 
@@ -81,7 +81,7 @@ The **Subdirs** grid wraps to three rows, then scrolls vertically. Click a folde
 
 Drag selected media onto a folder to open **Pack to Folder** with its name filled in. Review the preview before confirming. The destination setting still determines where each folder goes. Turn off **Select** first if dragging is set to select files.
 
-When you open FootageFinder or add a folder, the grid shows cached media from the current sources while discovery runs. Once discovery finishes, the grid drops missing files and adds new media as it is processed.
+Opening FootageFinder, adding folders and changing source settings show media already in the catalog. Click **Refresh Media** to discover changes in enabled folders, or right-click selected sources and choose **Rescan** to refresh those folders. Explicit Detect commands process cataloged media. Auto Detect preferences apply during a manual refresh.
 
 Choose **Grid** for uniform tiles or **Masonry** for tiles that follow each image’s proportions. FootageFinder remembers the layout between sessions. Hover over a thumbnail to see its file path.
 

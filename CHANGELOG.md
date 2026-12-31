@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.69.0] - 2026-12-31
+
+### Changed
+
+- Made media discovery manual. Opening the app, changing source folders and running detectors now use the saved catalog. Refresh Media discovers changes across enabled sources, and Rescan checks selected folders.
+
 ## [0.68.0] - 2026-12-31
 
 ### Added
