@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.79.0] - 2027-01-01
+
+### Added
+
+- Added a remembered Enable clusters switch, off by default. Turning it off stops visual clustering and suspends cluster filters, borders and sorting while retaining their settings.
+
+### Fixed
+
+- Kept Default in catalog order when browsing the Clusters tab or using existing cluster membership. Switching to Default cancels superseded sorts and preserves the grid position and selection.
+
 ## [0.78.0] - 2027-01-01
 
 ### Added

@@ -917,11 +917,9 @@ class Library(Batch):
         visual = q.order == "Visual clusters"
         display = q.order == DISPLAY_CLUSTERS
         group_filter = q.included_groups or q.excluded_groups
-        grouped = not display and (visual or q.show_groups or group_filter)
-        if grouped or q.reference is not None:
-            weights = np.repeat(np.float32(q.weights), [96, 48, 48, 21, 5, 1])
         self.group_index = None
-        if grouped:
+        if visual:
+            weights = np.repeat(np.float32(q.weights), [96, 48, 48, 21, 5, 1])
             params = (len(self.items), q.weights, q.eps, q.minimum)
             if params != self.group_params:
                 ordered = sorted(self.items, key=lambda item: item["title"].casefold())
@@ -932,7 +930,7 @@ class Library(Batch):
                 self.group_params = params
         # A selected group already has membership. Apply it before building a
         # display-only cluster matrix, including when switching from the full sort.
-        use_groups = grouped or (display and group_filter and self.groups is not None)
+        use_groups = self.groups is not None and (visual or group_filter or (q.show_groups and not display))
         if use_groups:
             self.group_index = self.groups.named(q.group_names)
             excluded_groups = self.groups.resolve(q.excluded_groups)

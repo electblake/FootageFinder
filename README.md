@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.78.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.78.0/FootageFinder-Windows-x64-Setup-0.78.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
+[Download FootageFinder-Windows-x64-Setup-0.79.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.79.0/FootageFinder-Windows-x64-Setup-0.79.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -219,7 +219,7 @@ Casting’s **Device** applies to face detection and recognition on the next man
 
 ## Visual clusters
 
-In the **Clusters** tab, adjust **Radius** to regroup visually similar media. **Thumbnail Size** and **Sort** change the cluster cards. **Sort by cluster** changes the media grid order.
+In the **Clusters** tab, turn on **Enable clusters** and choose **Sort by cluster** to group visually similar media. Adjust **Radius** to regroup them. Turning clustering off suspends its filters, borders and sort. **Default** uses catalog order and can filter by an existing cluster without computing neighbors. **Thumbnail Size** and **Sort** change the cluster cards. **Sort by cluster** changes the media grid order.
 
 ## Group similar colors
 

@@ -75,7 +75,7 @@ from .poses import Poses
 from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog, pack_files
 from .preview import PreviewDetails
 from .quality_panel import Quality
-from .search import DEFAULT_DISTANCE, NO_IDENTITY, SORTS, WEIGHTS, Query
+from .search import DEFAULT_DISTANCE, DISPLAY_CLUSTERS, NO_IDENTITY, SORTS, WEIGHTS, Query
 from .hair_panel import HairColors
 from .skin_tone_panel import SkinTones
 from .skin_tones import MATCH_OPTIONS, SKIN_MODEL
@@ -440,7 +440,6 @@ class Window(QMainWindow):
         self.select_mode.toggled.connect(self.grid.set_select_mode)
         self.select_mode.setChecked(self.preference("interaction/select_mode", False))
         self.cluster_borders = QCheckBox("Cluster borders")
-        self.cluster_borders.toggled.connect(self.grid.set_cluster_borders)
         self.cluster_borders.setChecked(self.preference("media/clusterBorders", False))
         filters = row(
             middle,
@@ -820,11 +819,10 @@ class Window(QMainWindow):
         grid.set_display_limit(self.grid.cards.display_limit)
         grid.set_layout(self.display.currentText())
         grid.set_select_mode(self.select_mode.isChecked())
-        grid.set_cluster_borders(self.cluster_borders.isChecked())
+        grid.set_cluster_borders(self.enable_clusters.isChecked() and self.cluster_borders.isChecked())
         grid.moved.connect(self.sources_changed)
         self.display.currentTextChanged.connect(grid.set_layout)
         self.select_mode.toggled.connect(grid.set_select_mode)
-        self.cluster_borders.toggled.connect(grid.set_cluster_borders)
         self.memory.clear_requested.connect(grid.clear_memory)
         return grid
 
@@ -957,6 +955,45 @@ class Window(QMainWindow):
             button("Sort by cluster", self.cluster),
             button("Name order", self.restore_order),
         )
+
+        self.enable_clusters = QCheckBox("Enable clusters")
+        self.cluster_controls = QWidget()
+        self.cluster_controls.setLayout(layout)
+        outer = QVBoxLayout(self.groups)
+        outer.addWidget(self.enable_clusters)
+        outer.addWidget(self.cluster_controls)
+        self.enable_clusters.setChecked(self.preference("clusters/enabled", False))
+        self.suspended_cluster_order = None
+        self.update_cluster_mode()
+        self.enable_clusters.toggled.connect(self.cluster_mode_changed)
+        self.cluster_borders.toggled.connect(self.update_cluster_borders)
+
+    def update_cluster_borders(self):
+        enabled = self.enable_clusters.isChecked() and self.cluster_borders.isChecked()
+        for grid in (self.grid, *self.media_tabs.selections()):
+            grid.set_cluster_borders(enabled)
+
+    def update_cluster_mode(self):
+        enabled = self.enable_clusters.isChecked()
+        self.cluster_controls.setEnabled(enabled)
+        self.cluster_borders.setEnabled(enabled)
+        for order in ("Visual clusters", DISPLAY_CLUSTERS):
+            self.sort.model().item(self.sort.findText(order)).setEnabled(enabled)
+        if not enabled and self.sort.currentText() in ("Visual clusters", DISPLAY_CLUSTERS):
+            self.suspended_cluster_order = self.sort.currentText()
+            self.sort.setCurrentText("Default")
+        elif enabled and self.suspended_cluster_order:
+            self.sort.setCurrentText(self.suspended_cluster_order)
+            self.suspended_cluster_order = None
+        self.update_cluster_borders()
+
+    def cluster_mode_changed(self):
+        self.update_cluster_mode()
+        if self.sort_trace:
+            self.finish_sort("superseded")
+        if not self.enable_clusters.isChecked():
+            self.reference = None
+        self.refresh(from_batch=self.scanning)
 
     def show_filter_tab(self, panel, visible):
         index = self.tabs.indexOf(panel)
@@ -1769,10 +1806,14 @@ class Window(QMainWindow):
             self.update_preview_filters()
             if self.scanning and not from_batch:
                 return
+            clusters_enabled = self.enable_clusters.isChecked()
+            order = self.sort.currentText()
+            if not clusters_enabled and order in ("Visual clusters", DISPLAY_CLUSTERS):
+                order = "Default"
             query = Query(
                 self.search.text(),
                 self.kind.currentText(),
-                self.sort.currentText(),
+                order,
                 tuple(self.controls[k].value() for k in WEIGHTS),
                 self.controls["Radius"].value() / 10000,
                 self.controls["Min. neighbors"].value(),
@@ -1812,9 +1853,9 @@ class Window(QMainWindow):
                 skin_threshold=self.skin_tones.threshold.value() / 100,
                 included_skin_tones=frozenset(self.skin_tones.included),
                 excluded_skin_tones=frozenset(self.skin_tones.excluded),
-                show_groups=self.tabs.currentWidget() is self.groups,
-                included_groups=frozenset(self.groups.included),
-                excluded_groups=frozenset(self.groups.excluded),
+                show_groups=clusters_enabled and self.tabs.currentWidget() is self.groups,
+                included_groups=frozenset(self.groups.included) if clusters_enabled else frozenset(),
+                excluded_groups=frozenset(self.groups.excluded) if clusters_enabled else frozenset(),
                 group_names=tuple(self.groups.names.items()),
                 quality=self.quality.query(),
                 included_subdirs=self.subdirs.paths(self.subdirs.included),
@@ -1840,6 +1881,9 @@ class Window(QMainWindow):
                 if self.auto_sort in self.activity.active:
                     self.activity.finish(self.auto_sort, "Superseded", report_status=False)
                 self.auto_sort = None
+            catalog_order = query.order == "Default" and query.reference is None and query.face is None
+            if catalog_order and self.sort_trace:
+                self.finish_sort("superseded")
             if self.sort_trace and not self.sort_job.ending and self.active is self.stop:
                 query.work = WorkItem(query.order, self.closing_work, query=query)
                 self.sort_job.append([query.work])
@@ -1851,7 +1895,8 @@ class Window(QMainWindow):
                 job.append([query.work])
                 job.dispatch()
                 self.auto_sort = job
-                QTimer.singleShot(500, self, lambda: self.show_auto_sort(job))
+                if not catalog_order:
+                    QTimer.singleShot(500, self, lambda: self.show_auto_sort(job))
                 self.queryRequested.emit(self.active, query)
             return query
 
@@ -1903,6 +1948,8 @@ class Window(QMainWindow):
             getattr(query, key) == getattr(previous, key)
             for key in ("order", "reference", "weights", "eps", "minimum")
         )
+        if previous and previous.order != query.order and query.order == "Default":
+            anchor_filter = True
         self.last_query = query
         self.display_items(items, preserve, moved, shown_counts, anchor_filter=anchor_filter)
         if moved is not None and self.packing:
@@ -2734,6 +2781,7 @@ class Window(QMainWindow):
 
     def restore_filter_defaults(self):
         self.reference = None
+        self.suspended_cluster_order = None
         self.sort.setCurrentText("Default")
         self.threshold.setValue(0.35)
         self.distance.setValue(DEFAULT_DISTANCE)
@@ -2813,6 +2861,10 @@ class Window(QMainWindow):
 
     def change_order(self):
         self.reference = None
+        self.suspended_cluster_order = None
+        if self.sort.currentText() == "Default":
+            self.refresh(from_batch=self.scanning)
+            return
         if self.scanning:
             return
         if self.sort_trace and self.sort_job.ending:
@@ -2973,7 +3025,8 @@ class Window(QMainWindow):
         self.settings.setValue(
             "disabledFolders", self.sources.folders_with_state(SourceFolders.ENABLED, Qt.Unchecked),
         )
-        self.settings.setValue("sort", self.sort.currentText())
+        self.settings.setValue("clusters/enabled", self.enable_clusters.isChecked())
+        self.settings.setValue("sort", self.suspended_cluster_order or self.sort.currentText())
         self.settings.setValue("media/display", self.display.currentText())
         self.settings.setValue("interaction/select_mode", self.select_mode.isChecked())
         self.settings.setValue("media/clusterBorders", self.cluster_borders.isChecked())
