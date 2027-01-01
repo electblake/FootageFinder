@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.84.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.84.0/FootageFinder-Windows-x64-Setup-0.84.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
+[Download FootageFinder-Windows-x64-Setup-0.85.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.85.0/FootageFinder-Windows-x64-Setup-0.85.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -83,7 +83,7 @@ Drag selected media onto a folder to open **Pack to Folder** with its name fille
 
 Opening FootageFinder, adding folders and changing source settings show media already in the catalog. Click **Refresh Media** to discover changes in enabled folders, or right-click selected sources and choose **Rescan** to refresh those folders. Explicit Detect commands process cataloged media. Auto Detect preferences apply during a manual refresh.
 
-Choose **Grid** for uniform tiles or **Masonry** for tiles that follow each image’s proportions. FootageFinder remembers the layout between sessions. Set **Grid limit** above the grid to choose a page size from 64 to 8,192 cards (default 384). Use **Previous**, **Page** and **Next** to move through results. Search and sorting cover all matches. **Select page** selects the visible page and **Select all matches** includes every page. Hover over a thumbnail to see its file path.
+Choose **Grid** for uniform tiles or **Masonry** for tiles that follow each image’s proportions. FootageFinder remembers the layout between sessions. Set **Grid limit** below the grid to choose a page size from 64 to 8,192 cards (default 384). Use **Previous**, **Page** and **Next** to move through results. Search and sorting cover all matches. **Select page** selects the visible page and **Select all matches** includes every page. Hover over a thumbnail to see its file path. For Boolean queries, quoted phrases and substring examples, see [Search syntax](docs/search.md) or open **Help → Search Syntax…**.
 
 Use **Stop** in **Source folders** or the main **Stop** button in **Activity** to terminate the scan, including active video decoding and CPU or GPU detection. Completed results stay in the catalog. Use **Refresh Media** to resume. FootageFinder keeps completed directory listings and checks their files for changes. Indexing can start while discovery continues in other sources.
 

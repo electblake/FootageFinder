@@ -27,7 +27,7 @@ from PySide6.QtCore import (
     QUrl,
     Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QDesktopServices
+from PySide6.QtGui import QCursor, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -80,6 +80,7 @@ from .pager import Pager
 from .pack import PackSelection, PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog, pack_files
 from .preview import PreviewDetails
 from .quality_panel import Quality
+from .search_help import SearchSyntax
 from .search import DEFAULT_DISTANCE, DISPLAY_CLUSTERS, NO_IDENTITY, SORTS, WEIGHTS, Query
 from .hair_panel import HairColors
 from .skin_tone_panel import SkinTones
@@ -292,6 +293,7 @@ class Window(QMainWindow):
         self.update_dialog = None
         help_menu.addAction("Check for updates…", self.show_updates)
         self.gpu_action = help_menu.addAction("Install GPU support…", self.install_gpu)
+        help_menu.addAction("Search Syntax…",lambda: SearchSyntax(self).open())
         help_menu.addAction("Install in File Explorer", self.install_explorer)
         if self.settings is not None:
             self.database_action = help_menu.addAction("Manage Database…", lambda: ManageDatabase(self).open())
@@ -506,6 +508,7 @@ class Window(QMainWindow):
             filters.setStretchFactor(control, 1)
         self.search = QLineEdit()
         self.search.setClearButtonEnabled(True)
+        self.search.setToolTip("Help > Search Syntax…")
         self.search.setPlaceholderText("Search filenames, paths, people and labels…")
         self.clear_all = button("Clear All Filters", self.clear_all_filters)
         self.clear_all.setToolTip("Clear active filters, including hidden tabs. Keep sorting and sensitivity.")
@@ -561,9 +564,7 @@ class Window(QMainWindow):
         self.details.setWordWrap(True)
         self.details.setTextFormat(Qt.PlainText)
         self.details.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.colors = QComboBox()
-        self.colors.setAccessibleName("Dominant colors")
-        row(middle, self.pager, self.count, self.details, self.colors).setStretch(2, 1)
+        row(middle, self.pager, self.count, self.details).setStretch(2, 1)
         self.tabs = QTabWidget()
         self.tabs.setTabBar(FilterTabBar())
         self.tabs.setMovable(True)
@@ -1486,7 +1487,6 @@ class Window(QMainWindow):
         item = self.grid.current()
         if item:
             s.setValue("session/path", item["path"])
-            s.setValue("session/color", self.colors.currentIndex())
         for name, view in self.scroll_views().items():
             s.setValue("session/scroll/" + name, view.verticalScrollBar().value())
 
@@ -2409,10 +2409,6 @@ class Window(QMainWindow):
         self.selected()
         if self.restoring:
             self.restoring = False
-            if self.grid.current():
-                self.colors.setCurrentIndex(
-                    self.settings.value("session/color", type=int)
-                )
             QTimer.singleShot(0, self, self.restore_positions)
         elif anchor is not None and items:
             self.grid.restore_visible_anchor(anchor)
@@ -2431,15 +2427,7 @@ class Window(QMainWindow):
             self.preview.display(item, self.overlays.details(item["media"]) if item else ())
         self.update_preview_filters()
         self.similar.setEnabled(bool(item) and not self.packing)
-        self.colors.clear()
-        self.colors.setVisible(bool(item))
         if item:
-            for rgb in item["colors"]:
-                color = QColor(*rgb)
-                self.colors.addItem(color.name())
-                self.colors.setItemData(
-                    self.colors.count() - 1, color, Qt.DecorationRole
-                )
             self.details.setText(item["path"])
         else:
             self.details.clear()

@@ -845,6 +845,8 @@ class Catalog(CatalogView):
                     UNION ALL SELECT media,seconds,0.55 FROM video_frames;
                 COMMIT;
             """)
+        from .search_index import install
+        install(self.db)
         self.prepare_view()
 
     @cached_property

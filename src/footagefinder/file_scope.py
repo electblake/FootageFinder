@@ -105,6 +105,7 @@ class BrowseQuery:
     order: str
     rank: str = "0"
     sort_name: bool = False
+    search_paths: bool = False
 
     @classmethod
     def from_filters(cls, roots, query, face_groups=None, no_identity=0):
@@ -208,24 +209,9 @@ class BrowseQuery:
                 test, ids = membership(excluded)
                 terms.append("NOT (" + test + ")")
                 parameters.append(json.dumps(sorted(ids)))
-        for term in query.text.casefold().split():
-            match = """(instr(browse_fold(path),?) OR EXISTS (
-                SELECT 1 FROM objects WHERE objects.media=files.media AND instr(browse_fold(label),?)
-                AND (EXISTS (SELECT 1 FROM media m WHERE m.id=files.media AND m.kind='Image' AND objects.seconds=0)
-                OR EXISTS (SELECT 1 FROM video_samples v WHERE v.media=objects.media AND v.seconds=objects.seconds))"""
-            parameters.extend((term,term))
-            if query.label_model:
-                match += " AND model=? AND score>?"
-                parameters.extend((query.label_model,query.label_confidence))
-            match += ")"
-            if face_groups is not None:
-                matches = [media for media, names in face_groups.names.items()
-                           if any(term in name.casefold() for name in names)]
-                if matches:
-                    match += " OR files.media IN (SELECT value FROM json_each(?))"
-                    parameters.append(json.dumps(matches))
-            match += ")"
-            terms.append(match)
+        search_paths = bool(query.text.strip())
+        if search_paths:
+            terms.append("files.rowid IN (SELECT id FROM query_paths)")
         ranks = {"Default": "0", "Name": "0", "Visual clusters": "0", "Visual cluster (display)": "0",
                  "Newest": "-modified", "Largest": "-size", "Hue": "browse_hue(palette)",
                  "Brightness": "browse_brightness(features)"}
@@ -236,7 +222,7 @@ class BrowseQuery:
             order = "browse_name(path)," + order
         if rank != "0":
             order = rank + "," + order
-        return cls(source, " AND ".join(terms), tuple(parameters), order, rank, name)
+        return cls(source, " AND ".join(terms), tuple(parameters), order, rank, name, search_paths)
 
     def filter_media(self, media, *, exclude=False):
         test = "NOT IN" if exclude else "IN"
@@ -318,7 +304,12 @@ class ResultSnapshot:
                 result.execute("CREATE TABLE candidates(path TEXT,kind TEXT,rank,name TEXT)")
                 result.execute("CREATE INDEX candidate_order ON candidates(rank,name,path COLLATE NOCASE,path)")
             insert = "INSERT INTO candidates VALUES(?,?,?,?)" if ordered else "INSERT INTO result(path,kind) VALUES(?,?)"
-            for ids in scope.file_ids(catalog,2048):
+            if plan.search_paths:
+                cursor = catalog.execute("SELECT id FROM query_paths ORDER BY path COLLATE NOCASE,path")
+                batches = (tuple(i for i, in rows) for rows in iter(lambda: cursor.fetchmany(2048),[]))
+            else:
+                batches = scope.file_ids(catalog,2048)
+            for ids in batches:
                 if stopped():
                     return
                 rows = catalog.execute(sql, (json.dumps(ids),*plan.parameters)).fetchall()

@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+    QGroupBox, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
     QPushButton, QSpinBox, QVBoxLayout,
 )
 
@@ -38,6 +38,13 @@ class ApplicationSettings(QDialog):
         self.quality.setCurrentText(analysis.frame_quality.currentText())
         self.quality.setToolTip(analysis.frame_quality.toolTip())
         form.addRow("Saved analysis frame quality", self.quality)
+        sources = QGroupBox("Source folders")
+        source_form = QFormLayout(sources)
+        self.scan_display = QComboBox()
+        self.scan_display.addItems(["Percentage","Counts"])
+        self.scan_display.setCurrentText(parent.preference("sources/scanDisplay","Percentage"))
+        source_form.addRow("Scan and Display",self.scan_display)
+        layout.addWidget(sources)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -54,6 +61,9 @@ class ApplicationSettings(QDialog):
         if self.power_saving.isChecked() != window.preference(power.PREFERENCE,True):
             window.settings.setValue(power.PREFERENCE,self.power_saving.isChecked())
             window.apply_power_preference()
+        mode = self.scan_display.currentText()
+        window.settings.setValue("sources/scanDisplay",mode)
+        window.sources.set_count_mode(mode)
         window.save_frame_preferences()
         window.settings.sync()
         super().accept()

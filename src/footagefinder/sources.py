@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStyle,
     QStyleOptionHeader,
+    QStyledItemDelegate,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -55,6 +56,14 @@ class FolderHeader(QHeaderView):
             label = self.style().subElementRect(QStyle.SE_HeaderLabel, section, self)
             fits = option.fontMetrics.horizontalAdvance(title) <= label.width()
             option.text = title if fits else self.compact_titles[title]
+
+
+class SourceCountDelegate(QStyledItemDelegate):
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option,index)
+        if self.parent().percentage:
+            disk = index.siblingAtColumn(SourceFolders.DISK).data()
+            option.text = f"{index.data() / disk:.0%}" if disk else ""
 
 
 class FolderList(QTreeWidget):
@@ -114,6 +123,11 @@ class FolderItem(QTreeWidgetItem):
         column = self.treeWidget().sortColumn()
         if column in (SourceFolders.RESULTS, SourceFolders.TOTAL, SourceFolders.DISK):
             left, right = self.data(column, Qt.DisplayRole), other.data(column, Qt.DisplayRole)
+            if self.treeWidget().percentage and column != SourceFolders.DISK:
+                first = self.data(SourceFolders.DISK,Qt.DisplayRole)
+                second = other.data(SourceFolders.DISK,Qt.DisplayRole)
+                left = (left / first, left) if first else None
+                right = (right / second, right) if second else None
             return (left is not None, left) < (right is not None, right)
         if column == SourceFolders.FOLDER:
             return self.text(column).casefold() < other.text(column).casefold()
@@ -171,6 +185,10 @@ class SourceFolders(QDockWidget):
         dock_layout.addWidget(self.split)
         self.setWidget(body)
         self.roots = FolderList()
+        self.roots.percentage = parent.preference("sources/scanDisplay","Percentage") == "Percentage"
+        delegate = SourceCountDelegate(self.roots)
+        for column in (self.TOTAL,self.RESULTS):
+            self.roots.setItemDelegateForColumn(column,delegate)
         self.roots.setHorizontalScrollMode(QTreeWidget.ScrollPerPixel)
         self.roots.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         self.search.textChanged.connect(self.filter_paths)
@@ -388,6 +406,12 @@ class SourceFolders(QDockWidget):
             count = (tree if recursive else direct)[folder]
         item.setData(column, Qt.DisplayRole, count)
 
+    def set_count_mode(self, mode):
+        self.roots.percentage = mode == "Percentage"
+        header = self.roots.header()
+        self.roots.sortItems(header.sortIndicatorSection(),header.sortIndicatorOrder())
+        self.roots.viewport().update()
+
     @Slot(object)
     def set_totals(self, counts):
         self.set_counts(self.TOTAL, counts)
@@ -409,6 +433,11 @@ class SourceFolders(QDockWidget):
         for folder, recursive in roots.items():
             self.disk_scopes[folder] = recursive or self.disk_scopes.get(folder, False)
         self.set_counts(self.DISK, direct)
+        if self.roots.percentage:
+            header = self.roots.header()
+            if header.sortIndicatorSection() in (self.RESULTS,self.TOTAL):
+                self.roots.sortItems(header.sortIndicatorSection(),header.sortIndicatorOrder())
+            self.roots.viewport().update()
         if self.settings is not None:
             self.settings.setValue("sources/diskCounts", json.dumps((
                 {str(p): recursive for p, recursive in self.disk_scopes.items()},

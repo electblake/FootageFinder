@@ -12,6 +12,7 @@ import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial.distance import cdist
 
+from .search_expression import parse
 from .depth import DEFAULT_DEPTH_DISTANCE, MODEL as DEPTH_MODEL, PROFILE_VERSION, DepthTree
 from .quality import QualityFilter, video_keys
 from .skin_tones import filter_skin_options, match_color, overlap
@@ -1005,7 +1006,7 @@ class Library(Batch, FaceGroups):
             self.group_index = self.groups.named(q.group_names)
             excluded_groups = self.groups.resolve(q.excluded_groups)
             included_groups = self.groups.resolve(q.included_groups) - excluded_groups
-        terms = q.text.casefold().split()
+        expression = parse(q.text)
         included_media = self.media_for_faces(q.included_faces)
         excluded_media = self.media_for_faces(q.excluded_faces)
         require_included = bool(q.included_faces)
@@ -1108,7 +1109,9 @@ class Library(Batch, FaceGroups):
                 or not q.included_colors.isdisjoint(i["color_keys"])
             )
             and q.excluded_colors.isdisjoint(i["color_keys"])
-            and all(t in i["search"] for t in terms)
+            and (expression.op == "all" or expression.matches(
+                (i["path"].casefold(), *(name.casefold() for name in self.names[i["media"]]),
+                 *(label.casefold() for label in i["objects"]))))
         ]
         if q.show_depth or q.included_depth or q.excluded_depth:
             if self.depth_tree is None:

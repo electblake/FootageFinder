@@ -14,6 +14,8 @@ from time import monotonic
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from send2trash import send2trash
 
+from . import search_index
+from .search_expression import parse
 from . import cache
 from .catalog import Catalog, CatalogView, Detections, FileStamp, IMAGES, ScanFile, Target, VIDEOS, in_sources
 from .discovery import finish_discovery, record_batches
@@ -1025,6 +1027,7 @@ class Worker(QObject):
         browse_functions(self.view.db)
         self.view.face_confidence = scope.confidence
         self.browse_groups = BrowseGroups(self.view.db,scope.roots,self.group_cache())
+        search_index.index_face_titles(self.view.db,None)
         self.browser_ready.emit(stop)
 
     @Slot(object, object)
@@ -1037,6 +1040,7 @@ class Worker(QObject):
         groups.cached_faces = self.group_cache().read_trees(groups.raw_faces)
         groups.group_faces(self.distance)
         self.browser_groups = groups
+        search_index.index_face_titles(self.view.db,groups)
         self.browse_directories = {folder: n for folder,n in facets.directories.items()
                                    if in_sources(Path(folder) / "_",self.browse_scope.roots)}
         if isinstance(self.browse_query_matches,CatalogMatches):
@@ -1056,6 +1060,14 @@ class Worker(QObject):
         changed = self.browse_query is not query
         filtered_samples = bool(query.included_skin_tones or query.excluded_skin_tones or
                                 query.included_hair or query.excluded_hair)
+        if changed and plan.search_paths:
+            self.view.db.commit()
+            expression = parse(query.text)
+            if expression.uses_trigrams():
+                search_index.synchronize(scope.database,lambda: stop.is_set() or query.work.stopped(),query.work)
+            if stop.is_set() or query.work.stopped():
+                return
+            search_index.prepare_candidates(self.view.db,expression,query,scope.models)
         if changed:
             plan = self.browse_groups.similarity(query,plan,self.browser_groups)
             plan = self.browse_groups.prepare(query, plan)
@@ -1325,6 +1337,7 @@ class Worker(QObject):
         self.distance = distance
         if self.browse_scope is not None and self.browser_groups is not None:
             self.browser_groups.group_faces(distance)
+            search_index.index_face_titles(self.view.db,self.browser_groups)
             self.browser_faces.emit(self.stop,self.browser_groups.identities,self.browser_groups.faces,
                                     self.browser_no_identity,request)
             return

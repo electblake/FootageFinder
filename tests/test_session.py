@@ -318,6 +318,32 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(reopened.frame_analysis.frame_count.value(), 7)
         self.assertEqual(reopened.frame_analysis.frame_quality.currentText(), "Medium")
 
+    def test_scan_and_display_percentages(self):
+        from PySide6.QtWidgets import QStyleOptionViewItem
+        source = self.sample_library()
+        w = self.open_window([str(source)],refresh=False)
+        panel = w.sources
+        row = next(panel.source_items())
+        def painted(column):
+            delegate = panel.roots.itemDelegateForColumn(column)
+            option = QStyleOptionViewItem()
+            delegate.initStyleOption(option,panel.roots.indexFromItem(row,column))
+            return option.text
+        panel.update_disk_counts({source:True},{source:1000})
+        panel.set_totals({source:800})
+        panel.set_counts(panel.RESULTS,{source:200})
+        self.assertEqual((painted(panel.TOTAL),painted(panel.RESULTS)),("80%","20%"))
+        self.assertEqual(row.text(panel.DISK),"1000")
+        panel.update_disk_counts({source:True},{source:2000})
+        self.assertEqual((painted(panel.TOTAL),painted(panel.RESULTS)),("40%","10%"))
+        dialog = ApplicationSettings(w)
+        dialog.scan_display.setCurrentText("Counts")
+        dialog.accept()
+        self.assertEqual((painted(panel.TOTAL),painted(panel.RESULTS)),("800","200"))
+        w.close()
+        reopened = self.open_window([],refresh=False)
+        self.assertFalse(reopened.sources.roots.percentage)
+
     def test_settings_apply_power_policy_during_refresh(self):
         self.use_local_tasks()
         source = self.sample_library()
@@ -4189,6 +4215,25 @@ os._exit(9)
         with patch("footagefinder.labels.model_details", return_value=(1, 1, "segment")):
             restored = self.open_window([])
         self.assertTrue(all(check.isChecked() for check in restored.sources.auto_detectors.values()))
+
+    def test_search_reference_preserves_grid(self):
+        from footagefinder.search_help import SearchSyntax
+        from PySide6.QtWidgets import QTableWidget
+        w = self.open_window([str(self.sample_library())], refresh=False)
+        w.search.setText('1.jpg OR 2.jpg')
+        self.wait_for(lambda: w.grid.cards.rowCount() == 2)
+        w.grid.selectAll()
+        before = [item["path"] for item in w.grid.selected_items()]
+        menu = next(action.menu() for action in w.menuBar().actions() if "Help" in action.text())
+        next(action for action in menu.actions() if action.text() == "Search Syntax…").trigger()
+        dialog = w.findChild(SearchSyntax)
+        table = dialog.findChild(QTableWidget)
+        self.assertEqual(table.rowCount(),11)
+        self.assertEqual(dialog.windowTitle(),"Search Syntax")
+        self.assertTrue(table.cellWidget(0,0).textInteractionFlags() & Qt.TextSelectableByMouse)
+        dialog.close()
+        self.assertEqual(w.search.text(),'1.jpg OR 2.jpg')
+        self.assertEqual([item["path"] for item in w.grid.selected_items()],before)
 
     def test_source_history_is_passive_until_enabled(self):
         self.use_local_tasks()

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.85.0] - 2027-01-01
+
+### Added
+
+- Media search supports AND, OR, binary NOT, groups and quoted phrases across filenames, paths, people and saved labels. Open Help → Search Syntax… for examples.
+
+### Changed
+
+- Large catalogs use an incremental trigram index for substring searches of three or more characters. The first such search builds the index from saved catalog data. Shorter searches still work. On the 10-million-file benchmark the initial build took about 5½ minutes and increased database size by about 845 MiB.
+- Source folders show Scan and Display as percentages of Disk by default. Select Counts in Application Settings for raw totals. Percentages are blank when Disk is unknown or zero.
+
+### Removed
+
+- Removed the unused dominant-color dropdown below the grid.
+
 ## [0.84.0] - 2027-01-01
 
 ### Added
