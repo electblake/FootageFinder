@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added Detect (missing) below Detect (display) on detection tabs to retry displayed media without a match, including previously cached misses.
+
 ## [0.73.0] - 2026-12-31
 
 ### Added

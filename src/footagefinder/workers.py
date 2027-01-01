@@ -522,7 +522,8 @@ class Indexer(QObject):
             if first:
                 self.start_tasks(cleanup)
                 self.pool = ThreadPoolExecutor(max_workers=self.scan_threads)
-                self.detections = Detections(self.catalog, self.queues, reset_skin_media=not self.request.catalog_samples)
+                self.detections = Detections(self.catalog, self.queues, reset_skin_media=not self.request.catalog_samples,
+                                             retry_missing=self.request.retry_missing)
                 self.reported = {}
                 self.catalog.feature_seconds = self.publish_seconds = 0.0
                 self.next_report = monotonic() + 5
@@ -557,8 +558,9 @@ class Indexer(QObject):
                     and not any(q.active for q in self.queues.values())):
                 self.job.suspended = True
                 if self.request.catalog_samples:
-                    queue = self.queues[self.request.queue_key]
-                    self.job.paused_samples = queue.offset, {(item.media, item.seconds) for item in queue.waiting}
+                    queue, = self.queues.values()
+                    self.job.paused_samples = (queue.offset, {(item.media, item.seconds) for item in queue.waiting},
+                                               self.pending.copy())
             elif busy and not stop.is_set():
                 delay = 0 if self.pending and not self.job.paused else 16
                 QTimer.singleShot(delay, self, lambda: self.advance(stop))
@@ -578,7 +580,7 @@ class Indexer(QObject):
 
     def report_stages(self, stop):
         if self.request.catalog_samples:
-            queue = self.queues[self.request.queue_key]
+            queue, = self.queues.values()
             self.scan_detail.emit(stop, f"{queue.processor} samples={queue.offset}/{queue.total} active={len(queue.active)} "
                                         f"waiting={len(queue.waiting)} workers={queue.limit}")
         self.scan_detail.emit(
@@ -799,24 +801,27 @@ class Indexer(QObject):
                         WHERE f.path=scope.path AND (m.width < m.height)=?
                     )""", (self.orientation == "Portrait",))
 
-    def plan_video_samples(self):
+    def plan_video_samples(self, *, absent_only=False):
         # Only videos whose requested sampling changed need new frames.
         for path, size, modified in self.catalog.db.execute("""
                 SELECT min(f.path), f.size, f.modified
                 FROM scope JOIN files f USING(path) JOIN media m ON m.id=f.media
                 WHERE m.kind='Video' AND
                     (SELECT count(*) FROM video_samples WHERE media=m.id) != ?
-                GROUP BY f.media""", (self.frame_count,)):
+                    AND (NOT ? OR NOT EXISTS (SELECT 1 FROM video_samples WHERE media=m.id))
+                GROUP BY f.media""", (self.frame_count, absent_only)):
             self.pending[Path(path)] = (FileStamp(size, modified), None)
 
     def plan_catalog_samples(self, stop):
         self.paths = self.known_paths()
         reuse_view = self.published_scope == (self.view_roots, self.distance)
         self.set_detection_scope()
-        queue = self.queues[self.request.queue_key]
+        queue, = self.queues.values()
         resume = self.job.paused_samples
         self.job.paused_samples = None
-        if queue.processor == "skin_tones":
+        if self.request.retry_missing and resume is None:
+            self.catalog.limit_to_missing_detections(self.request)
+        if queue.processor == "skin_tones" and not self.request.retry_missing:
             db = self.catalog.db
             if resume is None:
                 with db:
@@ -824,8 +829,11 @@ class Indexer(QObject):
                         SELECT media FROM scope JOIN files USING(path)) RETURNING media""")}
                 if cleared and reuse_view:
                     self.skin_results_cleared.emit(cleared)
-        if queue.processor == "hair" or not self.request.selected:
-            self.plan_video_samples()
+        whole_file = queue.processor in {"audio", "depth"}
+        if resume is not None:
+            self.pending.update(resume[2])
+        elif not whole_file and (self.request.retry_missing or queue.processor == "hair" or not self.request.selected):
+            self.plan_video_samples(absent_only=self.request.retry_missing)
         rows = self.catalog.db.execute("""
             WITH sources AS (
                 SELECT f.media, min(f.path) AS path FROM scope CROSS JOIN files f USING(path)
@@ -833,19 +841,20 @@ class Indexer(QObject):
             )
             SELECT s.media, s.path, m.kind, frame.seconds
             FROM sources s JOIN media m ON m.id=s.media
-            LEFT JOIN video_samples frame ON frame.media=s.media
-            WHERE (m.kind='Image' OR frame.seconds IS NOT NULL)
-              AND (? <> 'hair' OR NOT EXISTS (
+            LEFT JOIN video_samples frame ON frame.media=s.media AND NOT ?
+            WHERE (? OR m.kind='Image' OR frame.seconds IS NOT NULL)
+              AND (? OR NOT EXISTS (
                   SELECT 1 FROM hair_frames h
                   WHERE h.media=s.media AND h.seconds=coalesce(frame.seconds,0)
-              ))""", (queue.processor,))
+              ))""", (whole_file, whole_file, self.request.retry_missing or queue.processor != "hair"))
         if resume is not None:
             queue.total = queue.offset = resume[0]
         for media, path, kind, seconds in rows:
             if stop.is_set() or self.job.ending:
                 break
             video = kind == "Video"
-            target = Target(media, Path(path), seconds if video else 0, video)
+            extra = self.catalog.overlay_keys if queue.processor == "overlays" else None
+            target = Target(media, Path(path), seconds if video and not whole_file else 0, video, extra)
             if target.path in self.pending:
                 continue
             key = media, target.seconds

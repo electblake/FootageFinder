@@ -552,7 +552,7 @@ class Target:
 class Detections:
     """Pending jobs retain only references. SQLite stays on the indexer thread."""
 
-    def __init__(self, catalog, queues, *, reset_skin_media=True):
+    def __init__(self, catalog, queues, *, reset_skin_media=True, retry_missing=False):
         self.catalog = catalog
         self.queues = queues
         self.completed = {}
@@ -560,12 +560,18 @@ class Detections:
         self.write_seconds = 0.0
         self.replaced_skin = set()
         self.reset_skin_media = reset_skin_media
+        self.retry_missing = retry_missing
 
     def enqueue(self, media, file, video):
         catalog = self.catalog
         added = False
         for name, queue in self.queues.items():
-            if name == "faces":
+            if self.retry_missing:
+                # Videos without saved frames reach this queue after sampling.
+                extra = catalog.overlay_keys if name == "overlays" else None
+                pending = ((seconds, extra) for seconds, in catalog.db.execute(
+                    "SELECT DISTINCT seconds FROM video_samples WHERE media=?", (media,)))
+            elif name == "faces":
                 pending = catalog.pending_faces(media)
             elif name == "hair":
                 pending = catalog.pending_hair(media, video)
@@ -663,7 +669,7 @@ class Detections:
                            ((*key, label, thumb) for label, (_, thumb) in results.items()))
         elif name == "overlays":
             db.executemany(
-                "INSERT INTO overlay_runs VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO overlay_runs VALUES(?,?,?,?,?,?,?,?)",
                 ((items[0].media, items[0].seconds, key, *hit) for key, hit in results),
             )
         elif name == "hair":
@@ -860,9 +866,51 @@ class Catalog(CatalogView):
                 ),
             )
         self.db.execute(
-            "INSERT OR REPLACE INTO face_runs VALUES(?,?,?)",
+            """INSERT INTO face_runs VALUES(?,?,?) ON CONFLICT(media,seconds) DO UPDATE
+               SET threshold=min(threshold, excluded.threshold)""",
             (media, seconds, self.face_confidence),
         )
+
+    def limit_to_missing_detections(self, request):
+        """Remove displayed media with an actual match before planning a retry."""
+        detector = request.queue_key
+        source = "active_frames"
+        params = ()
+        if detector == "faces":
+            matches = "JOIN faces USING(media,seconds) WHERE score > face_confidence()"
+        elif detector == "hair":
+            matches = "JOIN hair_samples USING(media,seconds)"
+        elif detector == "skin_tones":
+            matches = """JOIN skin_frames USING(media,seconds) JOIN json_each(samples) AS rgb
+                         LEFT JOIN skin_faces sf ON sf.media=skin_frames.media AND sf.seconds=skin_frames.seconds
+                             AND sf.ordinal=rgb.key
+                         WHERE rgb.value IS NOT NULL AND (?=0 OR sf.score>=?)"""
+            params = (request.match_threshold, request.match_threshold)
+        elif detector in ("objects", "segments"):
+            matches = "JOIN objects USING(media,seconds) WHERE model=? AND score>?"
+            params = (self.object_model, self.label_confidence) if detector == "objects" else (self.segment_model, 0)
+        elif detector == "poses":
+            matches = "JOIN pose_frames USING(media,seconds) WHERE model=? AND json_array_length(people)>0"
+            params = (self.pose_model,)
+        elif detector == "censorships":
+            matches = "JOIN censorship_runs USING(media,seconds) JOIN json_each(scores) WHERE model=? AND value>=?"
+            params = (self.censorship_model, request.match_threshold)
+        elif detector == "overlays":
+            matches = "JOIN overlay_runs USING(media,seconds) WHERE template IN (SELECT value FROM json_each(?)) AND score>=?"
+            params = (json.dumps(sorted(self.overlay_keys)), request.match_threshold)
+        elif detector == "audio":
+            source = "visible"
+            matches = "JOIN audio_runs USING(media) JOIN json_each(scores) WHERE prompts=? AND value>=?"
+            params = (json.dumps(self.audio_prompts), request.match_threshold)
+        elif detector == "depth":
+            source = "visible"
+            matches = "JOIN depth_profiles USING(media) WHERE model=? AND version=?"
+            params = (DEPTH_MODEL, PROFILE_VERSION)
+        with self.db:
+            self.db.execute(f"""WITH matched AS MATERIALIZED (
+                SELECT DISTINCT {source}.media FROM {source} {matches})
+                DELETE FROM scope WHERE path IN (
+                    SELECT path FROM matched JOIN files ON files.media=matched.media)""", params)
 
     def pending_faces(self, media):
         return self.db.execute(
@@ -1034,7 +1082,7 @@ class Catalog(CatalogView):
                 points=(points * [sx, sy, 1]).tolist(),
             ))
         self.db.execute(
-            "INSERT INTO pose_frames VALUES(?,?,?,?)", (media, model, seconds, json.dumps(people))
+            "INSERT OR REPLACE INTO pose_frames VALUES(?,?,?,?)", (media, model, seconds, json.dumps(people))
         )
         return True
 

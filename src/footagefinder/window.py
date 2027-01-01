@@ -136,8 +136,10 @@ class FilterMenu(QMenu):
 
 
 class DisplayDetectionButton(QPushButton):
-    def __init__(self, original, cards, detect, kind=None):
-        super().__init__(f"{original.text()} (display)", original.parentWidget())
+    def __init__(self, original, cards, detect, kind=None, *, missing=False):
+        scope = "missing" if missing else "display"
+        super().__init__(f"{original.text()} ({scope})", original.parentWidget())
+        self.missing = missing
         self.original = original
         self.cards = cards
         self.detect = detect
@@ -161,7 +163,7 @@ class DisplayDetectionButton(QPushButton):
         paths = tuple(dict.fromkeys(item["path"] for item in self.cards.items
                                     if self.kind is None or item["kind"] == self.kind))
         if paths:
-            self.detect(paths)
+            self.detect(paths, retry_missing=self.missing)
 
 
 def button(title, callback):
@@ -719,6 +721,8 @@ class Window(QMainWindow):
             layout = panel.layout()
             position = 1 if panel is self.overlays else layout.indexOf(original) + 1
             layout.insertWidget(position, panel.run_display)
+            panel.run_missing = DisplayDetectionButton(original, self.grid.cards, detect, kind, missing=True)
+            layout.insertWidget(position + 1, panel.run_missing)
         self.split.setSizes([780, 368])
         self.split.setStretchFactor(0, 1)
         if not no_profile and self.settings.contains("geometry"):
@@ -1170,19 +1174,19 @@ class Window(QMainWindow):
         self.scan("Media refresh", "Loading media", processors, missing_only=True,
                   refresh_roots=refresh_roots)
 
-    def run_faces(self, selected=()):
+    def run_faces(self, selected=(), *, retry_missing=False):
         self.applied_confidence = self.face_confidence.value()
         self.confidence_hint.hide()
-        self.scan("Face detection", "Detecting faces", {"faces"}, selected=selected)
+        self.scan("Face detection", "Detecting faces", {"faces"}, selected=selected, retry_missing=retry_missing)
 
     def update_segment_models(self):
         self.indexer.segment_models = frozenset(self.labels.segment_models | {SKIN_MODEL})
 
-    def run_censorships(self, selected=()):
-        self.scan("Censorship detection", "Detecting censorships", {"censorships"}, selected=selected)
+    def run_censorships(self, selected=(), *, retry_missing=False):
+        self.scan("Censorship detection", "Detecting censorships", {"censorships"}, selected=selected, retry_missing=retry_missing)
 
-    def run_segments(self, selected=()):
-        self.scan("Segment detection", "Detecting segments", {"objects"}, selected=selected, segments=True)
+    def run_segments(self, selected=(), *, retry_missing=False):
+        self.scan("Segment detection", "Detecting segments", {"objects"}, selected=selected, segments=True, retry_missing=retry_missing)
 
     def clear_skin_display(self, selected=()):
         self.latest_query = None
@@ -1198,26 +1202,26 @@ class Window(QMainWindow):
                 items[row] = dict(item, skin_sample=None, skin_tones=(), observations=())
         self.selected()
 
-    def run_hair(self, selected=()):
-        self.scan("Hair Color", "Detecting hair color", {"hair"}, selected=selected)
+    def run_hair(self, selected=(), *, retry_missing=False):
+        self.scan("Hair Color", "Detecting hair color", {"hair"}, selected=selected, retry_missing=retry_missing)
 
-    def run_skin_tones(self, selected=()):
-        self.scan("Skin Tones", "Detecting skin tones", {"skin_tones"}, selected=selected)
+    def run_skin_tones(self, selected=(), *, retry_missing=False):
+        self.scan("Skin Tones", "Detecting skin tones", {"skin_tones"}, selected=selected, retry_missing=retry_missing)
 
-    def run_depth(self, selected=()):
-        self.scan("Depth detection", "Detecting depth", {"depth"}, selected=selected)
+    def run_depth(self, selected=(), *, retry_missing=False):
+        self.scan("Depth detection", "Detecting depth", {"depth"}, selected=selected, retry_missing=retry_missing)
 
-    def run_audio(self, selected=()):
-        self.scan("Audio detection", "Detecting audio", {"audio"}, selected=selected)
+    def run_audio(self, selected=(), *, retry_missing=False):
+        self.scan("Audio detection", "Detecting audio", {"audio"}, selected=selected, retry_missing=retry_missing)
 
-    def run_overlays(self, selected=()):
-        self.scan("Overlay detection", "Detecting overlays", {"overlays"}, selected=selected)
+    def run_overlays(self, selected=(), *, retry_missing=False):
+        self.scan("Overlay detection", "Detecting overlays", {"overlays"}, selected=selected, retry_missing=retry_missing)
 
-    def run_labels(self, selected=()):
-        self.scan("Label detection", "Detecting labels", {"objects"}, selected=selected)
+    def run_labels(self, selected=(), *, retry_missing=False):
+        self.scan("Label detection", "Detecting labels", {"objects"}, selected=selected, retry_missing=retry_missing)
 
-    def run_poses(self, selected=()):
-        self.scan("Pose detection", "Detecting poses", {"poses"}, selected=selected)
+    def run_poses(self, selected=(), *, retry_missing=False):
+        self.scan("Pose detection", "Detecting poses", {"poses"}, selected=selected, retry_missing=retry_missing)
 
     def set_processing(self, active):
         self.scanning = active
@@ -1233,7 +1237,7 @@ class Window(QMainWindow):
         self.audio.manage.setEnabled(not active)
 
     def scan(self, task, action, processors, *, missing_only=False, selected=(), segments=False,
-             refresh_roots=None):
+             refresh_roots=None, retry_missing=False):
         panel = self.segments if segments else self.labels
         model = panel.detector.currentData() if "objects" in processors else None
         pose_model = self.poses.detector.currentData() if "poses" in processors else None
@@ -1245,6 +1249,15 @@ class Window(QMainWindow):
             yolo = self.censorships.yolo.run(self.censorships.detector.currentData())
         else:
             yolo = self.labels.yolo.run(model, pose_model)
+        match_threshold = 0
+        if retry_missing:
+            processor, = processors
+            match_threshold = {
+                "audio": self.audio.threshold.value(),
+                "skin_tones": self.skin_tones.threshold.value() / 100,
+                "censorships": self.censorships.confidence.value() / 100,
+                "overlays": 1 - self.overlays.sensitivity.value() / 250,
+            }.get(processor, 0)
         request = ScanRequest(
             task, action, self.sources.enabled_roots(), self.distance.value(),
             self.sources.frame_count.value(), self.sources.frame_quality.currentText(),
@@ -1252,6 +1265,8 @@ class Window(QMainWindow):
             self.face_threads.value(), self.sources.scan_threads.value(),
             frozenset(processors), missing_only, tuple(sorted(self.audio.labels.values())),
             self.overlays.templates() if "overlays" in processors else {}, tuple(selected), segments,
+            retry_missing=retry_missing,
+            match_threshold=match_threshold,
             segment_model=self.segments.detector.currentData(),
             censorship_run=self.censorships.yolo.run(self.censorships.detector.currentData()),
             label_confidence=self.labels.confidence.value() / 100,
@@ -1312,7 +1327,7 @@ class Window(QMainWindow):
             self.finish_sort("superseded")
         request = self.request = job.batches.popleft()
         self.scan_job = job
-        if "skin_tones" in request.processors and not request.missing_only and job.paused_samples is None:
+        if "skin_tones" in request.processors and not (request.missing_only or request.retry_missing) and job.paused_samples is None:
             self.clear_skin_display(request.selected)
         self.task = request.name
         self.action = request.action
@@ -1547,7 +1562,7 @@ class Window(QMainWindow):
             self.activity.set_status(job, f"{self.task} {state}")
             return
         if self.request.catalog_samples:
-            queue = self.queues[self.request.queue_key]
+            queue, = self.queues.values()
             state = {"Stopping": "stopped", "Clearing": "cleared"}.get(queue.ending, "stopped" if stop.is_set() else "complete")
             message = f"{queue.task.name} {state} ({queue.offset}/{queue.total} samples processed)"
             if state == "complete" and not queue.total:

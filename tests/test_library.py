@@ -6,6 +6,7 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import av
@@ -49,6 +50,42 @@ def write_clip(path, sticker=None, size=(160, 120)):
 
 
 class LibraryTest(unittest.TestCase):
+    def test_missing_detection_scope_checks_hits_for_the_current_detector(self):
+        from footagefinder.depth import MODEL, PROFILE_VERSION
+
+        catalog = Catalog(Path(self.enterContext(TemporaryDirectory())))
+        self.addCleanup(catalog.db.close)
+        db = catalog.db
+        paths = ("matched.jpg", "missing.jpg", "alias.jpg")
+        catalog.object_model, catalog.segment_model, catalog.pose_model = "label", "segment", "pose"
+        catalog.censorship_model = "censor"
+        catalog.overlay_keys = {"overlay"}
+        catalog.audio_prompts = ("sound",)
+        with db:
+            db.executemany("INSERT INTO media(id,kind) VALUES(?,'Image')", [(1,), (2,)])
+            db.executemany("INSERT INTO files(path,media) VALUES(?,?)", zip(paths, (1, 2, 1)))
+            db.execute("INSERT INTO faces(media,seconds,score) VALUES(1,0,.9)")
+            db.executemany("INSERT INTO hair_frames VALUES(?,0)", [(1,), (2,)])
+            db.execute("INSERT INTO hair_samples(media,seconds,ordinal,shade) VALUES(1,0,0,'1')")
+            db.executemany("INSERT INTO skin_frames VALUES(?,0,?)", [(1, "[[12,34,56]]"), (2, "[null]")])
+            db.execute("INSERT INTO skin_faces(media,seconds,ordinal,score) VALUES(1,0,0,.9)")
+            db.executemany("INSERT INTO objects VALUES(?,0,'hat',?,NULL,?)",
+                           [(1,.9,"label"), (1,.9,"segment"), (2,.9,"other"), (2,.1,"label")])
+            db.executemany("INSERT INTO pose_frames VALUES(?,'pose',0,?)", [(1, "[{}]"), (2, "[]")])
+            db.executemany("INSERT INTO censorship_runs VALUES(?,'censor',0,?,2)",
+                           [(1, '{"pixelation":0.9}'), (2, '{"pixelation":0.1}')])
+            db.executemany("INSERT INTO overlay_runs(media,seconds,template,score) VALUES(?,0,'overlay',?)",
+                           [(1,.9), (2,.1)])
+            db.executemany("INSERT INTO audio_runs VALUES(?,'[\"sound\"]',?)",
+                           [(1, '{"sound":0.9}'), (2, '{"sound":0.1}')])
+            db.execute("INSERT INTO depth_profiles VALUES(1,?,?,?)", (MODEL, PROFILE_VERSION, b"profile"))
+        for key in ("faces", "hair", "skin_tones", "objects", "segments", "poses", "censorships",
+                    "overlays", "audio", "depth"):
+            with self.subTest(detector=key):
+                catalog.set_scope(paths)
+                catalog.limit_to_missing_detections(SimpleNamespace(queue_key=key, match_threshold=.5))
+                self.assertEqual([path for path, in db.execute("SELECT path FROM scope")], ["missing.jpg"])
+
     def test_bt2020_constant_luminance_video_frame(self):
         for color_range, samples, rgb in (
             (1, (16, 128, 128), (0, 0, 0)),

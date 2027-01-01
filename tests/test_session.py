@@ -1514,19 +1514,26 @@ class SessionTest(unittest.TestCase):
                 with self.subTest(detector=key):
                     display = panel.run_display
                     self.assertEqual(display.text(), original.text() + " (display)")
+                    missing = panel.run_missing
+                    self.assertEqual(missing.text(), original.text() + " (missing)")
+                    self.assertEqual(panel.layout().indexOf(missing), panel.layout().indexOf(display) + 1)
                     original.setEnabled(False)
                     self.assertFalse(display.isEnabled())
                     original.setEnabled(True)
                     self.assertTrue(display.isEnabled())
                     display.click()
+                    missing.click()
                     original.click()
-                    scoped, full = w.manual[key].batches
+                    scoped, retry, full = w.manual[key].batches
                     expected = paths
                     if key == "audio":
                         expected = (str(video),)
                     elif key == "depth":
                         expected = tuple(path for path in paths if path != str(video))
                     self.assertEqual(scoped.selected, expected)
+                    self.assertEqual(retry.selected, expected)
+                    self.assertTrue(retry.retry_missing)
+                    self.assertFalse(scoped.retry_missing)
                     self.assertEqual(full.selected, ())
             w.search.clear()
             self.wait_for(lambda: w.grid.cards.rowCount() == 103)
@@ -1535,7 +1542,8 @@ class SessionTest(unittest.TestCase):
             self.wait_for(lambda: not w.grid.cards.rowCount())
             self.assertFalse(w.casting_panel.run_display.isEnabled())
             w.casting_panel.run_display.click()
-            self.assertEqual(len(w.manual["faces"].batches), 2)
+            self.assertFalse(w.casting_panel.run_missing.isEnabled())
+            self.assertEqual(len(w.manual["faces"].batches), 3)
         self.assertEqual(scans.count(), 0)
 
     def test_grid_detect_menu_targets(self):
@@ -3857,9 +3865,9 @@ os._exit(9)
             for panel, action in (
                 (w.sources.widget(), w.sources.stop),
                 (w.sources.scroll.widget(), w.sources.show_all),
-                (w.casting_panel, w.casting_panel.run_display),
-                (w.labels, w.labels.run_display),
-                (w.poses, w.poses.run_display),
+                (w.casting_panel, w.casting_panel.run_missing),
+                (w.labels, w.labels.run_missing),
+                (w.poses, w.poses.run_missing),
             ):
                 layout = panel.layout()
                 self.assertIs(layout.itemAt(layout.count() - 1).widget(), action)
@@ -4958,10 +4966,27 @@ os._exit(9)
             self.wait_for(lambda: not w.scanning)
             self.assertEqual(parse.call_count, 1)
             self.assertEqual(set(w.hair.index), {a, b})
+            w.run_hair()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(parse.call_count, 3)
+            w.search.setText("2.jpg")
+            self.wait_for(lambda: w.grid.cards.rowCount() == 1)
+            parse.return_value = samples
+            w.hair.run_missing.click()
+            self.wait_for(lambda: not w.scanning and bool(w.grid.cards.items[0]["hair"]))
+            self.assertEqual(parse.call_count, 4)
+            w.hair.run_missing.click()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(parse.call_count, 4)
+            w.search.clear()
+            self.wait_for(lambda: w.grid.cards.rowCount() == 3)
+            self.assertEqual([bool(i["hair"]) for i in sorted(w.grid.cards.items, key=lambda i: i["path"])],
+                             [True, True, False])
+            parse.return_value = []
             catalog = Catalog(self.config)
             clear_cache(catalog, "Hair color samples")
             catalog.db.close()
-            w.run_hair((path,))
+            w.run_hair()
             self.wait_for(lambda: not w.scanning and not w.hair.index)
             self.assertEqual(len(w.grid.cards.items), 3)
 

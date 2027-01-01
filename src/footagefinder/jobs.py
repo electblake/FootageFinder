@@ -162,10 +162,12 @@ class ScanRequest:
     video_only: frozenset = frozenset()
     orientation: str = "All"
     kind: str = "All media"
+    retry_missing: bool = False
+    match_threshold: float = 0
 
     @property
     def catalog_samples(self):
-        return not self.missing_only and self.processors in ({"hair"}, {"skin_tones"})
+        return self.retry_missing or (not self.missing_only and self.processors in ({"hair"}, {"skin_tones"}))
 
     @property
     def queue_key(self):
