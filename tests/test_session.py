@@ -2027,6 +2027,58 @@ class SessionTest(unittest.TestCase):
         tabs.tabBar().tabButton(1, QTabBar.RightSide).click()
         self.assertIs(final.active_grid(), final.grid)
 
+    def test_media_thumbnail_presets_preserve_page_selection_and_anchor(self):
+        w = self.open_window([str(self.sample_library())], refresh=False)
+        grid = w.grid
+        selector = w.media_thumbnail_size
+        self.assertEqual(selector.accessibleName(), "Thumbnail size")
+        self.assertEqual(selector.toolTip(), "Thumbnail size")
+        self.assertEqual(selector.currentText(), "Medium")
+        self.assertEqual([selector.itemText(i) for i in range(selector.count())], ["Small", "Medium", "Large"])
+        self.assertGreater(selector.x(), w.display.x())
+        item = grid.cards.items[0]
+        matches = []
+        for i in range(1000):
+            path = self.config / f"tile-{i}.jpg"
+            path.hardlink_to(item["path"])
+            matches.append(dict(item, path=str(path), width=120, height=180 if i % 2 else 80))
+        w.display_items(matches, preserve=False, shown_counts={})
+        w.pager.number.setValue(2)
+        grid.resize(920, 480)
+        query = w.latest_query
+        scans = QSignalSpy(w.scanRequested)
+        for layout in ("Grid", "Masonry"):
+            w.display.setCurrentText(layout)
+            current = grid.cards.index(100)
+            grid.setCurrentIndex(current)
+            grid.scrollTo(current)
+            medium = grid.columns
+            for size in ("Small", "Large", "Medium", "Large", "Small", "Medium"):
+                _, row, top = grid.visible_anchor()
+                selector.setCurrentText(size)
+                rect = grid.visualRect(grid.cards.index(row))
+                self.assertTrue(rect.intersects(grid.viewport().rect()))
+                self.assertEqual(rect.top(), max(top, 1 - rect.height()))
+                if size == "Medium":
+                    self.assertEqual(grid.columns, medium)
+                elif size == "Small":
+                    self.assertGreater(grid.columns, medium)
+                else:
+                    self.assertLess(grid.columns, medium)
+                if layout == "Masonry":
+                    card = grid.cards.items[row]
+                    self.assertEqual(rect.height(), round(rect.width() * card["height"] / card["width"]))
+                self.assertEqual(grid.selectedIndexes(), [current])
+                self.assertEqual(w.pager.number.value(), 2)
+                self.assertIs(grid.matches, matches)
+        selector.setCurrentText("Large")
+        w.display.setCurrentText("Grid")
+        self.assertEqual(selector.currentText(), "Large")
+        w.open_selected_tab()
+        self.assertEqual(w.active_grid().target_width, grid.target_width)
+        self.assertIs(w.latest_query, query)
+        self.assertEqual(scans.count(), 0)
+
     def test_media_layouts(self):
         grid = MediaGrid()
         self.addCleanup(grid.close)

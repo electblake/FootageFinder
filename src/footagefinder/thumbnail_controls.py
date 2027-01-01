@@ -1,14 +1,19 @@
 from PySide6.QtWidgets import QComboBox, QFormLayout
 
 
+def thumbnail_size_selector():
+    selector = QComboBox()
+    for label, scale in (("Small", 0.64), ("Medium", 1.0), ("Large", 1.5)):
+        selector.addItem(label, scale)
+    selector.setCurrentText("Medium")
+    return selector
+
+
 class ThumbnailControls(QFormLayout):
     def __init__(self, views):
         super().__init__()
         self.views = [(view, view.iconSize(), view.gridSize()) for view in views]
-        self.thumbnail_size = QComboBox()
-        for label, scale in (("Small", 0.64), ("Medium", 1.0), ("Large", 1.5)):
-            self.thumbnail_size.addItem(label, scale)
-        self.thumbnail_size.setCurrentText("Medium")
+        self.thumbnail_size = thumbnail_size_selector()
         self.addRow("Thumbnail Size", self.thumbnail_size)
         self.sort = QComboBox()
         self.sort.addItems(["Default", "Matches"])

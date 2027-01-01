@@ -88,7 +88,7 @@ from .skin_tones import MATCH_OPTIONS, SKIN_MODEL
 from .sources import FrameAnalysis, SourceFolders
 from .subdirs import Subdirs
 from .themes import ThemeDialog
-from .thumbnail_controls import ThumbnailControls
+from .thumbnail_controls import ThumbnailControls, thumbnail_size_selector
 from .updates import UpdateDialog
 from .workers import compact_reason, Grouper, Indexer, Worker
 from .yolo import YoloControls
@@ -463,6 +463,10 @@ class Window(QMainWindow):
         middle = QVBoxLayout(center)
         self.display = combo(["Grid", "Masonry"])
         self.display.setAccessibleName("Display")
+        self.media_thumbnail_size = thumbnail_size_selector()
+        self.media_thumbnail_size.setAccessibleName("Thumbnail size")
+        self.media_thumbnail_size.setToolTip("Thumbnail size")
+        self.media_thumbnail_size.currentIndexChanged.connect(self.resize_media_thumbnails)
         self.kind = combo(["All media", "Image", "Video"])
         self.orientation = QComboBox()
         self.orientation.addItem("Any Orientation", "All")
@@ -496,6 +500,7 @@ class Window(QMainWindow):
         filters = row(
             middle,
             self.display,
+            self.media_thumbnail_size,
             self.kind,
             self.orientation,
             self.sort,
@@ -911,6 +916,7 @@ class Window(QMainWindow):
         self.connect_media_grid(grid)
         grid.set_display_limit(self.grid.cards.display_limit)
         grid.set_layout(self.display.currentText())
+        grid.set_thumbnail_scale(self.media_thumbnail_size.currentData())
         grid.set_select_mode(self.select_mode.isChecked())
         grid.set_cluster_borders(self.enable_clusters.isChecked() and self.cluster_borders.isChecked())
         grid.moved.connect(self.sources_changed)
@@ -1010,6 +1016,11 @@ class Window(QMainWindow):
         self.grid.selectAll()
         self.grid.all_matches_selected = bool(self.grid.matches)
         self.update_pack_action()
+
+    def resize_media_thumbnails(self):
+        scale = self.media_thumbnail_size.currentData()
+        for grid in (self.grid, *self.media_tabs.selections()):
+            grid.set_thumbnail_scale(scale)
 
     def change_grid_limit(self, limit):
         if self.settings is not None:

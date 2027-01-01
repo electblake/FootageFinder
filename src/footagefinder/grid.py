@@ -285,6 +285,7 @@ class MediaGrid(QAbstractItemView):
         self.anchor = QPersistentModelIndex()
         self.scrollbar_anchor = None
         self.covers = MediaDelegate(self)
+        self.target_width = MediaDelegate.width
         self.columns = 1
         self.viewport_image = None
         self.viewport_key = None
@@ -340,6 +341,21 @@ class MediaGrid(QAbstractItemView):
         if visible:
             self.scrollTo(current)
 
+    def set_thumbnail_scale(self, scale):
+        width = round(MediaDelegate.width * scale)
+        if width == self.target_width:
+            return
+        anchor = self.visible_anchor()
+        self.target_width = width
+        self.layout_items = None
+        self.doItemsLayout()
+        if anchor is not None:
+            _, row, top = anchor
+            rect = self.visualRect(self.cards.index(row))
+            top = max(top, 1 - rect.height())
+            self.verticalScrollBar().setValue(self.verticalOffset() + rect.top() - top)
+        self.viewport().update()
+
     def set_display_limit(self, count):
         self.cards.display_limit = count
         while len(self.cards.pixmaps) > count:
@@ -385,7 +401,7 @@ class MediaGrid(QAbstractItemView):
 
     def updateGeometries(self):
         width = max(1, self.viewport().width())
-        self.columns = max(1, round((width + self.gap) / (208 + self.gap)))
+        self.columns = max(1, round((width + self.gap) / (self.target_width + self.gap)))
         self.covers.width = max(1, (width + self.gap) // self.columns - self.gap)
         items = self.cards.items
         if self.covers.masonry:
@@ -477,7 +493,7 @@ class MediaGrid(QAbstractItemView):
         viewport = self.viewport().rect()
         visible = list(self.rows_in(viewport))
         composite = len(visible) > self.cards.display_limit
-        key = (self.cards.generation, self.verticalOffset(), self.covers.masonry, viewport.size())
+        key = (self.cards.generation, self.verticalOffset(), self.covers.masonry, self.covers.width, viewport.size())
         if not composite or key != self.viewport_key:
             self.rendered.clear()
             self.viewport_image = QPixmap(viewport.size()) if composite else None

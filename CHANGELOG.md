@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.86.0] - 2027-01-01
+
+### Added
+
+- Added Small, Medium and Large thumbnail sizes beside the Grid/Masonry selector. Resizing keeps the current page, selection and scroll position. Medium retains the original tile size.
+
 ## [0.85.0] - 2027-01-01
 
 ### Added
