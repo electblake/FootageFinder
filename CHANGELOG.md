@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.87.0] - 2027-01-01
+
+### Added
+
+- Copy selected media into an existing selection tab or move it between selection tabs from the grid context menu. Each tab keeps one entry per file.
+- Jump to the first or last page in Media Library and selection tabs.
+
+### Changed
+
+- View > Filters lists filters alphabetically while preserving tab order and visibility.
+
+### Fixed
+
+- Selection grids keep visible tiles in place when a page limit change adds or removes trailing items. Scrollbar width stays stable between pages.
+
 ## [0.86.0] - 2027-01-01
 
 ### Added

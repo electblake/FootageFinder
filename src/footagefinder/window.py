@@ -224,6 +224,7 @@ class Window(QMainWindow):
     queryRequested = Signal(object, object)
     preparePackSelection = Signal(object,object,object)
     restoreSelectionCount = Signal(object)
+    selectionTransfer = Signal(object, object, object)
     selectionEdit = Signal(object,object)
     captureSelection = Signal(object, object)
     savedPageRequested = Signal(object, int, int, float, int, object)
@@ -399,6 +400,7 @@ class Window(QMainWindow):
         self.preparePackSelection.connect(self.worker.prepare_pack_selection)
         self.worker.pack_selection_ready.connect(lambda paths,name,action: self.show_pack_dialog(name,paths,action))
         self.restoreSelectionCount.connect(self.worker.read_selection_count)
+        self.selectionTransfer.connect(self.worker.transfer_selection)
         self.selectionEdit.connect(self.worker.edit_selection)
         self.worker.selection_edited.connect(self.selection_edited)
         self.captureSelection.connect(self.worker.capture_selection)
@@ -696,7 +698,8 @@ class Window(QMainWindow):
         self.filter_menu = FilterMenu("Filters", view)
         view.addMenu(self.filter_menu)
         hidden = {"Clusters" if name == "Groups" else name for name in self.preference("hiddenPanels", [])}
-        for name, panel in self.filter_panels.items():
+        for name in sorted(self.filter_panels, key=str.casefold):
+            panel = self.filter_panels[name]
             action = self.filter_menu.addAction(name)
             action.setCheckable(True)
             action.setChecked(name not in hidden)
@@ -951,6 +954,31 @@ class Window(QMainWindow):
         self.persist_selection_tabs()
         self.media_tabs.setCurrentWidget(target)
 
+    def transfer_selection(self, source, target, matches, move):
+        disk_matches = isinstance(matches, (SavedSelection, ResultSnapshot, CatalogMatches))
+        if (disk_matches or isinstance(target.matches, SavedSelection)
+                or (move and isinstance(source.matches, SavedSelection))
+                or len(target.paths) + len(matches) > 8192):
+            if not isinstance(target.matches, SavedSelection):
+                self.edit_disk_selection(target)
+            if move and not isinstance(source.matches, SavedSelection):
+                self.edit_disk_selection(source)
+            batches = matches if disk_matches else (tuple(row["path"] for row in matches),)
+            self.selectionTransfer.emit(target.matches, source.matches if move else None, batches)
+            return
+        existing = set(target.paths)
+        for row in matches:
+            path = row["path"]
+            if path not in existing:
+                existing.add(path)
+                target.paths.append(path)
+                target.matches.append(row)
+        self.display_saved_page(target, target.pager.number.value())
+        if move:
+            self.remove_from_selection(source, matches)
+        else:
+            self.persist_selection_tabs()
+
     def edit_disk_selection(self, grid, *, add=(), remove=(), clear=False):
         saved = grid.matches
         if not isinstance(saved,SavedSelection):
@@ -1037,7 +1065,7 @@ class Window(QMainWindow):
     def saved_page_loaded(self, token, items):
         for grid in self.media_tabs.selections():
             if getattr(grid, "page_token", None) is token:
-                grid.cards.replace(items)
+                grid.cards.set_selection_page(items)
                 return
 
     def display_saved_page(self, grid, page):
@@ -1048,7 +1076,7 @@ class Window(QMainWindow):
             self.savedPageRequested.emit(grid.matches, grid.pager.number.value(), grid.pager.limit.value(),
                                          self.applied_confidence, self.distance.value(), grid.page_token)
         else:
-            grid.cards.replace(grid.matches[start:end])
+            grid.cards.set_selection_page(grid.matches[start:end])
         grid.range_label.setText(f"{start + 1:,}–{end:,} of {count:,}" if count else "0")
 
     def change_page(self, page):
@@ -2836,6 +2864,7 @@ class Window(QMainWindow):
             previous = set(grid.cards.paths(selection.selectedIndexes()))
         grid.context_selection = None
         if not selection.isSelected(index):
+            grid.all_matches_selected = False
             selection.setCurrentIndex(index, QItemSelectionModel.ClearAndSelect)
         indexes = selection.selectedIndexes()
         matches = grid.matches if grid.all_matches_selected else [index.data(Qt.UserRole) for index in sorted(indexes, key=lambda index: index.row())]
@@ -2853,6 +2882,15 @@ class Window(QMainWindow):
         menu.addAction(title, lambda: self.delete_files(matches if isinstance(matches, (CatalogMatches, ResultSnapshot, SavedSelection)) else paths())).setEnabled(not self.packing)
         menu.addAction("Copy files", grid.copy_files)
         menu.addAction("Copy file paths", lambda: QApplication.clipboard().setText("\n".join(paths())))
+        destinations = [tab for tab in self.media_tabs.selections() if tab is not grid]
+        for label, move in (("Copy to…", False), ("Move to…", True)):
+            if move and grid is self.grid:
+                continue
+            submenu = menu.addMenu(label)
+            for tab in destinations:
+                name = self.media_tabs.tabText(self.media_tabs.indexOf(tab))
+                submenu.addAction(name.replace("&", "&&"), partial(self.transfer_selection, grid, tab, matches, move))
+            submenu.setEnabled(bool(destinations))
         menu.addAction(self.pack_action)
         if cluster is not None:
             self.add_cluster_menu(menu, cluster, previous)

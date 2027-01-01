@@ -1138,6 +1138,13 @@ class Worker(QObject):
     def read_selection_count(self,saved):
         self.selection_edited.emit(type(saved)(saved.database,saved.stored_count()))
 
+    @Slot(object, object, object)
+    def transfer_selection(self, target, source, matches):
+        target, source = target.transfer(source, matches)
+        self.selection_edited.emit(target)
+        if source is not None:
+            self.selection_edited.emit(source)
+
     @Slot(object,object)
     def edit_selection(self,saved,edits):
         self.selection_edited.emit(saved.modify(*edits))

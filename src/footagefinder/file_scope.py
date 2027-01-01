@@ -419,6 +419,24 @@ class SavedSelection:
         for batch in self.targets():
             yield from ({"path": path} for path in batch)
 
+    def transfer(self, source, matches):
+        with closing(sqlite3.connect(self.database)) as db, db:
+            if source is not None:
+                db.execute("ATTACH DATABASE ? AS origin", (str(source.database),))
+            if source is not None and matches is source:
+                db.execute("INSERT OR IGNORE INTO selection(path) SELECT path FROM origin.selection ORDER BY position")
+                db.execute("DELETE FROM origin.selection")
+            else:
+                batches = matches.targets() if hasattr(matches, "targets") else matches
+                for batch in batches:
+                    db.executemany("INSERT OR IGNORE INTO selection(path) VALUES(?)", ((p,) for p in batch))
+                    if source is not None:
+                        db.executemany("DELETE FROM origin.selection WHERE path=?", ((p,) for p in batch))
+            target = replace(self, total=db.execute("SELECT count(*) FROM selection").fetchone()[0])
+            if source is not None:
+                source = replace(source, total=db.execute("SELECT count(*) FROM origin.selection").fetchone()[0])
+            return target, source
+
     def modify(self, create, added, removed, clear):
         with closing(sqlite3.connect(self.database)) as db, db:
             if create:

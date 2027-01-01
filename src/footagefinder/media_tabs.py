@@ -104,6 +104,9 @@ class MediaTabs(QTabWidget):
 
     def add_selection(self, title, paths, items):
         grid = MediaGrid()
+        # A proportional tile shrinks when the scrollbar appears. Reserve its
+        # width so a nearly full page cannot alternate between fitting and overflowing.
+        grid.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         grid.paths = paths
         grid.matches = items
         index = self.addTab(grid, title)

@@ -160,6 +160,22 @@ class MediaCards(Cards):
         self.dataChanged.connect(self.reset_window)
         self.rowsAboutToBeInserted.connect(self.reset_window)
 
+    def set_selection_page(self, rows):
+        # Changing the limit often only adds or removes rows at the end.
+        # Keep the visible indexes and their decoded thumbnails in place.
+        common = min(len(rows), len(self.items))
+        if self.items[:common] != rows[:common]:
+            self.replace(rows)
+        elif len(rows) < len(self.items):
+            self.beginRemoveRows(QModelIndex(), common, len(self.items) - 1)
+            self.items = rows
+            self.reset_window()
+            self.endRemoveRows()
+        elif len(rows) > len(self.items):
+            self.beginInsertRows(QModelIndex(), common, len(rows) - 1)
+            self.items = rows
+            self.endInsertRows()
+
     def reset_window(self, *_):
         self.generation += 1
         self.window_bounds = None
