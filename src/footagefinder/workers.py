@@ -301,10 +301,10 @@ class Indexer(QObject):
         self.remove_missing([path for files in known.values() for path in files])
         self.waiting.intersection_update(self.pending)
         self.scan_detail.emit(stop, f"discovery files={sum(counts.values())} planning_cache=True")
-        if not counts:
-            self.progress.emit(stop, 0, 0, 0, 0, monotonic())
         self.last_processed = len(self.paths) + self.unindexed_count
         self.last_updated = len(self.updated)
+        self.progress.emit(stop, self.last_processed, self.total, self.last_updated,
+                           self.refresh_done, monotonic())
 
     def plan_directories(self, listing, known, stop):
         checked = [p for folder in listing for p in known.pop(folder, ())]

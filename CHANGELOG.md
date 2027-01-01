@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.72.1] - 2026-12-31
+
+### Fixed
+
+- Media refresh reports videos with unavailable decoders by filename and continues indexing later files when an orientation filter is active.
+- Activity shows the final file count when directory discovery finishes after the last indexing batch.
+
 ## [0.72.0] - 2026-12-31
 
 ### Changed

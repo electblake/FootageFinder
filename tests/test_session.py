@@ -5459,6 +5459,38 @@ os._exit(9)
             self.wait_for(lambda: w.grid.cards.rowCount() == expected)
             self.assertEqual(next(w.sources.source_items()).text(w.sources.TOTAL), str(int(i > 0)))
 
+    def test_refresh_skips_missing_video_decoders_across_batches(self):
+        for orientation in ("Any Orientation", "Portrait"):
+            with self.subTest(orientation=orientation):
+                self.config = Path(self.enterContext(TemporaryDirectory()))
+                source = self.config / "videos"
+                source.mkdir()
+                names = ("a.mp4", "b.mp4", "c.mp4", "d.mp4", "e.mp4")
+                for i, name in enumerate(names):
+                    path = source / name
+                    write_clip(path, size=(64 + 8 * i, 128))
+                    if name in ("c.mp4", "d.mp4"):
+                        # Keep the video track but remove the codec identifiers.
+                        path.write_bytes(path.read_bytes().replace(b"mp4v", b"zzzz").replace(b"esds", b"free"))
+                        with av.open(str(path)) as container:
+                            self.assertIsNone(container.streams.video[0].cctx)
+                w = self.open_window([str(source)], refresh=False)
+                w.sources.scan_threads.setValue(2)
+                w.orientation.setCurrentText(orientation)
+                w.sources.refresh_media.click()
+                self.wait_for(lambda: not w.scanning)
+                self.assertEqual(w.scan_failures, 2)
+                self.assertIn("3 updated, 0 reused, 2 failed", w.activity.status.text())
+                for name in ("c.mp4", "d.mp4"):
+                    self.assertRegex(w.activity.output.toPlainText(),
+                                     rf"Failed {re.escape(name)}: .*([Dd]ecoder not found|decoder unavailable)")
+                catalog = Catalog(self.config)
+                rows = catalog.db.execute("SELECT path,width,height FROM files JOIN media ON media=id").fetchall()
+                catalog.db.close()
+                self.assertEqual({(Path(p).name, x, y) for p, x, y in rows},
+                                 {("a.mp4", 64, 128), ("b.mp4", 72, 128), ("e.mp4", 96, 128)})
+                w.close()
+
     def test_refresh_continues_after_corrupt_video_and_indexes_replacement(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         source = self.config / "videos"

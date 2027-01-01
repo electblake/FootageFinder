@@ -345,7 +345,10 @@ def media_dimensions(path):
             if not video.streams.video:
                 return None
             stream = video.streams.video[0]
-            return stream.cctx.width, stream.cctx.height
+            decoder = stream.cctx
+            if decoder is None:
+                raise InvalidMedia("Video decoder unavailable")
+            return decoder.width, decoder.height
     with open_image(path) as image:
         if image.getexif().get(274) in (5, 6, 7, 8):
             return image.height, image.width
