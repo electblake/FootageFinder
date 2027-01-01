@@ -2662,6 +2662,95 @@ class SessionTest(unittest.TestCase):
                 self.assertEqual({Path(path) for path, in catalog.db.execute("SELECT path FROM files")}, expected)
                 catalog.db.close()
 
+    def test_pack_during_media_discovery(self):
+        self.use_local_tasks()
+        root = self.sample_library()
+        w = self.open_window([str(root)], refresh=False)
+        started, release = Event(), Event()
+        original = ScanTasks.discover
+
+        def hold_discovery(tasks, *args):
+            started.set()
+            release.wait(30)
+            return original(tasks, *args)
+
+        with patch.object(ScanTasks, "discover", hold_discovery):
+            self.addCleanup(release.set)
+            w.sources.refresh_media.click()
+            self.wait_for(started.is_set)
+            scan = w.scan_job
+            w.grid.setCurrentIndex(w.grid.cards.index(0))
+            source = Path(w.grid.current()["path"])
+            w.pack_action.trigger()
+            dialog = self.app.activeModalWidget()
+            self.assertIsInstance(dialog, PackToFolderDialog)
+            dialog.folder_name.setText("Moved")
+            w.grid.setCurrentIndex(w.grid.cards.index(1))
+            dialog.accept()
+            pack = w.pack_job
+            self.assertIn(scan, w.activity.active)
+            self.assertIn(pack, w.activity.active)
+            for widget in (w.search, w.tabs, w.sort, w.sources, w.menuBar()):
+                self.assertTrue(widget.isEnabled())
+            self.wait_for(lambda: not w.packing)
+            self.assertTrue(w.scanning)
+            self.assertEqual(pack.task.done, 1)
+            target = root / "Moved" / source.name
+            self.assertTrue(target.is_file())
+            release.set()
+            self.wait_for(lambda: not w.scanning)
+            w.request_display()
+            self.wait_for(lambda: target in [Path(row["path"]) for row in w.grid.cards.items])
+            paths = [Path(row["path"]) for row in w.grid.cards.items]
+            self.assertNotIn(source, paths)
+            self.assertEqual(paths.count(target), 1)
+            catalog = Catalog(self.config)
+            self.addCleanup(catalog.db.close)
+            stored = {Path(path) for path, in catalog.db.execute("SELECT path FROM files")}
+            self.assertEqual(stored, set(paths))
+
+    def test_stop_detection_during_bulk_pack(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        catalog = Catalog(self.config)
+        with catalog.db:
+            catalog.db.execute("DELETE FROM object_runs")
+        catalog.db.close()
+        w = self.open_window([str(source)], refresh=False)
+        detecting, transferring, release = Event(), Event(), Event()
+        self.addCleanup(release.set)
+
+        def detect(*args):
+            detecting.set()
+            release.wait(30)
+            return []
+
+        def copy(item, ask):
+            transferring.set()
+            release.wait(30)
+            return pack_file(item, ask)
+
+        with patch("footagefinder.catalog.Models") as models, patch("footagefinder.workers.pack_file", copy):
+            models.return_value.objects.side_effect = detect
+            w.labels.run_all.click()
+            self.wait_for(detecting.is_set)
+            w.select_all_matches()
+            selected = [Path(row["path"]) for row in w.grid.cards.items]
+            w.pack_action.trigger()
+            self.wait_for(lambda: isinstance(self.app.activeModalWidget(), PackToFolderDialog))
+            dialog = self.app.activeModalWidget()
+            dialog.folder_name.setText("Copies")
+            dialog.copy_mode.setChecked(True)
+            dialog.accept()
+            self.wait_for(transferring.is_set)
+            self.assertEqual(w.pack_job.task.total, len(selected))
+            w.sources.stop.click()
+            self.wait_for(lambda: not w.scanning)
+            self.assertTrue(w.packing)
+            release.set()
+            self.wait_for(lambda: not w.packing)
+            self.assertTrue(all((source / "Copies" / path.name).is_file() for path in selected))
+
     def test_partial_pack(self):
         self.config = Path(self.enterContext(TemporaryDirectory()))
         roots = [self.config / name for name in ("A", "B", "C")]
@@ -3761,6 +3850,7 @@ os._exit(9)
         def run(library, query):
             if query.work:
                 orders.append(query.order)
+                query.work.begin_phase("Sorting", len(library.items))
                 entered.set()
                 release.wait(10)
             return search(library, query)
@@ -3776,7 +3866,7 @@ os._exit(9)
             controls.pause.click()
             select("Hue")
             release.set()
-            self.wait_for(lambda: w.sort_job.current is None)
+            self.assertTrue(w.sort_job.current.paused)
             self.assertEqual(orders, ["Newest"])
             controls.pause.click()
             self.wait_for(lambda: w.sort_trace is None)
@@ -3793,6 +3883,50 @@ os._exit(9)
                 self.wait_for(lambda: w.sort_trace is None)
                 self.assertEqual(w.last_query.order, "Brightness")
                 self.assertNotIn("Largest", orders)
+
+    def test_waiting_catalog_sort_controls(self):
+        from footagefinder.workers import Worker
+
+        root = self.sample_library()
+        catalog = Catalog(self.config)
+        with catalog.db:
+            catalog.db.executemany("INSERT INTO files VALUES(?,1,1,1)",
+                                   ((str(root / f"extra-{i}.jpg"),) for i in range(8192)))
+        catalog.db.close()
+        w = self.open_window([str(root)], refresh=False)
+        self.wait_for(lambda: w.catalog_browsing and len(w.grid.matches) == 8195)
+        original = Worker.read_catalog_page
+        for action in ("stop", "clear", "resume"):
+            with self.subTest(action=action):
+                entered, release = Event(), Event()
+
+                def hold(worker, *args):
+                    entered.set()
+                    release.wait(15)
+                    return original(worker, *args)
+
+                with patch.object(Worker, "read_catalog_page", hold):
+                    w.search.setText(action)
+                    self.wait_for(entered.is_set)
+                    job = w.auto_sort
+                    self.wait_for(lambda: job in w.activity.active)
+                    controls = next(c for c in w.activity.controls if c.job is job)
+                    self.assertTrue(controls.isVisible())
+                    self.assertEqual(job.task.step[0], "Waiting for catalog")
+                    controls.pause.click()
+                    work = job.current
+                    self.assertTrue(work.paused)
+                    if action == "resume":
+                        controls.pause.click()
+                        self.assertFalse(work.paused)
+                    else:
+                        getattr(controls, action).click()
+                        self.assertTrue(work.cancelled())
+                        self.assertNotIn(job, w.activity.active)
+                    release.set()
+                    self.wait_for(lambda: job is not w.auto_sort)
+                w.search.clear()
+                self.wait_for(lambda: len(w.grid.matches) == 8195 and w.pending_grid_stop is None)
 
     def test_clustering_queue_buttons(self):
         w = self.open_window([str(self.sample_library())])
@@ -4961,7 +5095,7 @@ os._exit(9)
         panel.manage.click()
         self.assertTrue(panel.manager.isVisible())
         panel.manager.accept()
-        self.assertFalse(panel.run_all.isEnabled())
+        self.assertTrue(panel.run_all.isEnabled())
         w.set_packing(False)
         self.assertTrue(panel.run_all.isEnabled())
 

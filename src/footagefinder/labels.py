@@ -396,7 +396,6 @@ class YoloFilters(FilterPanel):
     def __init__(self, noun, data, settings):
         super().__init__(noun)
         self.data = data
-        self.packing = False
         self.filters = {}
         if settings is not None:
             settings.beginGroup(f"{noun}s/filters")
@@ -451,7 +450,7 @@ class YoloFilters(FilterPanel):
         yield from sorted((self.included | self.excluded) - self.index.keys())
 
     def update_run(self):
-        self.run_all.setEnabled(bool(self.detector.count()) and not self.packing)
+        self.run_all.setEnabled(bool(self.detector.count()))
 
     def caption(self, key):
         count = self.index[key]["count"] if key in self.index else 0

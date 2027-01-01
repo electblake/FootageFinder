@@ -90,7 +90,7 @@ from .subdirs import Subdirs
 from .themes import ThemeDialog
 from .thumbnail_controls import ThumbnailControls, thumbnail_size_selector
 from .updates import UpdateDialog
-from .workers import compact_reason, Grouper, Indexer, Worker
+from .workers import compact_reason, Grouper, Indexer, PackWorker, Worker
 from .yolo import YoloControls
 
 CONFIG = user_config_path("FootageFinder", appauthor=False)
@@ -213,7 +213,7 @@ class Window(QMainWindow):
     restoreRequested = Signal(object, object, int, float)
     purgeRequested = Signal(object, object, object, int, float)
     packRequested = Signal(object, object, object)
-    publishPack = Signal()
+    publishPack = Signal(bool)
     deleteRequested = Signal(object, object)
     publishDeletes = Signal(object)
     buildGroupsRequested = Signal()
@@ -260,6 +260,7 @@ class Window(QMainWindow):
         self.folder_merge = FolderMerge(self)
         self.packing = False
         self.pack_query = None
+        self.scan_moved_paths = set()
         self.delete_job = None
         self.recycled_visible = set()
         self.delete_reserved = set()
@@ -327,8 +328,9 @@ class Window(QMainWindow):
         distance = self.worker.distance
         self.indexer = Indexer(data, in_memory=no_profile)
         self.grouper = Grouper()
+        self.pack_worker = PackWorker(data / "library.sqlite3")
         self.threads = []
-        for task in (self.indexer, self.worker, self.grouper):
+        for task in (self.indexer, self.worker, self.grouper, self.pack_worker):
             thread = QThread(self)
             task.moveToThread(thread)
             thread.finished.connect(task.deleteLater)
@@ -343,10 +345,16 @@ class Window(QMainWindow):
         self.indexer.restore_progress.connect(self.catalog_restore_progress)
         self.indexer.released.connect(self.scan_released)
         self.deleteRequested.connect(self.indexer.delete_files)
-        self.packRequested.connect(self.indexer.pack)
-        self.publishPack.connect(self.indexer.publish_pack)
+        if no_profile:
+            self.packRequested.connect(self.indexer.pack_catalog.prepare)
+            self.indexer.pack_catalog.ready.connect(self.pack_worker.transfer)
+        else:
+            self.packRequested.connect(self.pack_worker.pack_from_catalog)
+        self.pack_worker.transferred.connect(self.indexer.pack_catalog.record)
+        self.publishPack.connect(self.indexer.pack_catalog.publish)
+        self.indexer.pack_catalog.published.connect(self.pack_scan_published)
         self.activity.controlled.connect(self.control_pack)
-        self.indexer.packed.connect(self.pack_finished)
+        self.pack_worker.finished.connect(self.pack_finished)
         self.indexer.catalog_facets.connect(self.set_catalog_facets)
         self.indexer.catalog_facets.connect(self.worker.set_browser_faces)
         self.worker.browser_faces.connect(self.set_browser_faces)
@@ -1152,7 +1160,7 @@ class Window(QMainWindow):
             self.ready = True
             self.active = stop
             query = self.refresh(from_batch=True)
-            if self.packing and self.publishing_pack:
+            if self.packing and self.publishing_pack and not self.pack_independent:
                 self.pack_query = query
 
     def catalog_page_loaded(self, stop, query, page, limit, rows):
@@ -1161,6 +1169,8 @@ class Window(QMainWindow):
             return
         self.pending_grid_stop = None
         self.last_query = query
+        if self.scan_moved_paths:
+            rows = [row for row in rows if row["path"] not in self.scan_moved_paths]
         count = self.catalog_match_count
         all_selected = self.grid.all_matches_selected
         self.display_page(rows, False, page=page, full_count=len(rows) if count is None else count)
@@ -1590,14 +1600,22 @@ class Window(QMainWindow):
     def control_work(self, job):
         if not isinstance(job, WorkQueue) or job not in self.activity.active:
             return
-        if job is self.sort_job and job.ending:
+        if (job is self.sort_job or job is self.auto_sort) and job.ending:
             active = job.current
-            keep = active.query if active and not active.stopped() else self.last_query
+            keep = active.query if active and not active.cancelled() else self.last_query
             self.latest_query = keep
             self.pending_grid_stop = None
             self.grid_refresh_due = False
             if keep:
                 self.sort.setCurrentText(keep.order)
+            if active and active.cancelled():
+                job.current = None
+                if job is self.auto_sort:
+                    self.auto_sort = None
+                if self.packing and self.publishing_pack and active.query is self.pack_query:
+                    self.publish_pack_changes()
+                    if self.packing:
+                        self.dispatch_pack()
         self.advance_work(job)
 
     def advance_work(self, job):
@@ -1745,7 +1763,7 @@ class Window(QMainWindow):
         self.scanning = active
         self.gpu_action.setEnabled(not active)
         if self.settings is not None:
-            self.database_action.setEnabled(not active)
+            self.database_action.setEnabled(not active and not self.packing)
         self.sources.stop.setEnabled(active)
         self.activity.cancel.setEnabled(active)
         self.activity.cancel.setVisible(active)
@@ -1833,6 +1851,7 @@ class Window(QMainWindow):
         self.update_pack_action()
 
     def start_scan(self, job):
+        self.scan_moved_paths.clear()
         if self.restore_job is not None:
             self.activity.finish(self.restore_job, "Superseded")
             self.restore_job = None
@@ -1877,7 +1896,7 @@ class Window(QMainWindow):
         self.dimension_rate = LoadRate()
         self.sample_rate = LoadRate()
         job.task.step_rate = ""
-        self.pack_action.setEnabled(False)
+        self.update_pack_action()
         self.scan_roots = job.view_roots = self.sources.enabled_roots()
         self.update_subdirs()
         discovery_roots = request.roots if request.refresh_roots is None else request.refresh_roots
@@ -2163,7 +2182,7 @@ class Window(QMainWindow):
         self.ready = True
         self.show_cast()
         query = self.refresh(from_batch=True)
-        if self.packing and self.publishing_pack:
+        if self.packing and self.publishing_pack and not self.pack_independent:
             self.pack_query = query
 
     def update_filter_tabs(self):
@@ -2295,8 +2314,7 @@ class Window(QMainWindow):
                 job.append([query.work])
                 job.dispatch()
                 self.auto_sort = job
-                if not catalog_order:
-                    QTimer.singleShot(500, self, lambda: self.show_auto_sort(job))
+                QTimer.singleShot(500, self, lambda: self.show_auto_sort(job))
                 if self.catalog_browsing:
                     self.catalog_page = 1
                     self.catalog_match_count = None
@@ -2306,8 +2324,8 @@ class Window(QMainWindow):
             return query
 
     def show_auto_sort(self, job):
-        if job is self.auto_sort and not job.current.stopped():
-            self.activity.begin(job, controllable=False)
+        if job is self.auto_sort and not job.current.cancelled():
+            self.activity.begin(job)
 
 
     def show_results(self, stop, query, items, group_index, groups, pose_groups, skin_summary, hair_index, depth_groups, shown_counts):
@@ -2321,9 +2339,7 @@ class Window(QMainWindow):
         self.skin_tones.set_index(skin_summary)
         self.hair.set_index(hair_index)
         moved = None
-        if self.packing:
-            if query is not self.pack_query:
-                return
+        if self.packing and self.publishing_pack and query is self.pack_query:
             moved = self.publish_pack_changes()
         if depth_groups is not None and depth_groups is not self.depth.groups:
             self.depth.set_groups(depth_groups)
@@ -2364,7 +2380,7 @@ class Window(QMainWindow):
     def display_items(self, items, preserve, moved=None, shown_counts=None, *, anchor_filter=False):
         if self.delete_job is not None:
             self.recycle_candidates = items
-        hidden = self.delete_reserved | self.recycled_visible
+        hidden = self.delete_reserved | self.recycled_visible | self.scan_moved_paths
         if hidden:
             items = [item for item in items if item["path"] not in hidden]
             shown_counts = None
@@ -2462,10 +2478,13 @@ class Window(QMainWindow):
 
     def selected(self):
         item = self.active_grid().current()
-        if not self.packing:
-            self.preview.display(item, self.overlays.details(item["media"]) if item else ())
+        transfer = self.pack_job.current if self.pack_job else None
+        if item and (Path(item["path"]) in self.reserved_moves or
+                     transfer and not transfer.copy and not transfer.link and Path(item["path"]) == transfer.source):
+            item = None
+        self.preview.display(item, self.overlays.details(item["media"]) if item else ())
         self.update_preview_filters()
-        self.similar.setEnabled(bool(item) and not self.packing)
+        self.similar.setEnabled(bool(item))
         if item:
             self.details.setText(item["path"])
         else:
@@ -2607,18 +2626,23 @@ class Window(QMainWindow):
         self.open_selection.setEnabled(count > 0)
         grid = self.active_grid()
         self.pack_action.setEnabled(grid.selectionModel().hasSelection() and self.can_pack(
-            (Path(item["path"]) for item in grid.selected_items()) if self.packing else ()
+            (Path(item["path"]) for item in grid.selected_items()) if self.packing and not grid.all_matches_selected else ()
         ))
 
     def can_pack(self, paths):
-        return (
-            not self.scanning and not self.manual
-            and self.active is self.stop
-            and (not self.packing or (
-                not self.pack_job.ending and not self.publishing_pack
-                and not any(path in self.reserved_moves or any(s.contains(path) for s in self.pack_job.reservations) for path in paths)
-            ))
-        )
+        if self.delete_job is not None:
+            return False
+        if not self.packing:
+            return True
+        return (not self.pack_job.ending and not self.publishing_pack
+                and (not (self.reserved_moves or self.pack_job.reservations) or not self.pack_conflict(paths)))
+
+    def pack_conflict(self, paths):
+        if isinstance(paths, PackSelection):
+            return (any(paths.contains(path) for path in self.reserved_moves) or
+                    any(paths.overlaps(other) for other in self.pack_job.reservations))
+        return any(path in self.reserved_moves or any(s.contains(path) for s in self.pack_job.reservations)
+                   for path in paths)
 
     def show_updates(self):
         if self.update_dialog is None:
@@ -2671,20 +2695,8 @@ class Window(QMainWindow):
 
     def set_packing(self, active):
         self.packing = active
-        for control in (self.search, self.min_depth, self.max_depth, self.sort, self.kind, self.orientation, self.invert_all, self.similar,
-                        self.clear_all, self.reset):
-            control.setEnabled(not active)
-        for i in range(self.tabs.count()):
-            panel = self.tabs.widget(i)
-            if panel not in (self.labels, self.segments, self.hair, self.skin_tones, self.censorships, self.poses):
-                panel.setEnabled(not active)
-        for panel in (self.labels, self.segments, self.hair, self.skin_tones, self.censorships):
-            panel.packing = active
-            panel.update_run()
-        self.poses.update_run()
-        self.sources.setEnabled(not active)
-        self.add_source.setEnabled(not active)
-        self.menuBar().setEnabled(not active)
+        if self.settings is not None:
+            self.database_action.setEnabled(not active and not self.scanning)
 
     def show_pack_dialog(self, folder_name="", paths=None, action=None):
         if paths is None:
@@ -2693,7 +2705,7 @@ class Window(QMainWindow):
                 self.preparePackSelection.emit(grid.matches,folder_name,action)
                 return
             paths = [Path(item["path"]) for item in grid.selected_items()]
-        if not paths or not self.can_pack(() if isinstance(paths,PackSelection) else paths):
+        if not paths or not self.can_pack(paths):
             return
         dialog = PackToFolderDialog(self, paths, self.scan_roots)
         if folder_name:
@@ -2708,6 +2720,8 @@ class Window(QMainWindow):
         dialog.setAttribute(Qt.WA_DeleteOnClose)
 
         def start():
+            if not self.can_pack(paths):
+                return
             name = dialog.folder_name.text()
             operation = COPY if dialog.copy_mode.isChecked() else MOVE
             if action == LINK:
@@ -2729,14 +2743,12 @@ class Window(QMainWindow):
 
     def enqueue_pack(self, items, find_id, selection=None, operation=None):
         if not self.packing:
-            if self.sort_trace:
-                self.finish_sort("superseded")
             self.pack_job = TransferQueue()
             self.activity.begin(self.pack_job)
             self.pack_trace = Trace(self.activity, "Pack to Folder")
             self.set_packing(True)
-            self.preview.display(None)
             self.publishing_pack = False
+            self.pack_independent = self.scanning
             self.moved = {}
             self.pack_skipped = 0
             self.pack_actions = set()
@@ -2778,6 +2790,8 @@ class Window(QMainWindow):
         job.task.step = (f"{action} {item.source.name}", 0, 0)
         self.activity.display()
         self.activity.set_status(job, f"{action} {item.source} to {target}")
+        if not item.copy and not item.link and self.preview.source and Path(self.preview.source[0]) == item.source:
+            self.preview.display(None)
         self.packRequested.emit(item, self.folder_merge.ask_pack, self.preview.image.pool)
 
     def pack_finished(self, outcome, media_id):
@@ -2804,8 +2818,15 @@ class Window(QMainWindow):
         if item.last_in_batch or not job.waiting or job.paused:
             self.publishing_pack = True
             self.update_pack_action()
-            self.publishPack.emit()
+            self.pack_independent |= self.scanning
+            self.publishPack.emit(self.pack_independent)
         else:
+            self.dispatch_pack()
+
+    def pack_scan_published(self):
+        self.scan_moved_paths.update(self.moved)
+        self.publish_pack_changes()
+        if self.packing:
             self.dispatch_pack()
 
     def publish_pack_changes(self):
@@ -2896,21 +2917,21 @@ class Window(QMainWindow):
             self.add_cluster_menu(menu, cluster, previous)
         self.add_grid_filters(menu, (grid.cards.items[i.row()] for i in indexes))
         detect = QMenu("Detect…", menu)
-        if not self.packing and self.enable_faces.isChecked():
+        if self.enable_faces.isChecked():
             detect.addAction("Faces", lambda: self.run_faces(detect_targets()))
-        if not self.packing and self.labels.detector.count():
+        if self.labels.detector.count():
             detect.addAction("Labels", lambda: self.scan(
                 "Label detection", "Detecting labels", {"objects"}, selected=detect_targets()
             ))
-        if not self.packing and self.segments.detector.count():
+        if self.segments.detector.count():
             detect.addAction("Segments", lambda: self.run_segments(detect_targets()))
-        if not self.packing and self.hair.detector.count():
+        if self.hair.detector.count():
             detect.addAction("Hair Colors", lambda: self.run_hair(detect_targets()))
-        if not self.packing and self.skin_tones.detector.count():
+        if self.skin_tones.detector.count():
             detect.addAction("Skin Tones", lambda: self.run_skin_tones(detect_targets()))
-        if not self.packing and self.censorships.detector.count():
+        if self.censorships.detector.count():
             detect.addAction("Censorships", lambda: self.run_censorships(detect_targets()))
-        if not self.packing and self.poses.detector.count():
+        if self.poses.detector.count():
             detect.addAction("Poses", lambda: self.scan(
                 "Pose detection", "Detecting poses", {"poses"}, selected=detect_targets()
             ))
@@ -3439,7 +3460,8 @@ class Window(QMainWindow):
         self.preview.display(None)
         self.preview.image.pool.waitForDone()
         self.closing.emit()
-        self.threads[2].quit()
+        for thread in self.threads[2:]:
+            thread.quit()
         for thread in self.threads:
             thread.wait()
         if self.settings is not None:

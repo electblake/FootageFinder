@@ -85,6 +85,8 @@ class QueueControls(QWidget):
         self.job = job
         self.setVisible(job is not None and job.ending != "Stopping")
         if job is not None:
+            sorting = isinstance(job, WorkQueue) and job.current and job.current.query is not None
+            self.pause.setToolTip("Pause sorting." if sorting else "Pause dispatch after active items finish.")
             self.pause.setText("Resume" if job.paused else "Pause")
             self.pause.setEnabled(not job.ending)
             self.clear.setEnabled(not job.ending)

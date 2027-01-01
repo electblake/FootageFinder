@@ -53,13 +53,19 @@ class PackSelection:
         self.saved = SavedSelection(Path(self.directory.name) / "paths.sqlite3",len(matches))
         self.saved.capture(matches)
         self.counts = Counter(Path(path).parent for batch in self.saved.targets() for path in batch)
+        self.total = sum(self.counts.values())
 
     def __len__(self):
-        return len(self.saved)
+        return self.total
 
     def contains(self, path):
         with closing(sqlite3.connect(self.saved.database)) as db:
             return db.execute("SELECT 1 FROM selection WHERE path=?",(str(path),)).fetchone() is not None
+
+    def overlaps(self, other):
+        with closing(sqlite3.connect(self.saved.database)) as db:
+            db.execute("ATTACH DATABASE ? AS other", (str(other.saved.database),))
+            return db.execute("SELECT 1 FROM selection JOIN other.selection USING(path) LIMIT 1").fetchone() is not None
 
     def groups(self, roots, mode):
         folders = {}

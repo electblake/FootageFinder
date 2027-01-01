@@ -1,17 +1,18 @@
 """The indexer owns SQLite. Queries and face clustering have independent event loops."""
 
 import json
+import sqlite3
 from os.path import dirname, normcase, splitext
 from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import closing, ExitStack
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 from threading import Lock
 from time import monotonic
 
-from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QThread, QTimer, Signal, Slot
 from send2trash import send2trash
 
 from . import search_index
@@ -66,6 +67,50 @@ class CatalogScope:
     models: frozenset
 
 
+class PackWorker(QObject):
+    transferred = Signal(object, str, object)
+    finished = Signal(str, object)
+
+    def __init__(self, database):
+        super().__init__()
+        self.database = database
+
+    @Slot(object, object, object)
+    def pack_from_catalog(self, item, ask, preview_pool):
+        with closing(sqlite3.connect(self.database.as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT media FROM files WHERE path=?", (str(item.source),)).fetchone()
+        self.transfer(item, ask, preview_pool, row[0] if row else None)
+
+    @Slot(object, object, object, object)
+    def transfer(self, item, ask, preview_pool, media):
+        preview_pool.waitForDone()
+        outcome = pack_file(item, ask)
+        self.transferred.emit(item, outcome, media)
+        self.finished.emit(outcome, media)
+
+
+class PackCatalog(QObject):
+    """Process transfer bookkeeping on the thread that owns the catalog."""
+    ready = Signal(object, object, object, object)
+    published = Signal()
+
+    @Slot(object, object, object)
+    def prepare(self, item, ask, preview_pool):
+        db = self.parent().catalog.db
+        row = db.execute("SELECT media FROM files WHERE path=?", (str(item.source),)).fetchone()
+        self.ready.emit(item, ask, preview_pool, row[0] if row else None)
+
+    @Slot(object, str, object)
+    def record(self, item, outcome, media):
+        self.parent().record_pack(item, outcome, media)
+
+    @Slot(bool)
+    def publish(self, independent):
+        self.parent().publish_pack()
+        if independent:
+            self.published.emit()
+
+
 class Indexer(QObject):
     folder_totals = Signal(object)
     disk_discovered = Signal(object, object)
@@ -100,7 +145,6 @@ class Indexer(QObject):
     deleted = Signal(str, int, object)
     recycle_failed = Signal(str)
     removed = Signal(object)
-    packed = Signal(str, object)
 
     def __init__(self, data, *, in_memory=False):
         super().__init__()
@@ -110,6 +154,7 @@ class Indexer(QObject):
         self.paged_scope = False
         self.segment_models = frozenset()
         self.catalog = None
+        self.pack_catalog = PackCatalog(self)
         self.manager = None
         self.pool = None
         self.unindexed_count = 0
@@ -123,6 +168,8 @@ class Indexer(QObject):
         self.view_deferred = False
         self.deferred_paths = {}
         self.published_scope = None
+        self.pack_sources = set()
+        self.pack_targets = set()
 
     def start_tasks(self, cleanup):
         self.stop_tasks()
@@ -186,6 +233,8 @@ class Indexer(QObject):
         self.video_only_scan = False
         self.orientation = "All"
         self.kind = "All media"
+        self.pack_sources.clear()
+        self.pack_targets.clear()
         self.scan_media = {}
         self.refresh_done = 0
         self.discovering = False
@@ -312,6 +361,7 @@ class Indexer(QObject):
         next_report = 0
         disk_published = False
         while not stop.is_set():
+            QCoreApplication.sendPostedEvents(self.pack_catalog, QEvent.MetaCall)
             finished = discovery.done()
             if finished and not self.checkpoint_roots:
                 self.checkpoint_roots = discovery.result()
@@ -375,6 +425,7 @@ class Indexer(QObject):
                            len(self.updated), self.refresh_done, monotonic())
 
     def remove_missing(self, paths):
+        paths = [path for path in paths if path not in self.pack_targets]
         if paths:
             with self.catalog.db:
                 self.catalog.db.executemany("DELETE FROM files WHERE path=?", ((str(p),) for p in paths))
@@ -400,7 +451,9 @@ class Indexer(QObject):
                 # Excluded media still exists. Preserve its catalog row and Windows path casing.
                 path = saved.pop(normcase(name), None)
                 if splitext(name)[1].lower() in extensions:
-                    eligible[path if path is not None else folder / name] = FileStamp(size, modified)
+                    candidate = path if path is not None else folder / name
+                    if candidate not in self.pack_sources:
+                        eligible[candidate] = FileStamp(size, modified)
         absent = {path for files in known.values() for path in files.values()}
         return eligible, [path for path in checked if path in absent]
 
@@ -763,38 +816,49 @@ class Indexer(QObject):
             self.last_processed = processed
             self.last_updated = len(self.updated)
 
-    @Slot(object, object, object)
-    def pack(self, item, ask, preview_pool):
-        preview_pool.waitForDone()
-        row = self.catalog.db.execute("SELECT media FROM files WHERE path=?", (str(item.source),)).fetchone()
-        outcome = pack_file(item, ask)
-        if outcome in ("Copied", "Moved"):
-            source = item.source
-            target = item.destination / source.name
+    def record_pack(self, item, outcome, media):
+        source, target = item.source, item.target
+        if outcome in ("Copied", "Moved") and media is not None:
             stat = target.stat()
             db = self.catalog.db
             with db:
                 db.execute("DELETE FROM files WHERE path=? COLLATE NOCASE", (str(target),))
-                db.execute(
-                    "INSERT INTO files SELECT ?, ?, ?, media FROM files WHERE path=?",
-                    (str(target), stat.st_size, stat.st_mtime_ns, str(source)),
-                )
-                if not item.copy:
+                db.execute("INSERT INTO files VALUES(?,?,?,?)", (str(target), stat.st_size, stat.st_mtime_ns, media))
+                if outcome == "Moved":
                     db.execute("DELETE FROM files WHERE path=?", (str(source),))
             if source in self.updated:
                 self.updated.add(target)
-            if not item.copy:
+            if self.processing:
+                self.pack_targets.add(target)
+                self.pack_sources.discard(target)
+                if outcome == "Moved":
+                    self.pack_sources.add(source)
+                    self.pack_targets.discard(source)
+                    self.waiting.discard(source)
+                    if source in self.pending:
+                        stamp = self.pending.pop(source)
+                        self.folder_work[source.parent] -= 1
+                        if in_sources(target, self.roots):
+                            self.pending[target] = stamp
+                            self.folder_work[target.parent] += 1
+                    if source in self.paths:
+                        self.paths.pop(source)
+                        if in_sources(target, self.roots):
+                            self.paths[target] = media
+                    self.deferred_paths.pop(source, None)
+                    self.completed = [p for p in self.completed if p != source]
+            if outcome == "Moved":
                 self.updated.discard(source)
-        self.packed.emit(outcome, row[0] if row else None)
 
-    @Slot()
     def publish_pack(self):
         if self.paged_scope:
-            self.open_paged_scope(self.stop,self.view_roots,self.catalog.face_confidence)
-            return
-        self.paths = self.known_paths()
-        self.total = len(self.paths)
-        self.snapshot()
+            self.open_paged_scope(self.stop, self.view_roots, self.catalog.face_confidence)
+        elif self.processing:
+            self.send_view(self.known_paths(self.view_roots), self.distance)
+        else:
+            self.paths = self.known_paths()
+            self.total = len(self.paths)
+            self.snapshot()
 
     @Slot(object, object)
     def delete_files(self, name, preview_pool):
@@ -1050,11 +1114,14 @@ class Worker(QObject):
 
     @Slot(object, object, int, int)
     def read_page(self, stop, query, page, limit):
+        self.read_catalog_page(stop, query, page, limit)
+        self.sort_finished.emit(query.work)
+
+    def read_catalog_page(self, stop, query, page, limit):
         if stop is not self.stop or stop.is_set() or query.work.stopped():
             return
         scope = self.browse_scope
         if self.browser_groups is None and (query.face is not None or query.included_faces or query.excluded_faces):
-            self.sort_finished.emit(query.work)
             return
         plan = BrowseQuery.from_filters(scope.roots, query, self.browser_groups, self.browser_no_identity)
         changed = self.browse_query is not query
@@ -1109,7 +1176,6 @@ class Worker(QObject):
             if not filtered_samples and not query.work.stopped():
                 samples = SampleFacets.read(self.view.db, plan, query, self.browser_groups, query.work.stopped)
                 self.sample_facets.emit(stop, query, samples.skin, samples.hair)
-        self.sort_finished.emit(query.work)
 
     def emit_catalog_page(self, stop, query, page, limit, paths):
         scope = self.browse_scope

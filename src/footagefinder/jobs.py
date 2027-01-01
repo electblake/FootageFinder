@@ -150,6 +150,7 @@ class WorkItem:
     ready: Event = field(default_factory=Event)
     canceled: Event = field(default_factory=Event)
 
+    paused: bool = False
     phase: str = ""
     phase_start: float = 0.0
 
@@ -169,11 +170,30 @@ class WorkItem:
                 return False
         return not self.stopped()
 
-    def stopped(self):
+    def cancelled(self):
         return self.canceled.is_set() or self.scope.is_set()
+
+    def stopped(self):
+        # Called by the worker between units of work. Cancellation and shutdown
+        # must release a paused worker even if Resume is never pressed.
+        while self.paused and not self.cancelled():
+            self.ready.wait(0.05)
+        return self.cancelled()
+
+    def set_paused(self, paused):
+        self.paused = paused
+        if paused:
+            self.ready.clear()
+        else:
+            self.ready.set()
 
 
 class WorkQueue(ItemQueue):
+    def pause(self):
+        super().pause()
+        if self.current and self.current.query is not None:
+            self.current.set_paused(self.paused)
+
     def dispatch(self):
         if self.current is None and self.waiting and not self.paused and not self.ending:
             item = self.take()
@@ -182,6 +202,10 @@ class WorkQueue(ItemQueue):
             return item
 
     def clear(self):
+        if self.current and self.current.query is not None:
+            if not self.current.phase:
+                self.current.cancel()
+            self.current.set_paused(False)
         for item in self.waiting:
             item.cancel()
         super().clear()

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.89.0] - 2027-01-01
+
+### Changed
+
+- Enabled Pack to Folder during media refresh and detection. Transfers run on a separate worker while browsing and scanning continue.
+- Added Pause, Stop and Clear to automatic sorts, including while waiting for the catalog. Running sorts can pause between processing steps.
+
 ## [0.88.0] - 2027-01-01
 
 ### Added
