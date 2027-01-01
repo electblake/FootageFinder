@@ -77,7 +77,7 @@ from .search import DEFAULT_DISTANCE, NO_IDENTITY, SORTS, WEIGHTS, Query
 from .hair_panel import HairColors
 from .skin_tone_panel import SkinTones
 from .skin_tones import MATCH_OPTIONS, SKIN_MODEL
-from .sources import SourceFolders
+from .sources import FrameAnalysis, SourceFolders
 from .subdirs import Subdirs
 from .themes import ThemeDialog
 from .thumbnail_controls import ThumbnailControls
@@ -353,14 +353,18 @@ class Window(QMainWindow):
         direct_only = {Path(p) for p in self.preference("nonRecursiveFolders", [])}
         disabled = {Path(p) for p in self.preference("disabledFolders", [])}
         self.sources = SourceFolders(
-            self, roots or saved_folders, direct_only, disabled, self.preference("framesPerVideo", 1),
+            self, roots or saved_folders, direct_only, disabled,
             self.preference("scanThreads", 1),
-            self.preference("frameQuality", DEFAULT_FRAME_QUALITY),
             None if no_profile else (data / "library.sqlite3").absolute(),
         )
         self.addDockWidget(Qt.LeftDockWidgetArea, self.sources)
+        self.frame_analysis = FrameAnalysis(
+            self, self.preference("framesPerVideo", 1), self.preference("frameQuality", DEFAULT_FRAME_QUALITY),
+        )
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.frame_analysis, Qt.Vertical)
         self.resizeDocks([self.sources], [380], Qt.Horizontal)
         view.addAction(self.sources.toggleViewAction())
+        view.addAction(self.frame_analysis.toggleViewAction())
         self.add_source = file_menu.addAction("Add folder...", self.sources.add_folder)
         if self.settings is not None:
             self.sources.scan_threads.valueChanged.connect(self.save_scan_threads)
@@ -387,7 +391,9 @@ class Window(QMainWindow):
         )
         self.restoring = same_session and bool(saved_folders)
         center = QWidget()
-        self.split.addWidget(center)
+        self.media_tabs = QTabWidget()
+        self.media_tabs.addTab(center, "Media Library")
+        self.split.addWidget(self.media_tabs)
         middle = QVBoxLayout(center)
         self.display = combo(["Grid", "Masonry"])
         self.display.setAccessibleName("Display")
@@ -725,6 +731,8 @@ class Window(QMainWindow):
             layout.insertWidget(position + 1, panel.run_missing)
         self.split.setSizes([780, 368])
         self.split.setStretchFactor(0, 1)
+        self.resizeDocks([self.sources, self.frame_analysis],
+                         [self.sources.sizeHint().height(), self.frame_analysis.sizeHint().height()], Qt.Vertical)
         if not no_profile and self.settings.contains("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
         if not no_profile and self.settings.contains("media/split"):
@@ -1260,7 +1268,7 @@ class Window(QMainWindow):
             }.get(processor, 0)
         request = ScanRequest(
             task, action, self.sources.enabled_roots(), self.distance.value(),
-            self.sources.frame_count.value(), self.sources.frame_quality.currentText(),
+            self.frame_analysis.frame_count.value(), self.frame_analysis.frame_quality.currentText(),
             yolo, self.applied_confidence,
             self.face_threads.value(), self.sources.scan_threads.value(),
             frozenset(processors), missing_only, tuple(sorted(self.audio.labels.values())),
@@ -2801,8 +2809,8 @@ class Window(QMainWindow):
         self.settings.sync()
 
     def save_frame_preferences(self):
-        self.settings.setValue("framesPerVideo", self.sources.frame_count.value())
-        self.settings.setValue("frameQuality", self.sources.frame_quality.currentText())
+        self.settings.setValue("framesPerVideo", self.frame_analysis.frame_count.value())
+        self.settings.setValue("frameQuality", self.frame_analysis.frame_quality.currentText())
 
     def save_profile(self):
         self.settings.setValue("minimizeToTray", self.tray_action.isChecked())

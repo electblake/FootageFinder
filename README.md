@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.74.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.74.0/FootageFinder-Windows-x64-Setup-0.74.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
+[Download FootageFinder-Windows-x64-Setup-0.75.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.75.0/FootageFinder-Windows-x64-Setup-0.75.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -55,7 +55,7 @@ Each row shows the current disk usage. Hover over a size for the exact byte coun
 
 Choose **Clear** beside a cache and confirm to remove that data across all folders, including disabled folders. The measurements refresh after each operation. **Check Integrity** displays SQLite’s findings. **Optimize** updates query planner statistics as needed. **Compact** reclaims reusable space on disk and requires temporary free disk space.
 
-**File → Application Settings…** retains **Frames per video** and **Saved analysis frame quality**. Save applies the preferences to Source folders. Cancel discards edits.
+**File → Application Settings…** retains **Frames per video** and **Saved analysis frame quality**. Save applies the preferences to the **Frame Analysis** dock. Cancel discards edits.
 
 - **Video analysis frames** removes saved samples. Choose **Refresh Media** to rebuild them and display retained video detections again.
 - **Video keyframe positions** and **Video quality measurements** can be cleared separately. Scans rebuild these when needed.
@@ -104,7 +104,7 @@ Look for `stages` in the Activity log for cumulative milliseconds and call count
 
 FootageFinder loads models as needed in a separate process for each run. When the run finishes, fails, or stops, the process exits and releases its GPU memory. Closing the app also ends active scan processes. Each new run includes model startup time.
 
-**Saved analysis frame quality** in **Source folders** applies to newly saved video frames. Scans reuse existing frames at their original quality. Smaller presets save space but can make small faces and overlays harder to detect.
+**Saved analysis frame quality** in **Frame Analysis** applies to newly saved video frames. Scans reuse existing frames at their original quality. Smaller presets save space but can make small faces and overlays harder to detect.
 
 | Preset | Maximum long edge | JPEG quality |
 | --- | ---: | ---: |

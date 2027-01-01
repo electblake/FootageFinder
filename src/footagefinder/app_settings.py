@@ -23,16 +23,16 @@ class ApplicationSettings(QDialog):
         layout.addWidget(self.reset_drag)
         form = QFormLayout()
         layout.addLayout(form)
-        source = parent.sources
+        analysis = parent.frame_analysis
         self.frames = QSpinBox()
-        self.frames.setRange(source.frame_count.minimum(), source.frame_count.maximum())
-        self.frames.setValue(source.frame_count.value())
-        self.frames.setToolTip(source.frame_count.toolTip())
+        self.frames.setRange(analysis.frame_count.minimum(), analysis.frame_count.maximum())
+        self.frames.setValue(analysis.frame_count.value())
+        self.frames.setToolTip(analysis.frame_count.toolTip())
         form.addRow("Frames per video", self.frames)
         self.quality = QComboBox()
         self.quality.addItems(list(FRAME_QUALITY))
-        self.quality.setCurrentText(source.frame_quality.currentText())
-        self.quality.setToolTip(source.frame_quality.toolTip())
+        self.quality.setCurrentText(analysis.frame_quality.currentText())
+        self.quality.setToolTip(analysis.frame_quality.toolTip())
         form.addRow("Saved analysis frame quality", self.quality)
         self.grid_limit = QSpinBox()
         self.grid_limit.setRange(64, 8192)
@@ -49,8 +49,8 @@ class ApplicationSettings(QDialog):
 
     def accept(self):
         window = self.parentWidget()
-        window.sources.frame_count.setValue(self.frames.value())
-        window.sources.frame_quality.setCurrentText(self.quality.currentText())
+        window.frame_analysis.frame_count.setValue(self.frames.value())
+        window.frame_analysis.frame_quality.setCurrentText(self.quality.currentText())
         window.grid.set_display_limit(self.grid_limit.value())
         window.settings.setValue("grid/displayLimit", self.grid_limit.value())
         window.save_frame_preferences()

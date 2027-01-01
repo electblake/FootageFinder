@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QStyle,
@@ -122,6 +123,32 @@ class FolderItem(QTreeWidgetItem):
         return self.checkState(column).value < other.checkState(column).value
 
 
+class FrameAnalysis(QDockWidget):
+    def __init__(self, parent, frames, frame_quality):
+        super().__init__("Frame Analysis", parent)
+        self.setObjectName("FrameAnalysis")
+        content = QWidget()
+        content.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        self.frame_count = QSpinBox()
+        self.frame_count.setRange(1, 2_147_483_647)
+        self.frame_count.setValue(frames)
+        self.frame_count.setToolTip(
+            "Refresh Media to sample the middle of each equal segment. Two frames sample 25% and 75%."
+        )
+        form = QFormLayout(content)
+        form.addRow("Frames per video", self.frame_count)
+        self.frame_quality = QComboBox()
+        self.frame_quality.addItems(list(FRAME_QUALITY))
+        self.frame_quality.setCurrentText(frame_quality)
+        self.frame_quality.setToolTip(
+            "Applies to new video frames only. Saved frames are reused.\n"
+            "Maximum long edge and JPEG quality\n"
+            + "\n".join(f"{name} — {edge} px, {quality}" for name, (edge, quality) in FRAME_QUALITY.items())
+        )
+        form.addRow("Saved analysis frame quality", self.frame_quality)
+        self.setWidget(content)
+
+
 class SourceFolders(QDockWidget):
     ENABLED, FOLDER, RECURSIVE, SUBDIRS, RESULTS, TOTAL, DISK, IMAGES = range(8)
     changed = Signal()
@@ -131,7 +158,7 @@ class SourceFolders(QDockWidget):
     purge_requested = Signal(object)
     rescan_requested = Signal(object)
 
-    def __init__(self, parent, folders, direct_only, disabled, frames, scan_threads, frame_quality, catalog_path):
+    def __init__(self, parent, folders, direct_only, disabled, scan_threads, catalog_path):
         super().__init__("Source folders", parent)
         self.setObjectName("SourceFolders")
         self.split = QSplitter(Qt.Vertical)
@@ -229,23 +256,7 @@ class SourceFolders(QDockWidget):
         self.split.addWidget(self.scroll)
         self.split.setStretchFactor(0, 1)
         self.split.setStretchFactor(1, 0)
-        self.frame_count = QSpinBox()
-        self.frame_count.setRange(1, 2_147_483_647)
-        self.frame_count.setValue(frames)
-        self.frame_count.setToolTip(
-            "Refresh Media to sample the middle of each equal segment. Two frames sample 25% and 75%."
-        )
         form = QFormLayout()
-        form.addRow("Frames per video", self.frame_count)
-        self.frame_quality = QComboBox()
-        self.frame_quality.addItems(list(FRAME_QUALITY))
-        self.frame_quality.setCurrentText(frame_quality)
-        self.frame_quality.setToolTip(
-            "Applies to new video frames only. Saved frames are reused.\n"
-            "Maximum long edge and JPEG quality\n"
-            + "\n".join(f"{name} — {edge} px, {quality}" for name, (edge, quality) in FRAME_QUALITY.items())
-        )
-        form.addRow("Saved analysis frame quality", self.frame_quality)
         self.scan_threads = QSpinBox()
         self.scan_threads.setRange(1, 64)
         self.scan_threads.setValue(scan_threads)

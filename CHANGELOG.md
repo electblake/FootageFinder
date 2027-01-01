@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.75.0] - 2027-01-01
+
+### Changed
+
+- Moved Frames per video and Saved analysis frame quality to the Frame Analysis dock below Source folders. Existing frame preferences carry over.
+- Placed the grid, search and selection controls in a permanent Media Library tab.
+
 ## [0.74.0] - 2027-01-01
 
 ### Added
