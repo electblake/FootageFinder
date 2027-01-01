@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.81.0] - 2027-01-01
+
+### Changed
+
+- Saved face hierarchies across restarts. Casting reuses existing assignments and distance changes use the saved hierarchy. Use **Regroup faces** to group new or changed detections.
+- Cached visual cluster results separately for full-library and display sorts. Browsing can reuse valid assignments and adding media can reuse active neighbor data.
+
 ## [0.80.0] - 2027-01-01
 
 ### Added

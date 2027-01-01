@@ -17,6 +17,7 @@ from send2trash import send2trash
 from . import cache
 from .catalog import Catalog, CatalogView, Detections, FileStamp, IMAGES, ScanFile, Target, VIDEOS, in_sources
 from .discovery import finish_discovery, record_batches
+from .group_cache import GroupCache
 from .jobs import NAMES, QueueJob, WorkItem
 from .pack import pack_file
 from .scan_process import ScanManager
@@ -924,8 +925,10 @@ class Worker(QObject):
     grouping = Signal(object, object, int)
     grouped_count = Signal(object, int, bool)
 
-    def __init__(self, distance, closing):
+    def __init__(self, distance, closing, cache_path=":memory:"):
         super().__init__()
+        self.cache_path = cache_path
+        self.cache = None
         self.closing = closing
         self.distance = distance
         self.library = None
@@ -933,7 +936,7 @@ class Worker(QObject):
         self.busy = False
         self.dirty = False
         self.timer = QTimer(self, singleShot=True, interval=3000)
-        self.timer.timeout.connect(self.group)
+        self.timer.timeout.connect(self.refresh_faces)
 
     @Slot(object, object, float, int)
     def restore_selections(self, database, paths, confidence, distance):
@@ -942,7 +945,8 @@ class Worker(QObject):
         view.set_scope(paths)
         with view.db:
             view.db.execute("BEGIN")
-            library = Library(view.db, distance)
+            library = Library(view.db, defer_groups=True)
+        library.initialize_groups(distance, None, self.group_cache())
         view.db.close()
         self.selection_items.emit({item["path"]: item for item in library.search(Query())})
 
@@ -962,9 +966,7 @@ class Worker(QObject):
     def reuse_view(self, stop):
         self.stop = stop
         self.publish()
-        if self.library.tree is None and len(self.raw) > 1:
-            self.dirty = True
-            self.group()
+
 
     @Slot(object, object, object)
     def receive(self, stop, batch, distance):
@@ -983,15 +985,7 @@ class Worker(QObject):
                          Library(self.view.db, segment_models=batch.models, defer_groups=True,
                                  restore_progress=report_restore if batch.restoring else None))
         if isinstance(batch, Library):
-            token = WorkItem("Clustering", stop)
-            def start_grouping(count):
-                token.total = count
-                self.grouping.emit(stop, token, count)
-                return token
-            batch.initialize_groups(distance, start_grouping)
-            if batch.raw_faces:
-                self.grouped_count.emit(token, len(batch.raw_faces), not token.stopped())
-
+            batch.initialize_groups(distance, None, self.group_cache())
             self.timer.stop()
             self.stop = stop
             if self.library is not None:
@@ -1010,7 +1004,7 @@ class Worker(QObject):
                 if face["media"] not in self.library.features
                 or (face["media"] in batch.features and key not in incoming)
             ]
-            if obsolete or incoming.keys() - self.raw.keys():
+            if obsolete or any(self.raw.get(key) != face for key, face in incoming.items()):
                 for key in obsolete:
                     del self.raw[key]
                 self.raw.update(incoming)
@@ -1036,39 +1030,57 @@ class Worker(QObject):
         library.people[NO_IDENTITY].intersection_update(library.features)
         if len(self.raw) != previous_count:
             self.dirty = True
-            self.group()
-        self.publish()
+            self.refresh_faces()
+        else:
+            self.publish()
         self.files_removed.emit(paths)
+
+    def group_cache(self):
+        if self.cache is None:
+            self.cache = GroupCache(self.cache_path)
+        return self.cache
 
     @Slot(object)
     def finish(self, stop):
         if self.library is not None and self.stop is stop:
-            self.timer.stop()
-            self.group()
+            self.refresh_faces()
+
+    @Slot()
+    def refresh_faces(self):
+        self.timer.stop()
+        if self.dirty:
+            self.dirty = False
+            self.library.raw_faces = [self.raw[i] for i in sorted(self.raw)]
+            self.library.tree = None
+            self.library.cached_faces = self.group_cache().read_trees(self.library.raw_faces)
+            self.library.regroup(self.distance)
+            self.publish()
 
     @Slot()
     def group(self):
-        if self.dirty and not self.busy:
-            self.timer.stop()
-            self.busy = True
-            self.dirty = False
-            scope = self.closing if self.stop.is_set() else self.stop
-            self.group_token = WorkItem("Clustering", scope, len(self.raw))
-            self.grouping.emit(self.stop, self.group_token, len(self.raw))
-            self.cluster.emit(self.library, [self.raw[i] for i in sorted(self.raw)], self.group_token)
+        self.refresh_faces()
+        if self.library is None or self.busy or len(self.raw) < 2:
+            return
+        faces = self.library.raw_faces
+        members, trees = self.library.cached_faces
+        if len(members) == len(faces) and len(trees) == 1 and len(next(iter(trees.values()))) + 1 == len(faces):
+            return
+        self.busy = True
+        self.group_token = WorkItem("Clustering", self.stop, len(faces))
+        self.grouping.emit(self.stop, self.group_token, len(faces))
+        self.cluster.emit(self.library, faces, self.group_token)
 
     @Slot(object, object, object)
     def grouped(self, library, faces, tree):
         self.busy = False
-        current = self.library is library and not self.dirty and not self.group_token.stopped()
+        current = self.library is library and library.raw_faces is faces and not self.dirty and not self.group_token.stopped()
         if current:
-            library.raw_faces = faces
+            self.group_cache().save_tree(faces, tree)
+            library.cached_faces = self.group_cache().read_trees(faces)
             library.tree = tree
             library.regroup(self.distance)
             self.publish()
         self.grouped_count.emit(self.group_token, len(faces), current)
-        if not self.timer.isActive():
-            self.group()
 
     @Slot(int, object)
     def regroup(self, distance, request):
@@ -1114,6 +1126,8 @@ class Worker(QObject):
     @Slot()
     def close(self):
         self.timer.stop()
+        if self.cache is not None:
+            self.cache.db.close()
         if self.view is not None:
             self.view.db.close()
         QThread.currentThread().quit()

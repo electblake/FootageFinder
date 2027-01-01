@@ -86,6 +86,7 @@ class Query:
     excluded_skin_tones: frozenset[str] = frozenset()
     max_depth: int = -1
     source_roots: frozenset[Path] = frozenset()
+    build_visual: bool = field(default=True, compare=False)
     work: object = field(default=None, compare=False, repr=False)
 
     def matches_subdirs(self, path):
@@ -368,6 +369,24 @@ class VisualGroups:
             for item in files:
                 self.rank[item["path"]] = len(self.rank)
                 self.by_media[str(item["media"])] = key
+
+    @classmethod
+    def from_saved(cls, saved, versions, by_path, *, partial=False):
+        groups = cls.__new__(cls)
+        groups.rank, groups.by_media, groups.entries = {}, {}, {}
+        groups.partial = partial
+        if saved is not None:
+            old, rows, titles = saved
+            for path, group in rows:
+                if versions.get(path) == old[path]:
+                    item = by_path[path]
+                    groups.rank[path] = len(groups.rank)
+                    groups.by_media[str(item["media"])] = group
+                    record = groups.entries.setdefault(group, dict(default=titles[group], count=0, thumb=item["thumb"]))
+                    record["count"] += 1
+        return groups
+
+    partial = False
 
     def resolve(self, anchors):
         keys = {self.by_media[a] for a in anchors if a in self.by_media}
@@ -739,7 +758,9 @@ class Library(Batch):
         if not defer_groups:
             self.initialize_groups(distance, grouping_started)
 
-    def initialize_groups(self, distance, grouping_started):
+    def initialize_groups(self, distance, grouping_started, cache=None):
+        self.group_cache = cache
+        self.cached_faces = ({}, {})
         self.depth_tree = self.depth_groups = self.depth_distance = None
         self.visual_neighbors = VisualNeighborCache()
         self.display_params = None
@@ -748,7 +769,11 @@ class Library(Batch):
         self.group_index = None
         self.pose_tree = self.pose_groups = None
         work = grouping_started(len(self.raw_faces)) if self.raw_faces and grouping_started else None
-        self.tree = face_tree(self.raw_faces, work)
+        self.tree = None
+        if cache is None:
+            self.tree = face_tree(self.raw_faces, work)
+        else:
+            self.cached_faces = cache.read_trees(self.raw_faces)
         self.by_path = {item["path"]: item for item in self.items}
         self.regroup(distance)
 
@@ -817,11 +842,20 @@ class Library(Batch):
     def regroup(self, distance):
         self.filter_key = None
         self.distance = distance
-        labels = (
-            fcluster(self.tree, distance / 100, criterion="distance")
-            if self.tree is not None
-            else range(len(self.raw_faces))
-        )
+        if self.tree is not None:
+            labels = fcluster(self.tree, distance / 100, criterion="distance")
+        else:
+            members, trees = self.cached_faces
+            cuts = {key: fcluster(tree, distance / 100, criterion="distance") for key, tree in trees.items()}
+            labels = []
+            for face in self.raw_faces:
+                if face["id"] in members:
+                    key, row = members[face["id"]]
+                    labels.append((key, cuts[key][row]))
+                elif face["person"] is not None:
+                    labels.append(("named", face["person"]))
+                else:
+                    labels.append(("face", face["id"]))
         groups = defaultdict(list)
         for face, label in zip(self.raw_faces, labels, strict=True):
             groups[label].append(face)
@@ -923,11 +957,11 @@ class Library(Batch):
             params = (len(self.items), q.weights, q.eps, q.minimum)
             if params != self.group_params:
                 ordered = sorted(self.items, key=lambda item: item["title"].casefold())
-                groups = VisualGroups(ordered, self.features, q, weights, self.visual_neighbors)
+                groups = self.visual_groups(ordered, q, weights)
                 if q.work is not None and q.work.stopped():
                     return []
                 self.groups = groups
-                self.group_params = params
+                self.group_params = None if groups.partial else params
         # A selected group already has membership. Apply it before building a
         # display-only cluster matrix, including when switching from the full sort.
         use_groups = self.groups is not None and (visual or group_filter or (q.show_groups and not display))
@@ -1091,17 +1125,38 @@ class Library(Batch):
                 items.sort(key=lambda i: (-scores[i["media"]], i["title"].casefold()))
         return items
 
+    def visual_groups(self, ordered, query, weights):
+        if self.group_cache is None:
+            return VisualGroups(ordered, self.features, query, weights, self.visual_neighbors)
+        key, versions = self.group_cache.visual_key(ordered, self.features, query)
+        saved = self.group_cache.read_visual(key)
+        if saved is not None:
+            return VisualGroups.from_saved(saved, versions, self.by_path)
+        if not query.build_visual:
+            previous = self.group_cache.previous_visual(key[0])
+            retained = self.visual_neighbors.paths
+            incremental = (previous is not None and retained and len(retained) < len(ordered)
+                           and self.visual_neighbors.radius == query.eps
+                           and set(retained) == previous[0].keys()
+                           and all(versions.get(path) == previous[0][path] for path in retained))
+            if not incremental:
+                return VisualGroups.from_saved(previous, versions, self.by_path, partial=True)
+        groups = VisualGroups(ordered, self.features, query, weights, self.visual_neighbors)
+        if not (query.work and query.work.stopped()):
+            rows = [(path, groups.by_media[str(self.by_path[path]["media"])]) for path in groups.rank]
+            titles = {key: entry["default"] for key, entry in groups.entries.items()}
+            self.group_cache.save_visual(key, (versions, rows, titles))
+        return groups
+
     def display_clusters(self, items, q):
         params = (tuple(item["path"] for item in items), q.weights, q.eps, q.minimum)
         if self.display_params != params:
             ordered = sorted(items, key=lambda item: item["title"].casefold())
             weights = np.repeat(np.float32(q.weights), [96, 48, 48, 21, 5, 1])
-            if not ordered:
-                self.visual_neighbors = VisualNeighborCache()
-            groups = VisualGroups(ordered, self.features, q, weights, self.visual_neighbors)
+            groups = self.visual_groups(ordered, q, weights)
             if q.work and q.work.stopped():
                 return
-            self.display_params, self.display_groups = params, groups
+            self.display_params, self.display_groups = None if groups.partial else params, groups
         return self.display_groups
 
     def order_items(self, items, q):
@@ -1118,7 +1173,7 @@ class Library(Batch):
                 included = groups.resolve(q.included_groups) - excluded
                 if included or excluded:
                     allowed = (included or self.group_index.keys()) - excluded
-                    items = [item for item in items if groups.by_media[str(item["media"])] in allowed]
+                    items = [item for item in items if groups.by_media.get(str(item["media"])) in allowed]
                     groups = self.display_clusters(items, q)
                     if q.work and q.work.stopped():
                         return []
@@ -1139,10 +1194,13 @@ class Library(Batch):
                 for i in np.argsort(distances, kind="stable")
             ]
         if q.order in ("Visual clusters", DISPLAY_CLUSTERS):
-            items.sort(key=lambda item: groups.rank[item["path"]])
+            items.sort(key=lambda item: groups.rank.get(item["path"], len(groups.rank)))
             colors = {key: i for i, key in enumerate(groups.entries)}
             result = []
             for item in items:
+                if item["path"] not in groups.rank:
+                    result.append(item)
+                    continue
                 key = groups.by_media[str(item["media"])]
                 fields = {"caption": index[key]["title"]}
                 if key != "ungrouped":

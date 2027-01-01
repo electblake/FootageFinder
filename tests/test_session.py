@@ -3622,6 +3622,56 @@ os._exit(9)
             self.assertIsNone(w.sort_trace)
             self.assertEqual(w.grid.cards.rowCount(), 3)
 
+    def test_saved_grouping_reuses_hierarchy_and_cluster_scope(self):
+        from footagefinder.search import face_tree
+        source = self.sample_library()
+        db = Catalog(self.config).db
+        with db:
+            for i in range(4, 1204):
+                db.execute("""INSERT INTO media(id,kind,width,height,thumb,palette,features)
+                    SELECT ?,kind,width,height,thumb,palette,features FROM media WHERE id=?""", (i, 1+i%3))
+                db.execute("INSERT INTO files VALUES(?,?,?,?)", (str(source / f"saved-{i}.jpg"), 128, i, i))
+                db.execute("""INSERT INTO faces(media,seconds,score,crop,embedding)
+                    SELECT id,0,1,thumb,? FROM media WHERE id=?""", (np.eye(2, dtype="f")[i%2].tobytes(), i))
+        db.close()
+        with (patch("footagefinder.workers.face_tree", wraps=face_tree) as trees,
+              patch("footagefinder.search.squared_distances", wraps=squared_distances) as neighbors,
+              patch.object(ScanTasks, "faces") as detect):
+            w = self.open_window([str(source)], refresh=False)
+            self.assertEqual(len(w.identities), 1200)
+            trees.assert_not_called()
+            w.regroup_button.click()
+            self.wait_for(lambda: len(w.identities) == 2)
+            w.enable_clusters.click()
+            w.cluster()
+            self.wait_for(lambda: w.last_query.order == "Visual clusters")
+            order = [(i["path"], i.get("cluster_key")) for i in w.grid.cards.items]
+            self.assertGreater(neighbors.call_count, 0)
+            w.close()
+            neighbors.reset_mock()
+            restored = self.open_window([], refresh=False)
+            self.assertEqual(order, [(i["path"], i.get("cluster_key")) for i in restored.grid.cards.items])
+            self.assertEqual(len(restored.identities), 2)
+            restored.tabs.setCurrentWidget(restored.casting_panel)
+            restored.distance.setValue(40)
+            restored.search.setText("saved-12")
+            self.wait_for(lambda: restored.last_query.text == "saved-12")
+            restored.search.clear()
+            self.wait_for(lambda: len(restored.grid.cards.items) == 1203)
+            restored.regroup_button.click()
+            restored.close()
+            db = Catalog(self.config).db
+            with db:
+                db.execute("""INSERT INTO faces(media,seconds,score,crop,embedding)
+                    SELECT id,0,1,thumb,? FROM media WHERE id=1""", (np.float32([0, 1]).tobytes(),))
+            db.close()
+            updated = self.open_window([], refresh=False)
+            self.assertEqual(len(updated.identities), 3)
+            self.assertEqual(trees.call_count, 1)
+            neighbors.assert_not_called()
+            detect.assert_not_called()
+
+
     def test_group_similarity_controls(self):
         w = self.open_window([str(self.sample_library())])
         w.enable_clusters.click()
@@ -6231,7 +6281,10 @@ os._exit(9)
             self.wait_for(lambda: not w.scanning and len(w.faces) == 2)
             self.assertEqual(len(workers), 2)
             self.wait_for(lambda: not w.group_jobs)
-            self.assertIn("Face grouping Completed 1/1", w.activity.output.toPlainText())
+            self.assertNotIn("Face grouping Completed", w.activity.output.toPlainText())
+            w.regroup_button.click()
+            self.wait_for(lambda: len(w.identities) == 1)
+            self.assertIn("Face grouping Completed", w.activity.output.toPlainText())
             w.run_casting.click()
             self.wait_for(lambda: not w.scanning)
             self.assertEqual(models.return_value.faces.call_count, 2)
@@ -6630,6 +6683,8 @@ os._exit(9)
         db.close()
         w = self.open_window([str(source)])
         self.addCleanup(w.close)
+        w.regroup_button.click()
+        self.wait_for(lambda: len(w.identities) == 2)
         w.tabs.tabBar().moveTab(0, 2)
         w.tabs.setCurrentWidget(w.labels)
         w.grid.setCurrentIndex(w.grid.cards.index(1))
@@ -6684,6 +6739,8 @@ os._exit(9)
         w = self.open_window([str(source)])
         self.wait_for(lambda: not w.scanning and w.pending_grid_stop is None)
         self.addCleanup(w.close)
+        w.regroup_button.click()
+        self.wait_for(lambda: len(w.identities) == 1)
         table = w.preview.table
 
         def apply(row, action, expected):

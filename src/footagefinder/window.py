@@ -203,6 +203,7 @@ class Window(QMainWindow):
     publishPack = Signal()
     deleteRequested = Signal(object, object)
     publishDeletes = Signal(object)
+    buildGroupsRequested = Signal()
     regroupRequested = Signal(int, object)
     nameRequested = Signal(object, str)
     scanRequested = Signal(object, object, object)
@@ -287,13 +288,15 @@ class Window(QMainWindow):
         self.grid_refresh_due = False
         self.sort_trace = None
         self.auto_sort = None
+        self.cluster_requested = False
         self.sort_job = None
         self.group_queue = None
         self.closing_work = Event()
         self.restore_job = None
         self.regroup_job = None
         self.group_jobs = {}
-        self.worker = Worker(self.preference("faceDistance", DEFAULT_DISTANCE), self.closing_work)
+        self.worker = Worker(self.preference("faceDistance", DEFAULT_DISTANCE), self.closing_work,
+                             ":memory:" if no_profile else data / "group-cache.sqlite3")
         distance = self.worker.distance
         self.indexer = Indexer(data, in_memory=no_profile)
         self.grouper = Grouper()
@@ -304,6 +307,7 @@ class Window(QMainWindow):
             thread.finished.connect(task.deleteLater)
             self.threads.append(thread)
             thread.start()
+        self.buildGroupsRequested.connect(self.worker.group)
         self.regroupRequested.connect(self.worker.regroup)
         self.nameRequested.connect(self.indexer.name_group)
         self.scanRequested.connect(self.indexer.scan)
@@ -695,6 +699,8 @@ class Window(QMainWindow):
         self.match = QLabel()
         self.match.setWordWrap(True)
         cast.addWidget(self.match)
+        self.regroup_button = button("Regroup faces", self.buildGroupsRequested.emit)
+        cast.addWidget(self.regroup_button)
         self.include_all = button(
             "Include all identities", lambda: self.filter_all(True)
         )
@@ -777,7 +783,7 @@ class Window(QMainWindow):
                 control.valueChanged.connect(self.radius_changed)
                 control.sliderReleased.connect(self.apply_radius)
             else:
-                control.valueChanged.connect(lambda: self.timer.start())
+                control.valueChanged.connect(self.radius_changed)
         self.search.textChanged.connect(lambda: self.timer.start())
         self.max_depth.valueChanged.connect(self.refresh)
         self.sort.activated.connect(self.change_order)
@@ -885,10 +891,12 @@ class Window(QMainWindow):
             self.activity.update_task(self.restore_job, done, 0)
 
     def radius_changed(self):
+        self.cluster_requested = True
         if not self.timer.isActive():
             self.timer.start()
 
     def apply_radius(self):
+        self.cluster_requested = True
         self.timer.stop()
         self.refresh()
 
@@ -993,6 +1001,7 @@ class Window(QMainWindow):
         self.update_cluster_borders()
 
     def cluster_mode_changed(self):
+        self.cluster_requested = self.enable_clusters.isChecked()
         self.update_cluster_mode()
         if self.sort_trace:
             self.finish_sort("superseded")
@@ -1876,6 +1885,7 @@ class Window(QMainWindow):
                 skin_threshold=self.skin_tones.threshold.value() / 100,
                 included_skin_tones=frozenset(self.skin_tones.included),
                 excluded_skin_tones=frozenset(self.skin_tones.excluded),
+                build_visual=self.cluster_requested,
                 show_groups=clusters_enabled and self.tabs.currentWidget() is self.groups,
                 included_groups=frozenset(self.groups.included) if clusters_enabled else frozenset(),
                 excluded_groups=frozenset(self.groups.excluded) if clusters_enabled else frozenset(),
@@ -1894,6 +1904,7 @@ class Window(QMainWindow):
                 # Display the pending search before requesting the newer catalog state.
                 self.grid_refresh_due = True
                 return self.latest_query
+            self.cluster_requested = False
             self.pending_grid_stop = self.active
             self.grid_refresh_due = False
             if self.pack_query is not None:
@@ -2885,6 +2896,7 @@ class Window(QMainWindow):
         self.refresh()
 
     def change_order(self):
+        self.cluster_requested = self.sort.currentText() in ("Visual clusters", DISPLAY_CLUSTERS)
         self.reference = None
         self.suspended_cluster_order = None
         if self.sort.currentText() == "Default":
