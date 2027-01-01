@@ -214,7 +214,8 @@ class Indexer(QObject):
         parsing_threads = request.yolo.threads or QThread.idealThreadCount()
         limits = {"faces": request.face_threads, "hair": parsing_threads, "skin_tones": parsing_threads}
         self.queues = {
-            name: QueueJob(name, limits.get(name, 1), None if request.missing_only else job)
+            name: job.auto_faces if name == "faces" and request.missing_only else
+            QueueJob(name, limits.get(name, 1), None if request.missing_only else job)
             for name in NAMES if name in request.processors
         }
         self.queues_started.emit(stop, self.queues)
@@ -528,7 +529,7 @@ class Indexer(QObject):
                 self.catalog.feature_seconds = self.publish_seconds = 0.0
                 self.next_report = monotonic() + 5
                 self.drained = set()
-                if not stop.is_set() and "faces" in self.request.processors:
+                if not stop.is_set() and "faces" in self.queues and not self.queues["faces"].ending:
                     self.catalog.tasks.configure_faces(self.request.face_device)
                 if not stop.is_set() and "overlays" in self.catalog.processors:
                     self.catalog.tasks.configure_overlays(self.overlays)

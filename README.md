@@ -7,7 +7,7 @@
 
 Find photos and videos in your local library by face, label, segment, skin tone, censorship effect, audio, color, video quality or visual similarity.
 
-[Download FootageFinder-Windows-x64-Setup-0.79.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.79.0/FootageFinder-Windows-x64-Setup-0.79.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
+[Download FootageFinder-Windows-x64-Setup-0.80.0.exe](https://github.com/electblake/FootageFinder/releases/download/v0.80.0/FootageFinder-Windows-x64-Setup-0.80.0.exe) (online installer). Select **Launch FootageFinder** on the last page to open the app when you finish Setup.
 
 Open **Help → Check for updates…**. Starting with 0.34.0, the dialog checks GitHub automatically. Click **Check for new releases** to check again or start a check in versions 0.7.0 through 0.33.0. If a newer release is available, choose **Download update**. Once the installer’s SHA-256 matches GitHub’s release digest, choose **Quit and install**. FootageFinder saves your session and closes before Windows Setup opens.
 
@@ -209,7 +209,7 @@ Click a group to include its files or Ctrl+click to exclude them. Files can matc
 
 ## Detect more or fewer faces
 
-In **Casting**, adjust **Face confidence** and click **Detect Faces**. Start at **0.55**. Lower values can pick up missed faces and more false positives. Higher values hide weaker detections. FootageFinder remembers the setting and only runs face detection again on frames that need a lower cutoff.
+In **Casting**, turn on **Enable face detection**, adjust **Face confidence** and click **Detect Faces**. Face detection starts off. Switching it off cancels queued face work and keeps saved identities available for browsing. **Auto Detect Faces** also requires this switch. Start at **0.55**. Lower values can pick up missed faces and more false positives. Higher values hide weaker detections. FootageFinder remembers the setting and only runs face detection again on frames that need a lower cutoff.
 
 Casting’s **Device** applies to face detection and recognition on the next manual or automatic scan. **Auto** uses CUDA when supported and CPU otherwise. Choose **GPU (CUDA)** or **CPU** to select a provider explicitly.
 

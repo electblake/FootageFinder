@@ -1545,6 +1545,7 @@ class SessionTest(unittest.TestCase):
                 db.execute("INSERT INTO files VALUES(?,1,1,?)", (str(path), i + 4))
         db.close()
         w = self.open_window([])
+        w.enable_faces.setChecked(True)
         self.wait_for(lambda: w.grid.cards.rowCount() == 103)
         w.search.setText("match-")
         self.wait_for(lambda: w.grid.cards.rowCount() == 100)
@@ -2710,6 +2711,7 @@ class SessionTest(unittest.TestCase):
         Image.new("RGB", (64, 64), "red").save(fresh / "new.png")
         with patch.object(ScanTasks, "discover", autospec=True, side_effect=ScanTasks.discover) as discover:
             w = self.open_window([str(cached)], refresh=False)
+            w.enable_faces.setChecked(True)
             scans = QSignalSpy(w.scanRequested)
             w.sources.auto_faces.setChecked(True)
             w.sources.add_folders([str(fresh)])
@@ -3806,6 +3808,7 @@ os._exit(9)
             detector.objects.return_value = ()
             detector.poses.return_value = ()
             w = self.open_window([str(source)])
+            w.enable_faces.setChecked(True)
             self.addCleanup(w.close)
             self.wait_for(lambda: not w.scanning)
             layout = w.sources.scroll.widget().layout()
@@ -4144,6 +4147,7 @@ os._exit(9)
         Image.new("RGB", (96, 96), "red").save(source / "red.png")
         with patch("footagefinder.catalog.Models") as models:
             w = self.open_window([str(source)])
+            w.enable_faces.setChecked(True)
             self.addCleanup(w.close)
             self.wait_for(lambda: not w.scanning and len(w.grid.cards.items) == 1)
             models.assert_not_called()
@@ -4267,11 +4271,90 @@ os._exit(9)
         reopened.poses.clear.click()
         self.wait_for(lambda: reopened.grid.cards.rowCount() == 3)
 
+    def test_casting_master_with_saved_auto_preference(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        settings = QSettings(str(self.config / "settings.ini"), QSettings.IniFormat)
+        settings.setValue("autoDetectFaces", True)
+        settings.sync()
+        db = Catalog(self.config).db
+        with db:
+            db.execute("INSERT INTO people(id,name) VALUES(99,'Saved')")
+            db.execute("""INSERT INTO faces(media,seconds,score,crop,embedding,person)
+                          SELECT id,0,1,thumb,?,99 FROM media WHERE id=1""", (np.float32([1, 0]).tobytes(),))
+            db.execute("INSERT INTO face_runs VALUES(1,0,0.55)")
+        db.close()
+        with patch("footagefinder.catalog.Models") as models:
+            detect = models.return_value.faces
+            detect.return_value = []
+            w = self.open_window([str(source)], refresh=False)
+            self.assertFalse(w.enable_faces.isChecked())
+            self.assertTrue(w.sources.auto_faces.isChecked())
+            self.assertFalse(w.sources.auto_faces.isEnabled())
+            w.tabs.setCurrentWidget(w.casting_panel)
+            w.distance.setValue(50)
+            self.assertEqual(w.identities[0]["title"], "Saved")
+            for button in (w.run_casting, w.casting_panel.run_display, w.casting_panel.run_missing):
+                self.assertFalse(button.isEnabled())
+            w.run_faces([str(source / "2.jpg")])
+            w.load_media()
+            self.wait_for(lambda: not w.scanning)
+            detect.assert_not_called()
+            w.enable_faces.click()
+            self.assertFalse(w.scanning)
+            w.load_media()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(detect.call_count, 2)
+            w.load_media()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(detect.call_count, 2)
+            w.close()
+            restored = self.open_window([], refresh=False)
+            self.assertTrue(restored.enable_faces.isChecked())
+            self.assertEqual(restored.identities[0]["title"], "Saved")
+
+    def test_disabling_faces_during_mixed_refresh(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        db = Catalog(self.config).db
+        with db:
+            db.execute("DELETE FROM object_runs")
+        db.close()
+        w = self.open_window([str(source)], refresh=False)
+        w.enable_faces.click()
+        w.sources.auto_faces.setChecked(True)
+        w.sources.auto_labels.setChecked(True)
+        w.face_threads.setValue(1)
+        entered, release = Event(), Event()
+        self.addCleanup(release.set)
+
+        def face(*args):
+            entered.set()
+            release.wait(10)
+            return []
+
+        with patch("footagefinder.catalog.Models") as models:
+            models.return_value.faces.side_effect = face
+            models.return_value.objects.return_value = []
+            w.load_media()
+            self.wait_for(entered.is_set)
+            w.run_faces([str(source / "2.jpg")])
+            self.assertIn("faces", w.manual)
+            w.enable_faces.click()
+            self.assertNotIn("faces", w.manual)
+            self.assertFalse(w.stop.is_set())
+            self.assertEqual(w.scan_job.auto_faces.ending, "Stopping")
+            release.set()
+            self.wait_for(lambda: not w.scanning)
+            self.assertEqual(models.return_value.faces.call_count, 1)
+            self.assertEqual(models.return_value.objects.call_count, 3)
+
     def test_casting_device_controls_manual_and_auto_detection(self):
         self.use_local_tasks()
         source = self.sample_library()
         with patch("footagefinder.window.cuda_available", return_value=True):
             w = self.open_window([str(source)])
+            w.enable_faces.setChecked(True)
         self.wait_for(lambda: not w.scanning)
         self.assertEqual(w.face_device.currentText(), "Auto (CUDA)")
         with patch("footagefinder.catalog.Models") as factory:
@@ -5622,6 +5705,7 @@ os._exit(9)
             Image.new("RGB", size, "red").save(source / f"{name}.png")
             write_clip(source / f"{name}.mp4", size=size)
         w = self.open_window([str(source)])
+        w.enable_faces.setChecked(True)
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 4)
         selected = tuple(str(path) for path in source.iterdir())
         catalog = Catalog(self.config)
@@ -5977,6 +6061,7 @@ os._exit(9)
         for path in paths:
             Image.new("RGB", (96, 96), path.stem).save(path)
         w = self.open_window([str(source)])
+        w.enable_faces.setChecked(True)
         self.addCleanup(w.close)
         self.wait_for(lambda: not w.scanning)
         w.face_threads.setValue(1)
@@ -6078,6 +6163,7 @@ os._exit(9)
         for color in ("red", "blue"):
             Image.new("RGB", (96, 96), color).save(source / f"{color}.png")
         w = self.open_window([str(source)])
+        w.enable_faces.setChecked(True)
         self.addCleanup(w.close)
         self.wait_for(lambda: not w.scanning)
         w.sources.auto_faces.setChecked(True)
@@ -6137,6 +6223,7 @@ os._exit(9)
         with patch("footagefinder.catalog.Models") as models:
             models.return_value.faces.side_effect = detect
             w = self.open_window([str(source)])
+            w.enable_faces.setChecked(True)
             self.addCleanup(w.close)
             self.wait_for(lambda: not w.scanning)
             w.face_threads.setValue(2)
@@ -6161,6 +6248,7 @@ os._exit(9)
                 (np.zeros((32, 32, 3), dtype="uint8"), np.float32([1, 0]), 0.5, [0, 0, 1, 1])
             ]
             w = self.open_window([str(source)])
+            w.enable_faces.setChecked(True)
             self.addCleanup(w.close)
             self.assertEqual(w.face_threads.value(), 1)
             w.face_threads.setValue(2)
@@ -6422,6 +6510,7 @@ os._exit(9)
 
     def test_view_filter_visibility_controls_auto_detect_checkboxes(self):
         w = self.open_window([str(self.sample_library())])
+        w.enable_faces.setChecked(True)
         actions = {action.text(): action for action in w.filter_menu.actions()}
         checks = {"Casting": w.sources.auto_faces, "Labels": w.sources.auto_labels,
                   "Poses": w.sources.auto_poses, "Depth": w.sources.auto_detectors["depth"],

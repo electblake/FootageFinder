@@ -641,6 +641,9 @@ class Window(QMainWindow):
             if not action.isChecked():
                 self.show_filter_tab(panel, False)
         cast = QVBoxLayout(self.casting_panel)
+        self.enable_faces = QCheckBox("Enable face detection")
+        self.enable_faces.setChecked(self.preference("casting/enableFaces", False))
+        cast.addWidget(self.enable_faces)
         self.casting = QLabel()
         self.face_confidence = QDoubleSpinBox()
         self.face_confidence.setRange(0.0, 1.0)
@@ -733,6 +736,8 @@ class Window(QMainWindow):
         self.run_casting = button("Detect Faces", lambda: self.run_faces())
         self.run_casting.setToolTip("Find faces in enabled source folders using the chosen confidence.")
         cast.addWidget(self.run_casting)
+        self.face_detection_changed(self.enable_faces.isChecked())
+        self.enable_faces.toggled.connect(self.face_detection_changed)
         for panel, original, detect, kind in (
             (self.casting_panel, self.run_casting, self.run_faces, None),
             (self.labels, self.labels.run_all, self.run_labels, None),
@@ -1292,7 +1297,7 @@ class Window(QMainWindow):
     def load_media(self, *, refresh_roots=None):
         processors = {key for key, check in self.sources.auto_detectors.items()
                       if check.isEnabled() and check.isChecked()}
-        if self.sources.auto_faces.isChecked():
+        if self.enable_faces.isChecked() and self.sources.auto_faces.isChecked():
             processors.add("faces")
         if self.labels.label_models and self.sources.auto_labels.isChecked():
             processors.add("objects")
@@ -1301,7 +1306,21 @@ class Window(QMainWindow):
         self.scan("Media refresh", "Loading media", processors, missing_only=True,
                   refresh_roots=refresh_roots)
 
+    def face_detection_changed(self, enabled):
+        self.sources.auto_faces.setEnabled(enabled)
+        self.run_casting.setEnabled(enabled)
+        if enabled:
+            return
+        if self.scan_job is not None and self.scan_job.auto_faces is not None:
+            self.scan_job.auto_faces.stop()
+        manual = self.manual.get("faces")
+        if manual is not None:
+            manual.stop()
+            self.control_scan(manual)
+
     def run_faces(self, selected=(), *, retry_missing=False):
+        if not self.enable_faces.isChecked():
+            return
         self.applied_confidence = self.face_confidence.value()
         self.confidence_hint.hide()
         self.scan("Face detection", "Detecting faces", {"faces"}, selected=selected, retry_missing=retry_missing)
@@ -1365,6 +1384,10 @@ class Window(QMainWindow):
 
     def scan(self, task, action, processors, *, missing_only=False, selected=(), segments=False,
              refresh_roots=None, retry_missing=False):
+        if "faces" in processors and not self.enable_faces.isChecked():
+            processors = processors - {"faces"}
+            if not processors and not missing_only:
+                return
         panel = self.segments if segments else self.labels
         model = panel.detector.currentData() if "objects" in processors else None
         pose_model = self.poses.detector.currentData() if "poses" in processors else None
@@ -1657,7 +1680,7 @@ class Window(QMainWindow):
                 job.task.stage = "Waiting"
                 self.activity.display()
             else:
-                if self.manual[processor] is job:
+                if self.manual.get(processor) is job:
                     del self.manual[processor]
                 self.finish_queues(result)
         else:
@@ -2442,6 +2465,8 @@ class Window(QMainWindow):
             self.add_cluster_menu(menu, cluster, previous)
         self.add_grid_filters(menu, (grid.cards.items[i.row()] for i in indexes))
         detect = QMenu("Detect…", menu)
+        if not self.packing and self.enable_faces.isChecked():
+            detect.addAction("Faces", lambda: self.run_faces(paths))
         if not self.packing and self.labels.detector.count():
             detect.addAction("Labels", lambda: self.scan(
                 "Label detection", "Detecting labels", {"objects"}, selected=paths
@@ -3036,6 +3061,7 @@ class Window(QMainWindow):
         self.settings.setValue("casting/faceConfidence", self.face_confidence.value())
         self.settings.setValue("faceDistance", self.distance.value())
         self.save_frame_preferences()
+        self.settings.setValue("casting/enableFaces", self.enable_faces.isChecked())
         self.settings.setValue("autoDetectFaces", self.sources.auto_faces.isChecked())
         self.settings.setValue("autoDetectLabels", self.sources.auto_labels.isChecked())
         for key, check in self.sources.auto_detectors.items():

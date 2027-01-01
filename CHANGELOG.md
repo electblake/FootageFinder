@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.80.0] - 2027-01-01
+
+### Added
+
+- Added a remembered **Enable face detection** switch at the top of Casting, off by default. It controls manual and automatic face detection, including detection on selected files. Switching it off cancels pending face work and keeps other detectors running and saved identities available.
+
 ## [0.79.0] - 2027-01-01
 
 ### Added

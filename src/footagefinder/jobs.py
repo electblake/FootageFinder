@@ -185,6 +185,9 @@ class ScanJob(Job):
     def __init__(self, request):
         super().__init__(request.name, background=not request.missing_only)
         self.batches = deque()
+        # The GUI can stop this lane even before the indexer starts discovery.
+        self.auto_faces = (QueueJob("faces", request.face_threads)
+                           if request.missing_only and "faces" in request.processors else None)
         self.sample_queue = None
         self.view_roots = request.roots
         self.publish_cached_view = True
