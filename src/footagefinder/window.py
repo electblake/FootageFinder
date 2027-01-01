@@ -226,6 +226,8 @@ class Window(QMainWindow):
         self.pack_query = None
         self.delete_job = None
         self.recycled_visible = set()
+        self.delete_reserved = set()
+        self.recycle_candidates = []
         self.pack_job = None
         self.reserved_moves = set()
         file_menu = self.menuBar().addMenu("&File")
@@ -323,8 +325,10 @@ class Window(QMainWindow):
         self.indexer.queue_progress.connect(self.queue_progress)
         self.indexer.queue_finished.connect(self.queue_finished)
         self.indexer.deleted.connect(self.delete_finished)
+        self.indexer.recycle_failed.connect(self.recycle_failed)
         self.publishDeletes.connect(self.indexer.publish_deletes)
         self.indexer.removed.connect(self.worker.remove_files)
+        self.worker.files_removed.connect(self.recycle_published)
         self.activity.controlled.connect(self.control_delete)
         self.indexer.batch.connect(self.worker.receive)
         self.indexer.reuse_view.connect(self.worker.reuse_view)
@@ -444,10 +448,11 @@ class Window(QMainWindow):
         self.max_depth.setAccessibleName("Max depth")
         self.max_depth.setToolTip("Folder levels below an enabled source. −1 is unlimited.")
         row(middle, self.search, QLabel("Max depth"), self.max_depth, pack_button).setStretch(0, 1)
+        self.select_none = button("Select none (0)", self.grid.clearSelection)
         row(
             middle,
             button("Select all", self.grid.selectAll),
-            button("Select none", self.grid.clearSelection),
+            self.select_none,
             button("Invert selection", self.grid.invert_selection),
             self.clear_all,
             self.reset,
@@ -1132,13 +1137,14 @@ class Window(QMainWindow):
         roots = self.sources.enabled_roots()
         directories = {}
         visible = []
-        for item in self.grid.cards.items:
+        candidates = self.recycle_candidates if self.delete_job else self.grid.cards.items
+        for item in candidates:
             directory = dirname(item["path"])
             if directory not in directories:
                 directories[directory] = in_sources(Path(item["path"]), roots)
             if directories[directory]:
                 visible.append(item)
-        if len(visible) != self.grid.cards.rowCount():
+        if len(visible) != len(candidates):
             self.display_items(visible, preserve=True)
         self.update_subdirs()
         if self.scanning:
@@ -1786,8 +1792,6 @@ class Window(QMainWindow):
             for key in ("order", "reference", "weights", "eps", "minimum")
         )
         self.last_query = query
-        if self.recycled_visible:
-            self.recycled_visible.intersection_update(item["path"] for item in items)
         self.display_items(items, preserve, moved, shown_counts, anchor_filter=anchor_filter)
         if moved is not None and self.packing:
             self.dispatch_pack()
@@ -1806,6 +1810,12 @@ class Window(QMainWindow):
             self.advance_work(self.sort_job)
 
     def display_items(self, items, preserve, moved=None, shown_counts=None, *, anchor_filter=False):
+        if self.delete_job is not None:
+            self.recycle_candidates = items
+        hidden = self.delete_reserved | self.recycled_visible
+        if hidden:
+            items = [item for item in items if item["path"] not in hidden]
+            shown_counts = None
         if shown_counts is None:
             shown_counts = Counter(dirname(item["path"]) for item in items)
         self.sources.set_counts(self.sources.RESULTS, shown_counts)
@@ -1837,6 +1847,10 @@ class Window(QMainWindow):
         selected = {model.items[row]["path"] for span in selection_model.selection()
                     for row in range(span.top(), span.bottom() + 1)}
         current_path = previous["path"] if previous else None
+        if current_path in hidden and items:
+            row = self.grid.currentIndex().row()
+            preceding = sum(item["path"] not in hidden for item in model.items[:row])
+            current_path = items[min(preceding, len(items) - 1)]["path"]
         if self.restoring:
             current_path = self.settings.value("session/path", type=str)
         range_path = self.grid.anchor.data(Qt.UserRole)["path"] if self.grid.anchor.isValid() else None
@@ -2037,6 +2051,8 @@ class Window(QMainWindow):
             self.chosen = self.face_by_id[min(active)]
 
     def update_pack_action(self):
+        count = sum(span.height() for span in self.grid.selectionModel().selection())
+        self.select_none.setText(f"Select none ({count})")
         self.pack_action.setEnabled(
             not self.scanning and not self.manual
             and self.active is self.stop
@@ -2366,22 +2382,24 @@ class Window(QMainWindow):
             QMessageBox.No,
         )
         if answer == QMessageBox.Yes:
-            if self.grid.current() and self.grid.current()["path"] in paths:
-                self.preview.display(None)
             if self.delete_job is None:
                 self.delete_job = ItemQueue("Recycle Bin")
-                self.delete_reserved = set()
+                self.recycle_candidates = self.grid.cards.items.copy()
                 self.delete_changes = []
                 self.delete_trace = Trace(self.activity, "Recycle Bin")
                 self.activity.begin(self.delete_job)
             self.delete_reserved.update(paths)
             self.delete_job.append(paths)
+            self.display_items(self.recycle_candidates, preserve=True)
             self.delete_trace(f"queued files={len(paths)} total={self.delete_job.task.total}")
             self.control_delete(self.delete_job)
 
     def control_delete(self, job):
         if job is not self.delete_job:
             return
+        if job.ending:
+            self.delete_reserved.intersection_update((job.current,))
+            self.display_items(self.recycle_candidates, preserve=True)
         self.activity.display()
         if job.current is not None:
             return
@@ -2389,15 +2407,31 @@ class Window(QMainWindow):
             self.publishDeletes.emit(self.delete_changes)
             self.delete_changes = []
         if not job.waiting:
-            self.activity.finish(job)
+            self.activity.finish(job, "Failed" if job.ending == "Failed" else "Completed")
             if job.task.done:
                 self.deleted(self.delete_trace, job.task.done, self.delete_remaining)
             self.delete_job = None
+            self.delete_reserved.clear()
+            self.recycle_candidates = []
         elif not job.paused:
             path = job.take()
             job.task.stage = Path(path).name
             self.activity.display()
             self.deleteRequested.emit(path, self.preview.image.pool)
+
+    def recycle_failed(self, path):
+        job = self.delete_job
+        self.delete_trace(f"failed {Path(path).name}")
+        job.current = None
+        job.waiting.clear()
+        job.ending = "Failed"
+        self.control_delete(job)
+
+    def recycle_published(self, paths):
+        removed = set(paths)
+        if self.delete_job is not None:
+            self.recycle_candidates = [item for item in self.recycle_candidates if item["path"] not in removed]
+        self.recycled_visible.difference_update(removed)
 
     def delete_finished(self, path, remaining, media_id):
         self.recycled_visible.add(path)

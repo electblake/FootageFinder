@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.0] - 2026-12-31
+
+### Added
+
+- Select none shows the live count of selected grid items, including selections outside the visible area.
+
+### Changed
+
+- Confirming a Recycle Bin batch immediately hides its files from the grid and moves the preview to a remaining item. Stopping or clearing the queue, or a failed recycle operation, restores unrecycled files that match the current filters.
+
 ## [0.72.1] - 2026-12-31
 
 ### Fixed

@@ -104,7 +104,7 @@ class SessionTest(unittest.TestCase):
         manager = self.enterContext(patch("footagefinder.workers.ScanManager"))
         manager.return_value.tasks.side_effect = ScanTasks
 
-    def open_window(self, folders, *, refresh=True):
+    def open_window(self, folders, *, refresh=True, restore_timeout=15):
         window = Window(folders, data=self.config, config=self.config)
         # Drop the native widget tree after the test's window.close cleanups.
         self.addCleanup(self.app.sendPostedEvents, window, QEvent.Type.DeferredDelete)
@@ -114,7 +114,7 @@ class SessionTest(unittest.TestCase):
         window.show()
         if folders and refresh:
             window.sources.refresh_media.click()
-        self.wait_for(lambda: window.last_query is not None)
+        self.wait_for(lambda: window.last_query is not None, timeout=restore_timeout)
         self.app.processEvents()
         self.assertTrue(window.ready)
         return window
@@ -1814,7 +1814,7 @@ class SessionTest(unittest.TestCase):
                 for i in range(count)
             ))
         catalog.db.close()
-        w = self.open_window([str(source)], refresh=False)
+        w = self.open_window([str(source)], refresh=False, restore_timeout=60)
         grid = w.grid
         self.wait_for(lambda: grid.cards.rowCount() == count + 3)
         grid.resize(800, 480)
@@ -1833,8 +1833,10 @@ class SessionTest(unittest.TestCase):
                     self.assertEqual(len(grid.cards.resident), limit)
                     self.assertLessEqual(len(grid.cards.loading), 16)
                 grid.selectAll()
+                self.assertEqual(w.select_none.text(), f"Select none ({count + 3})")
                 self.assertEqual(len(grid.cards.paths(grid.selectedIndexes())), count + 3)
                 grid.clearSelection()
+                self.assertEqual(w.select_none.text(), "Select none (0)")
             w.search.setText("fixture-02399")
             self.wait_for(lambda: grid.cards.rowCount() == 1)
             self.assertEqual(grid.cards.items[0]["path"], str(source / "fixture-02399.jpg"))
@@ -2029,7 +2031,9 @@ class SessionTest(unittest.TestCase):
         buttons["Invert selection"].click()
         self.assertEqual({i.row() for i in grid.selectedIndexes()}, {0, 2})
         self.assertFalse(w.invert_all.isChecked())
-        buttons["Select none"].click()
+        self.assertEqual(w.select_none.text(), "Select none (2)")
+        w.select_none.click()
+        self.assertEqual(w.select_none.text(), "Select none (0)")
         self.assertFalse(grid.selectedIndexes())
         self.assertFalse(w.pack_action.isEnabled())
         buttons["Select all"].click()
@@ -2367,7 +2371,8 @@ class SessionTest(unittest.TestCase):
         ):
             menu.actions()[0].trigger()
             menu.close()
-            self.wait_for(lambda: not grid.cards.items)
+            self.wait_for(lambda: w.delete_job is None and not grid.cards.items
+                          and w.sources.roots.topLevelItem(0).text(w.sources.TOTAL) == "1")
         self.assertEqual(w.sources.roots.topLevelItem(0).text(w.sources.RESULTS), "0")
         self.assertEqual(w.sources.roots.topLevelItem(0).text(w.sources.TOTAL), "1")
         self.assertEqual(list(source.iterdir()), [source / "video.mp4"])
@@ -2385,7 +2390,7 @@ class SessionTest(unittest.TestCase):
         self.use_local_tasks()
         root = self.sample_library()
         w = self.open_window([str(root)])
-        self.wait_for(lambda: not w.scanning)
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
         names = sorted(str(p) for p in root.glob("*.jpg"))
         entered, release = Event(), Event()
         recycled = []
@@ -2400,9 +2405,19 @@ class SessionTest(unittest.TestCase):
         with patch("footagefinder.workers.send2trash", recycle), patch.object(
             QMessageBox, "question", return_value=QMessageBox.Yes
         ):
+            w.grid.selectAll()
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+                w.delete_files(names[:1])
+            self.assertEqual(w.select_none.text(), "Select none (3)")
             w.delete_files(names[:1])
+            self.assertEqual(w.grid.cards.rowCount(), 2)
+            self.assertEqual(w.select_none.text(), "Select none (2)")
             self.wait_for(entered.is_set)
+            w.delete_job.pause()
             w.delete_files(names)
+            self.assertEqual(w.grid.cards.rowCount(), 0)
+            self.assertEqual(w.select_none.text(), "Select none (0)")
+            w.delete_job.pause()
             job = w.delete_job
             self.assertEqual(job.task.total, 3)
             controls = next(c for c in w.activity.controls if c.job is job)
@@ -2424,6 +2439,36 @@ class SessionTest(unittest.TestCase):
             self.wait_for(lambda: w.delete_job is None and w.grid.cards.rowCount() == 1)
             self.assertEqual(recycled, names[:2])
             self.assertTrue(Path(names[2]).is_file())
+
+    def test_recycle_failure_restores_only_current_matches(self):
+        self.use_local_tasks()
+        root = self.sample_library()
+        w = self.open_window([str(root)])
+        self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        paths = [item["path"] for item in w.grid.cards.items]
+        entered, release = Event(), Event()
+        error = PermissionError("file in use")
+
+        def recycle(names):
+            entered.set()
+            release.wait(15)
+            raise error
+
+        with patch("footagefinder.workers.send2trash", recycle), patch.object(
+            QMessageBox, "question", return_value=QMessageBox.Yes
+        ), patch.object(sys, "excepthook") as report:
+            w.grid.selectAll()
+            w.delete_files(paths[:2])
+            self.wait_for(entered.is_set)
+            self.assertEqual(w.select_none.text(), "Select none (1)")
+            w.search.setText(Path(paths[0]).name)
+            self.wait_for(lambda: w.grid.cards.rowCount() == 0)
+            release.set()
+            self.wait_for(lambda: w.delete_job is None and report.called)
+            self.assertIs(report.call_args.args[1], error)
+            self.assertEqual([item["path"] for item in w.grid.cards.items], paths[:1])
+            self.assertEqual(w.select_none.text(), "Select none (0)")
+            self.assertTrue(all(Path(path).is_file() for path in paths))
 
     def test_refresh_finishes_without_grid_or_ui_dispatch(self):
         source = self.sample_library()

@@ -81,6 +81,7 @@ class Indexer(QObject):
     scan_problem = Signal(object, str)
     scan_detail = Signal(object, str)
     deleted = Signal(str, int, object)
+    recycle_failed = Signal(str)
     removed = Signal(object)
     packed = Signal(str, object)
 
@@ -749,7 +750,13 @@ class Indexer(QObject):
     @Slot(object, object)
     def delete_files(self, name, preview_pool):
         preview_pool.waitForDone()
-        send2trash([name])
+        recycled = False
+        try:
+            send2trash([name])
+            recycled = True
+        finally:
+            if not recycled:
+                self.recycle_failed.emit(name)
         with self.catalog.db:
             row = self.catalog.db.execute("DELETE FROM files WHERE path=? RETURNING media", (name,)).fetchone()
         path = Path(name)
@@ -896,6 +903,7 @@ class Grouper(QObject):
 
 
 class Worker(QObject):
+    files_removed = Signal(object)
     restore_progress = Signal(object, str, int, float)
     view_retargeted = Signal(object)
     loaded = Signal(object, object, object, object, object, object, object, object, int, object, object, int)
@@ -1008,6 +1016,7 @@ class Worker(QObject):
             self.dirty = True
             self.group()
         self.publish()
+        self.files_removed.emit(paths)
 
     @Slot(object)
     def finish(self, stop):
