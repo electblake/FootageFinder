@@ -28,6 +28,7 @@ class Overlays(FilterPanel):
         self.names = {}
         self.counts = defaultdict(int)
         self.scores = []
+        self.file_counts = None
         self.processing = False
         self.import_button = QPushButton("Import packs…")
         self.import_button.clicked.connect(self.choose_packs)
@@ -133,7 +134,7 @@ class Overlays(FilterPanel):
             key: " ".join(file.rsplit("/", 1)[-1] for _, _, file in self.variants[key])
             for key in sorted(self.names, key=self.names.get)
         })
-        self.set_scores(self.scores)
+        self.set_scores(self.scores, self.file_counts)
 
     def templates(self):
         return {
@@ -153,7 +154,8 @@ class Overlays(FilterPanel):
         super().populate()
         self.set_processing(self.processing)
 
-    def set_scores(self, scores):
+    def set_scores(self, scores, file_counts=None):
+        self.file_counts = file_counts
         self.scores = scores
         self.best = {}
         for media, results in scores:
@@ -177,7 +179,7 @@ class Overlays(FilterPanel):
             for key, (score, _) in self.best[media].items():
                 if score >= threshold:
                     self.matches[key].add(media)
-                    self.counts[key] += 1
+                    self.counts[key] += self.file_counts[media] if self.file_counts is not None else 1
         if self.model.keys:
             self.model.dataChanged.emit(
                 self.model.index(0), self.model.index(len(self.model.keys) - 1), [Qt.DisplayRole]

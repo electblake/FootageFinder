@@ -59,7 +59,13 @@ class HairColors(GroupedShadeFilters):
             present = [k for k in group if k in counts]
             count = sum(counts[k] for k in present)
             if len(present) > 1:
-                count = len(set().union(*(self.observed[k]["files"] for k in present)))
+                if "media_counts" in self.observed[rep]:
+                    weights = {}
+                    for key in present:
+                        weights.update(self.observed[key]["media_counts"])
+                    count = sum(weights.values())
+                else:
+                    count = len(set().union(*(self.observed[k]["files"] for k in present)))
             self.group_counts[rep] = count
             if present:
                 self.index[rep] = dict(self.observed[rep], count=count)

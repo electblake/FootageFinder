@@ -383,8 +383,9 @@ class VisualGroups:
                     item = by_path[path]
                     groups.rank[path] = len(groups.rank)
                     groups.by_media[str(item["media"])] = group
-                    record = groups.entries.setdefault(group, dict(default=titles[group], count=0, thumb=item["thumb"]))
-                    record["count"] += 1
+                    if group not in groups.entries:
+                        groups.entries[group] = dict(default=titles[group], count=0, thumb=item["thumb"])
+                    groups.entries[group]["count"] += 1
         return groups
 
     partial = False
@@ -410,6 +411,17 @@ class VisualGroups:
             )
             for key, entry in self.entries.items()
         }
+
+
+def saved_poses(media, model, seconds, people):
+    for number, person in enumerate(json.loads(people), 1):
+        key = f"{media}:{seconds}:{number}:{model}"
+        x, y, w, h = person["box"]
+        points = np.asarray(person["points"], dtype="f")
+        points[:, :2] -= (x + w / 2, y + h / 2)
+        points[:, :2] /= max(w, h)
+        yield key, dict(media=media, model=model, seconds=seconds,
+                                 number=number, points=points.tolist(), score=person["score"])
 
 
 class Batch:
@@ -555,14 +567,7 @@ class Batch:
                 SELECT media,model,seconds,people FROM active_frames
                 CROSS JOIN pose_frames USING(media,seconds) ORDER BY media,seconds,model"""):
             runs[media][model] += 1
-            for number, person in enumerate(json.loads(people), 1):
-                key = f"{media}:{seconds}:{number}:{model}"
-                x, y, w, h = person["box"]
-                points = np.asarray(person["points"], dtype="f")
-                points[:, :2] -= (x + w / 2, y + h / 2)
-                points[:, :2] /= max(w, h)
-                poses[media][key] = dict(media=media, model=model, seconds=seconds,
-                                         number=number, points=points.tolist(), score=person["score"])
+            poses[media].update(saved_poses(media, model, seconds, people))
         for item in self.items:
             media = item["media"]
             item["poses"] = poses[media]
@@ -774,7 +779,76 @@ class PoseGroups:
         return {media for key in groups if key in self.entries for media in self.entries[key]["media"]}
 
 
-class Library(Batch):
+def assign_sample_faces(item):
+    # Match only within the same frame and require a unique pairing
+    # in both directions. Group IDs can change after regrouping.
+    matches = []
+    for sample in item["observations"]:
+        candidates = [
+            face for face in item["faces"]
+            if sample["frame_box"] and face["seconds"] == sample["seconds"]
+            and face["box"] and overlap(sample["frame_box"], json.loads(face["box"])) >= .35
+        ]
+        matches.append(candidates[0]["id"] if len(candidates) == 1 else None)
+    counts = Counter(matches)
+    item["observations"] = tuple(
+        dict(sample, face_id=key if counts[key] == 1 else None)
+        for sample, key in zip(item["observations"], matches, strict=True)
+    )
+    item["hair"] = tuple(sample.copy() for sample in item["hair"])
+    for sample in item["hair"]:
+        x, y, w, h = sample["frame_box"]
+        candidates = []
+        for face in item["faces"]:
+            if face["seconds"] == sample["seconds"] and face["box"]:
+                fx, fy, fw, fh = json.loads(face["box"])
+                if x <= fx + fw / 2 <= x + w and fy - fh / 3 <= y + h and y <= fy + fh / 4:
+                    candidates.append(face["id"])
+        sample["face_id"] = candidates[0] if len(candidates) == 1 else None
+
+
+class FaceGroups:
+    def group_faces(self, distance):
+        self.distance = distance
+        if self.tree is not None:
+            labels = fcluster(self.tree, distance / 100, criterion="distance")
+        else:
+            members, trees = self.cached_faces
+            cuts = {key: fcluster(tree, distance / 100, criterion="distance") for key, tree in trees.items()}
+            labels = []
+            for face in self.raw_faces:
+                if face["id"] in members:
+                    key, row = members[face["id"]]
+                    labels.append((key, cuts[key][row]))
+                elif face["person"] is not None:
+                    labels.append(("named", face["person"]))
+                else:
+                    labels.append(("face", face["id"]))
+        groups = defaultdict(list)
+        for face, label in zip(self.raw_faces, labels, strict=True):
+            groups[label].append(face)
+        self.faces = {}
+        self.people = {}
+        self.identities = []
+        self.media_faces = defaultdict(list)
+        names = defaultdict(set)
+        for group in groups.values():
+            person = group[0]["id"]
+            saved = sorted({f["name"] for f in group if f["name"]})
+            title = " / ".join(saved) if saved else f"ID {person}"
+            members = {f["media"] for f in group}
+            self.people[person] = members
+            for face in group:
+                self.faces[face["id"]] = dict(face, person=person, title=title)
+                self.media_faces[face["media"]].append(self.faces[face["id"]])
+                names[face["media"]].add(title)
+            portrait = max(group, key=lambda f: f["score"])
+            self.identities.append(dict(self.faces[portrait["id"]], count=len(members)))
+        self.identities.sort(key=lambda i: -i["count"])
+        self.names = names
+
+
+class Library(Batch, FaceGroups):
     def __init__(self, db, distance=DEFAULT_DISTANCE, *, grouping_started=None, segment_models=(), defer_groups=False, restore_progress=None):
         super().__init__(db, segment_models, restore_progress)
         if not defer_groups:
@@ -863,43 +937,7 @@ class Library(Batch):
 
     def regroup(self, distance):
         self.filter_key = None
-        self.distance = distance
-        if self.tree is not None:
-            labels = fcluster(self.tree, distance / 100, criterion="distance")
-        else:
-            members, trees = self.cached_faces
-            cuts = {key: fcluster(tree, distance / 100, criterion="distance") for key, tree in trees.items()}
-            labels = []
-            for face in self.raw_faces:
-                if face["id"] in members:
-                    key, row = members[face["id"]]
-                    labels.append((key, cuts[key][row]))
-                elif face["person"] is not None:
-                    labels.append(("named", face["person"]))
-                else:
-                    labels.append(("face", face["id"]))
-        groups = defaultdict(list)
-        for face, label in zip(self.raw_faces, labels, strict=True):
-            groups[label].append(face)
-        self.faces = {}
-        self.people = {}
-        self.identities = []
-        self.media_faces = defaultdict(list)
-        names = defaultdict(set)
-        for group in groups.values():
-            person = group[0]["id"]
-            saved = sorted({f["name"] for f in group if f["name"]})
-            title = " / ".join(saved) if saved else f"ID {person}"
-            members = {f["media"] for f in group}
-            self.people[person] = members
-            for face in group:
-                self.faces[face["id"]] = dict(face, person=person, title=title)
-                self.media_faces[face["media"]].append(self.faces[face["id"]])
-                names[face["media"]].add(title)
-            portrait = max(group, key=lambda f: f["score"])
-            self.identities.append(dict(self.faces[portrait["id"]], count=len(members)))
-        self.identities.sort(key=lambda i: -i["count"])
-        self.names = names
+        self.group_faces(distance)
         self.update_tags(self.items)
 
     def update_tags(self, items):
@@ -913,31 +951,7 @@ class Library(Batch):
                 items[row] = self.by_path[item["path"]] = item
             item.update(caption="", skin_tones=(), skin_sample=None)
             item["faces"] = self.media_faces[item["media"]]
-            # Match only within the same frame and require a unique pairing
-            # in both directions. Group IDs can change after regrouping.
-            matches = []
-            for sample in item["observations"]:
-                candidates = [
-                    face for face in item["faces"]
-                    if sample["frame_box"] and face["seconds"] == sample["seconds"]
-                    and face["box"] and overlap(sample["frame_box"], json.loads(face["box"])) >= .35
-                ]
-                matches.append(candidates[0]["id"] if len(candidates) == 1 else None)
-            counts = Counter(matches)
-            item["observations"] = tuple(
-                dict(sample, face_id=key if counts[key] == 1 else None)
-                for sample, key in zip(item["observations"], matches, strict=True)
-            )
-            item["hair"] = tuple(sample.copy() for sample in item["hair"])
-            for sample in item["hair"]:
-                x, y, w, h = sample["frame_box"]
-                candidates = []
-                for face in item["faces"]:
-                    if face["seconds"] == sample["seconds"] and face["box"]:
-                        fx, fy, fw, fh = json.loads(face["box"])
-                        if x <= fx + fw / 2 <= x + w and fy - fh / 3 <= y + h and y <= fy + fh / 4:
-                            candidates.append(face["id"])
-                sample["face_id"] = candidates[0] if len(candidates) == 1 else None
+            assign_sample_faces(item)
             item["objects"] = set(item["detections"])
             item["tags"] = ", ".join(
                 sorted(item["objects"] | self.names[item["media"]])

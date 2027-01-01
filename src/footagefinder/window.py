@@ -8,6 +8,8 @@ from subprocess import Popen
 from threading import Event
 from time import monotonic
 
+from uuid import uuid4
+
 import json
 
 import qt_themes
@@ -54,7 +56,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import explorer
-from .jobs import ItemQueue, ScanJob, ScanRequest, WorkItem, WorkQueue
+from .jobs import DeleteQueue, TransferQueue, ItemQueue, ScanJob, ScanRequest, WorkItem, WorkQueue
 from .activity import Activity, LoadRate, Trace, log_name
 from .app_settings import ApplicationSettings
 from .database_dialog import ManageDatabase
@@ -62,6 +64,7 @@ from .audio_panel import Audio
 from .overlay_panel import Overlays
 from .catalog import DATA, DEFAULT_FRAME_QUALITY, in_sources
 from .gpu import GpuDialog
+from .file_scope import CatalogMatches, ResultSnapshot, SavedSelection, TargetBatches
 from .file_drag import COPY, LINK, MOVE, choose_transfer
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, FilterPanel, Groups, Labels, Segments
@@ -73,7 +76,7 @@ from .depth import DEFAULT_DEPTH_DISTANCE
 from .depth_panel import DepthPanel
 from .poses import Poses
 from .pager import Pager
-from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog, pack_files
+from .pack import PackSelection, PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog, pack_files
 from .preview import PreviewDetails
 from .quality_panel import Quality
 from .search import DEFAULT_DISTANCE, DISPLAY_CLUSTERS, NO_IDENTITY, SORTS, WEIGHTS, Query
@@ -173,6 +176,11 @@ class DisplayDetectionButton(QPushButton):
         self.setEnabled(self.original.isEnabled() and self.cards.rowCount() > 0)
 
     def queue_display(self):
+        if isinstance(self.cards.matches, (CatalogMatches, ResultSnapshot, SavedSelection)):
+            targets = TargetBatches(self.cards.matches,self.kind)
+            if targets.pending:
+                self.detect(targets,retry_missing=self.missing)
+            return
         paths = tuple(dict.fromkeys(item["path"] for item in self.cards.matches
                                     if self.kind is None or item["kind"] == self.kind))
         if paths:
@@ -210,7 +218,12 @@ class Window(QMainWindow):
     regroupRequested = Signal(int, object)
     nameRequested = Signal(object, str)
     scanRequested = Signal(object, object, object)
+    pageRequested = Signal(object, object, int, int)
     queryRequested = Signal(object, object)
+    preparePackSelection = Signal(object,object,object)
+    captureSelection = Signal(object, object)
+    savedPageRequested = Signal(object, int, int, float, int, object)
+    discardSelection = Signal(object)
     selectionRestoreRequested = Signal(object, object, float, int)
     updateDisplayRequested = Signal(object)
     closing = Signal()
@@ -222,6 +235,7 @@ class Window(QMainWindow):
 
     def __init__(self, roots, data=DATA, config=CONFIG, *, no_profile=False):
         super().__init__()
+        self.data_folder = data
         self.setWindowTitle(f"FootageFinder v{version('footagefinder')}")
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
         self.tray.setToolTip(self.windowTitle())
@@ -295,6 +309,9 @@ class Window(QMainWindow):
         self.sort_job = None
         self.group_queue = None
         self.closing_work = Event()
+        self.catalog_browsing = False
+        self.catalog_page = 1
+        self.catalog_match_count = None
         self.restore_job = None
         self.regroup_job = None
         self.group_jobs = {}
@@ -323,6 +340,17 @@ class Window(QMainWindow):
         self.publishPack.connect(self.indexer.publish_pack)
         self.activity.controlled.connect(self.control_pack)
         self.indexer.packed.connect(self.pack_finished)
+        self.indexer.catalog_facets.connect(self.set_catalog_facets)
+        self.indexer.catalog_facets.connect(self.worker.set_browser_faces)
+        self.worker.browser_faces.connect(self.set_browser_faces)
+        self.indexer.browser_opened.connect(self.worker.open_browser)
+        self.worker.browser_ready.connect(self.catalog_browser_ready)
+        self.pageRequested.connect(self.worker.read_page)
+        self.worker.page_loaded.connect(self.catalog_page_loaded)
+        self.worker.browse_group_facets.connect(self.catalog_group_facets)
+        self.worker.sample_facets.connect(self.catalog_sample_facets)
+        self.worker.browse_counts.connect(self.catalog_source_counts)
+        self.worker.page_count.connect(self.catalog_page_count)
         self.queryRequested.connect(self.worker.search)
         self.closing.connect(self.indexer.close)
         # Drain the indexer's queued view updates before closing the view database.
@@ -362,6 +390,12 @@ class Window(QMainWindow):
 
         self.worker.restore_progress.connect(self.catalog_restore_progress)
         self.selectionRestoreRequested.connect(self.worker.restore_selections)
+        self.preparePackSelection.connect(self.worker.prepare_pack_selection)
+        self.worker.pack_selection_ready.connect(lambda paths,name,action: self.show_pack_dialog(name,paths,action))
+        self.captureSelection.connect(self.worker.capture_selection)
+        self.savedPageRequested.connect(self.worker.read_saved_page)
+        self.discardSelection.connect(self.worker.discard_selection)
+        self.worker.saved_page.connect(self.saved_page_loaded)
         self.worker.selection_items.connect(self.media_selections_loaded)
         self.worker.loaded.connect(self.loaded)
         self.worker.results.connect(self.show_results)
@@ -410,6 +444,8 @@ class Window(QMainWindow):
             and self.settings.contains("session/search")
         )
         self.restoring = same_session and bool(saved_folders)
+        self.restore_catalog_anchors = self.restoring
+        self.indexer.restore_reference = self.settings.value("session/reference",type=int) if self.restoring else None
         center = QWidget()
         self.media_tabs = MediaTabs()
         self.media_tabs.tabBarDoubleClicked.connect(self.media_tabs.rename_selection)
@@ -812,11 +848,18 @@ class Window(QMainWindow):
             for name, panel in self.filter_panels.items():
                 for controls in panel.findChildren(ThumbnailControls):
                     controls.remember(self.settings, name)
+        self.media_tabs.discard.connect(self.discardSelection.emit)
         self.media_tabs.currentChanged.connect(self.media_tab_changed)
         saved_tabs = json.loads(self.preference("media/selectionTabs", "[]"))
-        self.restoring_selection_tabs = [self.add_selection_tab(title, paths, []) for title, paths in saved_tabs]
-        if saved_tabs:
-            paths = set().union(*(grid.paths for grid in self.media_tabs.selections()))
+        self.restoring_selection_tabs = []
+        for title, paths in saved_tabs:
+            if isinstance(paths, dict):
+                saved = SavedSelection(data / paths["selection"], paths["count"])
+                self.add_selection_tab(title, paths, saved)
+            else:
+                self.restoring_selection_tabs.append(self.add_selection_tab(title, paths, []))
+        if self.restoring_selection_tabs:
+            paths = set().union(*(grid.paths for grid in self.restoring_selection_tabs))
             self.selectionRestoreRequested.emit(data / "library.sqlite3", paths,
                                                self.applied_confidence, self.distance.value())
         self.selected()
@@ -867,6 +910,14 @@ class Window(QMainWindow):
         return grid
 
     def open_selected_tab(self):
+        if self.grid.all_matches_selected and isinstance(self.grid.matches, (CatalogMatches, ResultSnapshot)):
+            matches = self.grid.matches
+            saved = SavedSelection(self.data_folder / f"selection-{uuid4().hex}.sqlite3", len(matches))
+            self.captureSelection.emit(saved, matches)
+            descriptor = {"selection": saved.database.name, "count": len(saved)}
+            grid = self.add_selection_tab(self.media_tabs.next_title(), descriptor, saved)
+            self.media_tabs.setCurrentWidget(grid)
+            return
         items = list(self.grid.selected_items())
         grid = self.add_selection_tab(self.media_tabs.next_title(), [item["path"] for item in items], items)
         self.media_tabs.setCurrentWidget(grid)
@@ -891,7 +942,8 @@ class Window(QMainWindow):
         self.update_pack_action()
 
     def change_grid_limit(self, limit):
-        self.settings.setValue("grid/displayLimit", limit)
+        if self.settings is not None:
+            self.settings.setValue("grid/displayLimit", limit)
         for grid in (self.grid, *self.media_tabs.selections()):
             with QSignalBlocker(grid.pager.limit):
                 grid.pager.limit.setValue(limit)
@@ -901,14 +953,28 @@ class Window(QMainWindow):
             else:
                 self.display_saved_page(grid, grid.pager.number.value())
 
-    @staticmethod
-    def display_saved_page(grid, page):
+    def saved_page_loaded(self, token, items):
+        for grid in self.media_tabs.selections():
+            if getattr(grid, "page_token", None) is token:
+                grid.cards.replace(items)
+                return
+
+    def display_saved_page(self, grid, page):
         count = len(grid.matches)
         start, end = grid.pager.update_range(count, page)
-        grid.cards.replace(grid.matches[start:end])
+        if isinstance(grid.matches, SavedSelection):
+            grid.page_token = object()
+            self.savedPageRequested.emit(grid.matches, grid.pager.number.value(), grid.pager.limit.value(),
+                                         self.applied_confidence, self.distance.value(), grid.page_token)
+        else:
+            grid.cards.replace(grid.matches[start:end])
         grid.range_label.setText(f"{start + 1:,}–{end:,} of {count:,}" if count else "0")
 
     def change_page(self, page):
+        if self.catalog_browsing and self.latest_query is not None:
+            self.catalog_page = page
+            self.pageRequested.emit(self.stop, self.latest_query, page, self.grid_limit.value())
+            return
         selected_all = self.grid.all_matches_selected
         self.display_page(self.grid.matches, False, page=page)
         if selected_all:
@@ -924,7 +990,9 @@ class Window(QMainWindow):
     def restore_sources(self, removed=()):
         if self.restore_job is not None:
             self.activity.finish(self.restore_job, "Superseded")
+        self.stop.set()
         self.stop = Event()
+        self.catalog_browsing = False
         self.pending_display_data = False
         self.scan_roots = self.sources.enabled_roots()
         self.restore_job = self.activity.observe("Catalog restore", "Opening saved catalog")
@@ -932,6 +1000,101 @@ class Window(QMainWindow):
             self.purgeRequested.emit(removed, self.scan_roots, self.stop, self.distance.value(), self.applied_confidence)
         else:
             self.restoreRequested.emit(self.scan_roots, self.stop, self.distance.value(), self.applied_confidence)
+
+    def set_browser_faces(self, stop, identities, faces, no_identity, request):
+        if stop is not self.stop:
+            return
+        self.identities = identities
+        self.faces = list(faces.values())
+        self.face_by_id = dict(faces)
+        self.face_by_id[NO_IDENTITY] = dict(id=NO_IDENTITY, person=NO_IDENTITY,
+                                           title="No Identity", count=no_identity)
+        restoring = self.restore_catalog_anchors
+        if restoring:
+            self.restore_anchors((self.catalog_reference,))
+            self.restore_catalog_anchors = False
+        self.included_faces.intersection_update(self.face_by_id)
+        self.excluded_faces.intersection_update(self.face_by_id)
+        if self.face not in self.face_by_id:
+            self.face = None
+        self.show_cast()
+        if (restoring or faces) and self.latest_query is not None:
+            self.refresh(from_batch=True)
+        if request is not None:
+            self.activity.complete(request, len(faces))
+            self.regroup_job = None
+
+    def set_catalog_facets(self, stop, facets):
+        if stop is not self.stop:
+            return
+        self.catalog_reference = facets.reference
+        self.color_filters.set_index(facets.palettes)
+        self.quality.counts = facets.quality
+        self.quality.populate()
+        self.labels.set_indexes(facets.labels)
+        self.segments.set_indexes(facets.segments)
+        self.censorships.set_indexes(facets.censorships)
+        self.audio.set_scores(facets.audio, facets.file_counts)
+        self.overlays.set_scores(facets.overlays, facets.file_counts)
+
+    def catalog_browser_ready(self, stop):
+        if stop is self.stop:
+            self.catalog_browsing = True
+            self.ready = True
+            self.active = stop
+            query = self.refresh(from_batch=True)
+            if self.packing and self.publishing_pack:
+                self.pack_query = query
+
+    def catalog_page_loaded(self, stop, query, page, limit, rows):
+        if (stop is not self.stop or query is not self.latest_query or page != self.catalog_page
+                or limit != self.grid_limit.value()):
+            return
+        self.pending_grid_stop = None
+        self.last_query = query
+        count = self.catalog_match_count
+        all_selected = self.grid.all_matches_selected
+        self.display_page(rows, False, page=page, full_count=len(rows) if count is None else count)
+        if all_selected:
+            self.select_all_matches()
+        if count is None:
+            self.count.setText(f"1–{len(rows):,}" if rows else "0")
+
+    def catalog_group_facets(self, stop, query, depth, poses, visual):
+        if stop is not self.stop or query is not self.latest_query:
+            return
+        if depth is not None and depth is not self.depth.groups:
+            self.depth.set_groups(depth)
+        if poses is not None and poses is not self.poses.groups:
+            self.poses.set_groups(poses)
+        if visual is not None and (query.show_groups or query.order in ("Visual clusters", DISPLAY_CLUSTERS)):
+            self.groups.set_groups(visual.named(query.group_names), visual)
+        self.update_filter_tabs()
+
+    def catalog_sample_facets(self, stop, query, skin, hair):
+        if stop is self.stop and query is self.latest_query:
+            self.skin_tones.set_index(skin)
+            self.hair.set_index(hair)
+
+    def catalog_source_counts(self, stop, query, counts):
+        if stop is self.stop and query is self.latest_query:
+            self.sources.set_counts(self.sources.RESULTS, counts)
+
+    def catalog_page_count(self, stop, query, matches, total):
+        if stop is not self.stop or query is not self.latest_query:
+            return
+        self.catalog_match_count = total
+        self.grid.matches = matches
+        if self.packing and self.publishing_pack and query is self.pack_query:
+            self.publish_pack_changes()
+            if self.packing:
+                self.dispatch_pack()
+        start, end = self.pager.update_range(total, self.catalog_page)
+        self.count.setText(f"{start + 1:,}–{end:,} of {total:,}" if total else "0")
+        if self.restore_job is not None:
+            self.activity.complete(self.restore_job, total)
+            self.restore_job = None
+            self.activity.log(f"Saved catalog opened ({total:,} matching files).")
 
     def catalog_restored(self, stop, count):
         if stop is not self.stop:
@@ -1332,7 +1495,12 @@ class Window(QMainWindow):
     def advance_work(self, job):
         item = job.dispatch()
         if item is not None and item.query is not None:
-            self.queryRequested.emit(self.active, item.query)
+            if self.catalog_browsing:
+                self.catalog_page = 1
+                self.catalog_match_count = None
+                self.pageRequested.emit(self.active, item.query, 1, self.grid_limit.value())
+            else:
+                self.queryRequested.emit(self.active, item.query)
         if job.current is None and not job.waiting and (job.ending or not job.paused):
             if job is self.sort_job:
                 self.finish_sort(job.ending or "complete")
@@ -1365,6 +1533,8 @@ class Window(QMainWindow):
         directories = {}
         visible = []
         candidates = self.recycle_candidates if self.delete_job else self.grid.matches
+        if self.catalog_browsing:
+            candidates = self.grid.cards.items
         for item in candidates:
             directory = dirname(item["path"])
             if directory not in directories:
@@ -1372,7 +1542,10 @@ class Window(QMainWindow):
             if directories[directory]:
                 visible.append(item)
         if len(visible) != len(candidates):
-            self.display_items(visible, preserve=True)
+            if self.catalog_browsing:
+                self.grid.cards.replace(visible)
+            else:
+                self.display_items(visible, preserve=True)
         self.update_subdirs()
         if self.scanning:
             self.scan_roots = roots
@@ -1505,7 +1678,8 @@ class Window(QMainWindow):
             yolo, self.applied_confidence,
             self.face_threads.value(), self.sources.scan_threads.value(),
             frozenset(processors), missing_only, tuple(sorted(self.audio.labels.values())),
-            self.overlays.templates() if "overlays" in processors else {}, tuple(selected), segments,
+            self.overlays.templates() if "overlays" in processors else {},
+            selected if isinstance(selected,TargetBatches) else tuple(selected), segments,
             retry_missing=retry_missing,
             match_threshold=match_threshold,
             segment_model=self.segments.detector.currentData(),
@@ -1566,7 +1740,7 @@ class Window(QMainWindow):
         self.group_queue = None
         if self.sort_trace:
             self.finish_sort("superseded")
-        request = self.request = job.batches.popleft()
+        request = self.request = job.next_request()
         self.scan_job = job
         if "skin_tones" in request.processors and not (request.missing_only or request.retry_missing) and job.paused_samples is None:
             self.clear_skin_display(request.selected)
@@ -1841,6 +2015,7 @@ class Window(QMainWindow):
     ):
         if stop is not self.stop:
             return
+        self.catalog_browsing = False
         if request is not None:
             if request is not self.regroup_job:
                 return
@@ -1870,6 +2045,7 @@ class Window(QMainWindow):
             id=NO_IDENTITY, person=NO_IDENTITY, title="No Identity", count=no_identity_count,
         )
         if self.restoring:
+            self.restore_catalog_anchors = False
             self.restore_anchors(media_ids)
         self.included_faces.intersection_update(self.face_by_id)
         self.excluded_faces.intersection_update(self.face_by_id)
@@ -2014,7 +2190,12 @@ class Window(QMainWindow):
                 self.auto_sort = job
                 if not catalog_order:
                     QTimer.singleShot(500, self, lambda: self.show_auto_sort(job))
-                self.queryRequested.emit(self.active, query)
+                if self.catalog_browsing:
+                    self.catalog_page = 1
+                    self.catalog_match_count = None
+                    self.pageRequested.emit(self.active, query, 1, self.grid_limit.value())
+                else:
+                    self.queryRequested.emit(self.active, query)
             return query
 
     def show_auto_sort(self, job):
@@ -2036,20 +2217,7 @@ class Window(QMainWindow):
         if self.packing:
             if query is not self.pack_query:
                 return
-            moved = self.moved
-            for grid in self.media_tabs.selections():
-                if not moved.keys().isdisjoint(grid.paths):
-                    grid.paths = [moved.get(path, path) for path in grid.paths]
-                    grid.matches = [
-                        dict(item, path=moved[item["path"]], title=Path(moved[item["path"]]).name)
-                        if item["path"] in moved else item for item in grid.matches
-                    ]
-                    self.display_saved_page(grid, grid.pager.number.value())
-            self.moved = {}
-            self.pack_query = None
-            self.publishing_pack = False
-            if not self.pack_job.waiting:
-                self.finish_pack()
+            moved = self.publish_pack_changes()
         if depth_groups is not None and depth_groups is not self.depth.groups:
             self.depth.set_groups(depth_groups)
             self.update_filter_tabs()
@@ -2100,11 +2268,12 @@ class Window(QMainWindow):
         self.display_page(items, preserve, moved, anchor_filter=anchor_filter,
                           page=self.pager.number.value() if preserve else 1)
 
-    def display_page(self, items, preserve, moved=None, *, anchor_filter=False, page):
+    def display_page(self, items, preserve, moved=None, *, anchor_filter=False, page, full_count=None):
         hidden = self.delete_reserved | self.recycled_visible
-        total = len(items)
+        total = len(items) if full_count is None else full_count
         start, end = self.pager.update_range(total, page)
-        items = items[start:end]
+        if full_count is None:
+            items = items[start:end]
         offset = self.grid.verticalScrollBar().value()
         anchor = None
         if not anchor_filter or self.restoring:
@@ -2352,7 +2521,7 @@ class Window(QMainWindow):
             and self.active is self.stop
             and (not self.packing or (
                 not self.pack_job.ending and not self.publishing_pack
-                and not any(path in self.reserved_moves for path in paths)
+                and not any(path in self.reserved_moves or any(s.contains(path) for s in self.pack_job.reservations) for path in paths)
             ))
         )
 
@@ -2420,8 +2589,11 @@ class Window(QMainWindow):
     def show_pack_dialog(self, folder_name="", paths=None, action=None):
         if paths is None:
             grid = self.active_grid()
+            if grid.all_matches_selected and isinstance(grid.matches,(CatalogMatches,ResultSnapshot,SavedSelection)):
+                self.preparePackSelection.emit(grid.matches,folder_name,action)
+                return
             paths = [Path(item["path"]) for item in grid.selected_items()]
-        if not paths or not self.can_pack(paths):
+        if not paths or not self.can_pack(() if isinstance(paths,PackSelection) else paths):
             return
         dialog = PackToFolderDialog(self, paths, self.scan_roots)
         if folder_name:
@@ -2444,6 +2616,10 @@ class Window(QMainWindow):
                 operation = choose_transfer(self, len(paths), [root / name for root in dialog.groups])
                 if not operation:
                     return
+            if isinstance(paths,PackSelection):
+                self.enqueue_pack(paths.transfers(name,operation == COPY,operation == LINK,action is not None),
+                                  dialog.trace.id,paths,operation)
+                return
             items = pack_files(dialog.groups, name, operation == COPY,
                                link=operation == LINK, merge=action is not None)
             self.enqueue_pack(items, dialog.trace.id)
@@ -2451,11 +2627,11 @@ class Window(QMainWindow):
         dialog.accepted.connect(start)
         dialog.open()
 
-    def enqueue_pack(self, items, find_id):
+    def enqueue_pack(self, items, find_id, selection=None, operation=None):
         if not self.packing:
             if self.sort_trace:
                 self.finish_sort("superseded")
-            self.pack_job = ItemQueue("Pack to Folder")
+            self.pack_job = TransferQueue()
             self.activity.begin(self.pack_job)
             self.pack_trace = Trace(self.activity, "Pack to Folder")
             self.set_packing(True)
@@ -2465,10 +2641,18 @@ class Window(QMainWindow):
             self.pack_skipped = 0
             self.pack_actions = set()
             self.pack_cancelled = False
-        self.pack_actions.add("Linked" if items[0].link else "Copied" if items[0].copy else "Moved")
-        self.reserved_moves.update(item.source for item in items if not item.copy and not item.link)
-        self.pack_job.append(items)
-        self.pack_trace(f"queued find_id={find_id} files={len(items)} total={self.pack_job.task.total}")
+        if selection is None:
+            self.pack_actions.add("Linked" if items[0].link else "Copied" if items[0].copy else "Moved")
+            self.reserved_moves.update(item.source for item in items if not item.copy and not item.link)
+            self.pack_job.append(items)
+            count = len(items)
+        else:
+            self.pack_actions.add({COPY:"Copied",MOVE:"Moved",LINK:"Linked"}[operation])
+            if operation == MOVE:
+                self.pack_job.reservations.append(selection)
+            count = len(selection)
+            self.pack_job.append_stream(items,count)
+        self.pack_trace(f"queued find_id={find_id} files={count} total={self.pack_job.task.total}")
         self.activity.display()
         self.dispatch_pack()
 
@@ -2481,6 +2665,7 @@ class Window(QMainWindow):
         job = self.pack_job
         if job.current or self.publishing_pack:
             return
+        job.fill()
         if not job.waiting:
             self.finish_pack()
             self.selected()
@@ -2502,6 +2687,7 @@ class Window(QMainWindow):
         if outcome == "cancel":
             self.pack_cancelled = True
             job.waiting.clear()
+            job.batches.clear()
             job.current = None
             job.task.step = None
         else:
@@ -2514,12 +2700,33 @@ class Window(QMainWindow):
         self.pack_trace(f"file={job.task.done}/{job.task.total} {outcome} source={item.source.name} "
                         f"folder={item.destination.name} target={target.name}{reference}")
         self.activity.display()
+        job.fill()
         if item.last_in_batch or not job.waiting or job.paused:
             self.publishing_pack = True
             self.update_pack_action()
             self.publishPack.emit()
         else:
             self.dispatch_pack()
+
+    def publish_pack_changes(self):
+        moved = self.moved
+        for grid in self.media_tabs.selections():
+            if isinstance(grid.matches, SavedSelection):
+                grid.matches = grid.matches.edit(moved=moved)
+                self.display_saved_page(grid, grid.pager.number.value())
+            elif not moved.keys().isdisjoint(grid.paths):
+                grid.paths = [moved.get(path, path) for path in grid.paths]
+                grid.matches = [
+                    dict(item, path=moved[item["path"]], title=Path(moved[item["path"]]).name)
+                    if item["path"] in moved else item for item in grid.matches
+                ]
+                self.display_saved_page(grid, grid.pager.number.value())
+        self.moved = {}
+        self.pack_query = None
+        self.publishing_pack = False
+        if not self.pack_job.waiting:
+            self.finish_pack()
+        return moved
 
     def finish_pack(self):
         job = self.pack_job
@@ -2559,34 +2766,41 @@ class Window(QMainWindow):
         if not selection.isSelected(index):
             selection.setCurrentIndex(index, QItemSelectionModel.ClearAndSelect)
         indexes = selection.selectedIndexes()
-        paths = [item["path"] for item in grid.selected_items()]
-        title = "Delete Files" if len(paths) == 1 else f"Delete Files ({len(paths)})"
+        matches = grid.matches if grid.all_matches_selected else [index.data(Qt.UserRole) for index in sorted(indexes, key=lambda index: index.row())]
+
+        def paths():
+            return (item["path"] for item in matches)
+
+        def detect_targets():
+            return TargetBatches(matches) if isinstance(matches, (CatalogMatches, ResultSnapshot, SavedSelection)) else list(paths())
+
+        title = "Delete Files" if len(matches) == 1 else f"Delete Files ({len(matches)})"
         menu = QMenu(grid)
-        menu.addAction(title, lambda: self.delete_files(paths)).setEnabled(not self.packing)
+        menu.addAction(title, lambda: self.delete_files(matches if isinstance(matches, (CatalogMatches, ResultSnapshot, SavedSelection)) else paths())).setEnabled(not self.packing)
         menu.addAction("Copy files", grid.copy_files)
-        menu.addAction("Copy file paths", lambda: QApplication.clipboard().setText("\n".join(paths)))
+        menu.addAction("Copy file paths", lambda: QApplication.clipboard().setText("\n".join(paths())))
         menu.addAction(self.pack_action)
         if cluster is not None:
             self.add_cluster_menu(menu, cluster, previous)
         self.add_grid_filters(menu, (grid.cards.items[i.row()] for i in indexes))
         detect = QMenu("Detect…", menu)
         if not self.packing and self.enable_faces.isChecked():
-            detect.addAction("Faces", lambda: self.run_faces(paths))
+            detect.addAction("Faces", lambda: self.run_faces(detect_targets()))
         if not self.packing and self.labels.detector.count():
             detect.addAction("Labels", lambda: self.scan(
-                "Label detection", "Detecting labels", {"objects"}, selected=paths
+                "Label detection", "Detecting labels", {"objects"}, selected=detect_targets()
             ))
         if not self.packing and self.segments.detector.count():
-            detect.addAction("Segments", lambda: self.run_segments(paths))
+            detect.addAction("Segments", lambda: self.run_segments(detect_targets()))
         if not self.packing and self.hair.detector.count():
-            detect.addAction("Hair Colors", lambda: self.run_hair(paths))
+            detect.addAction("Hair Colors", lambda: self.run_hair(detect_targets()))
         if not self.packing and self.skin_tones.detector.count():
-            detect.addAction("Skin Tones", lambda: self.run_skin_tones(paths))
+            detect.addAction("Skin Tones", lambda: self.run_skin_tones(detect_targets()))
         if not self.packing and self.censorships.detector.count():
-            detect.addAction("Censorships", lambda: self.run_censorships(paths))
+            detect.addAction("Censorships", lambda: self.run_censorships(detect_targets()))
         if not self.packing and self.poses.detector.count():
             detect.addAction("Poses", lambda: self.scan(
-                "Pose detection", "Detecting poses", {"poses"}, selected=paths
+                "Pose detection", "Detecting poses", {"poses"}, selected=detect_targets()
             ))
         if not detect.isEmpty():
             menu.addMenu(detect)
@@ -2703,10 +2917,12 @@ class Window(QMainWindow):
         if self.delete_job is not None and self.delete_job.ending:
             return
         reserved = self.delete_reserved if self.delete_job is not None else set()
-        paths = [p for p in dict.fromkeys(paths) if p not in reserved and p not in self.recycled_visible]
+        paged = isinstance(paths,(CatalogMatches,ResultSnapshot,SavedSelection))
+        if not paged:
+            paths = [p for p in dict.fromkeys(paths) if p not in reserved and p not in self.recycled_visible]
         if not paths:
             return
-        target = paths[0] if len(paths) == 1 else f"{len(paths)} selected files"
+        target = paths[0] if not paged and len(paths) == 1 else f"{len(paths)} selected files"
         answer = QMessageBox.question(
             self,
             "Delete Files",
@@ -2716,26 +2932,40 @@ class Window(QMainWindow):
         )
         if answer == QMessageBox.Yes:
             if self.delete_job is None:
-                self.delete_job = ItemQueue("Recycle Bin")
-                self.recycle_candidates = self.grid.matches.copy()
+                self.delete_job = DeleteQueue()
+                self.recycle_candidates = list(self.grid.cards.items if self.catalog_browsing else self.grid.matches)
                 self.delete_changes = []
                 self.delete_trace = Trace(self.activity, "Recycle Bin")
                 self.activity.begin(self.delete_job)
-            self.delete_reserved.update(paths)
-            self.delete_job.append(paths)
-            self.display_items(self.recycle_candidates, preserve=True)
+            if paged:
+                self.delete_job.add_matches(paths)
+            else:
+                self.delete_reserved.update(paths)
+                self.delete_job.add_paths(paths)
+            self.delete_job.fill()
+            self.delete_reserved.update(self.delete_job.waiting)
+            self.display_recycle_candidates()
             self.delete_trace(f"queued files={len(paths)} total={self.delete_job.task.total}")
             self.control_delete(self.delete_job)
+
+    def display_recycle_candidates(self):
+        if self.catalog_browsing:
+            hidden = self.delete_reserved | self.recycled_visible
+            self.grid.cards.replace([row for row in self.recycle_candidates if row["path"] not in hidden])
+        else:
+            self.display_items(self.recycle_candidates, preserve=True)
 
     def control_delete(self, job):
         if job is not self.delete_job:
             return
         if job.ending:
             self.delete_reserved.intersection_update((job.current,))
-            self.display_items(self.recycle_candidates, preserve=True)
+            self.display_recycle_candidates()
         self.activity.display()
         if job.current is not None:
             return
+        job.fill()
+        self.delete_reserved.update(job.waiting)
         if self.delete_changes and (job.paused or not job.waiting or len(self.delete_changes) >= 32):
             self.publishDeletes.emit(self.delete_changes)
             self.delete_changes = []
@@ -2743,6 +2973,7 @@ class Window(QMainWindow):
             self.activity.finish(job, "Failed" if job.ending == "Failed" else "Completed")
             if job.task.done:
                 self.deleted(self.delete_trace, job.task.done, self.delete_remaining)
+            job.seen.close()
             self.delete_job = None
             self.delete_reserved.clear()
             self.recycle_candidates = []
@@ -2765,10 +2996,15 @@ class Window(QMainWindow):
         if self.delete_job is not None:
             self.recycle_candidates = [item for item in self.recycle_candidates if item["path"] not in removed]
         for grid in self.media_tabs.selections():
-            if not removed.isdisjoint(grid.paths):
+            if isinstance(grid.matches, SavedSelection):
+                grid.matches = grid.matches.edit(removed)
+                grid.paths["count"] = len(grid.matches)
+                self.display_saved_page(grid, grid.pager.number.value())
+            elif not removed.isdisjoint(grid.paths):
                 grid.paths = [path for path in grid.paths if path not in removed]
                 grid.matches = [item for item in grid.matches if item["path"] not in removed]
                 self.display_saved_page(grid, grid.pager.number.value())
+        self.delete_reserved.difference_update(removed)
         self.recycled_visible.difference_update(removed)
 
     def delete_finished(self, path, remaining, media_id):

@@ -1,8 +1,5 @@
 import json
-import sqlite3
 from collections import Counter
-from os.path import dirname
-from contextlib import closing
 from pathlib import Path
 
 from PySide6.QtCore import QItemSelectionModel, QRect, QSignalBlocker, Qt, QUrl, Signal, Slot
@@ -308,11 +305,8 @@ class SourceFolders(QDockWidget):
             if not self.show_all.isChecked():
                 return
             historical = self.history.copy()
-            if self.catalog_path is not None and self.catalog_path.exists():
-                with closing(sqlite3.connect(self.catalog_path.as_uri() + "?mode=ro", uri=True)) as db:
-                    counts = Counter(dirname(path) for (path,) in db.execute("SELECT path FROM files"))
-                    self.set_totals(counts)
-                    historical.update(map(Path, counts))
+            if self.TOTAL in self.counts:
+                historical.update(self.counts[self.TOTAL][0])
             for path in sorted(historical - set(map(Path, self.folders()))):
                 item = self.insert_folder(str(path), False, False)
                 item.setData(self.FOLDER, Qt.UserRole, True)
@@ -397,6 +391,8 @@ class SourceFolders(QDockWidget):
     @Slot(object)
     def set_totals(self, counts):
         self.set_counts(self.TOTAL, counts)
+        if self.show_all.isChecked():
+            self.refresh_history()
 
     def update_disk_row(self, row):
         self.set_count(row, self.DISK, Path(row.text(self.FOLDER)).absolute(),

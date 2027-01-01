@@ -35,7 +35,55 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+import sqlite3
+from collections import Counter
+from contextlib import closing
+from tempfile import TemporaryDirectory
+from weakref import finalize
+
+from .file_scope import SavedSelection
 from .activity import Trace, log_name
+
+
+class PackSelection:
+    """Pinned paths for a bulk transfer, with one count per containing directory."""
+    def __init__(self, matches):
+        self.directory = TemporaryDirectory(prefix="FootageFinder-pack-")
+        self.cleanup = finalize(self,self.directory.cleanup)
+        self.saved = SavedSelection(Path(self.directory.name) / "paths.sqlite3",len(matches))
+        self.saved.capture(matches)
+        self.counts = Counter(Path(path).parent for batch in self.saved.targets() for path in batch)
+
+    def __len__(self):
+        return len(self.saved)
+
+    def contains(self, path):
+        with closing(sqlite3.connect(self.saved.database)) as db:
+            return db.execute("SELECT 1 FROM selection WHERE path=?",(str(path),)).fetchone() is not None
+
+    def groups(self, roots, mode):
+        folders = {}
+        for folder in self.counts:
+            root = folder if mode == 1 else max((r for r in roots if r == folder or r in folder.parents),
+                                                 key=lambda r: len(r.parts))
+            folders.setdefault(root,[]).append(folder)
+        self.destinations = {}
+        counts = {}
+        for root, group in folders.items():
+            parent = Path(os.path.commonpath(group)) if mode == 0 else root
+            counts[parent] = range(sum(self.counts[f] for f in group))
+            self.destinations.update(dict.fromkeys(group,parent))
+        return counts
+
+    def transfers(self, name, copy, link, merge):
+        seen = set()
+        done = 0
+        for batch in self.saved.targets():
+            for path in map(Path,batch):
+                parent = self.destinations[path.parent]
+                done += 1
+                yield Transfer(path,parent / name,copy,parent not in seen,done == len(self),link,merge)
+                seen.add(parent)
 
 
 def pack_groups(paths, roots, mode):
@@ -289,7 +337,8 @@ class PackToFolderDialog(QDialog):
             f"roots={[log_name(root) for root in self.roots]} recent_limit={self.recent_limit} "
             f"recent={self.recent!r} subfolder_limit={self.limit}"
         )
-        self.groups = pack_groups(self.paths, self.roots, self.mode.currentIndex())
+        self.groups = (self.paths.groups(self.roots,self.mode.currentIndex()) if isinstance(self.paths,PackSelection)
+                       else pack_groups(self.paths, self.roots, self.mode.currentIndex()))
         self.trace(
             f"grouped parents={len(self.groups)} elapsed_ms={(perf_counter() - started) * 1000:.2f}"
         )

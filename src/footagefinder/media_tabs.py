@@ -1,6 +1,6 @@
 import json
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QLineEdit, QStyle, QTabBar, QTabWidget, QToolButton
 
 from .grid import MediaGrid
@@ -20,6 +20,8 @@ class TitleEditor(QLineEdit):
 
 
 class MediaTabs(QTabWidget):
+    discard = Signal(object)
+
     def selections(self):
         return [self.widget(i) for i in range(1, self.count())]
 
@@ -44,6 +46,8 @@ class MediaTabs(QTabWidget):
         return grid
 
     def close_selection(self, grid):
+        if isinstance(grid.paths, dict):
+            self.discard.emit(grid.matches.database)
         self.removeTab(self.indexOf(grid))
         grid.deleteLater()
 

@@ -1,11 +1,14 @@
 """Per-run jobs. Only the catalog owner dispatches and applies batches."""
 
+import sqlite3
+from itertools import chain, islice
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from threading import Event, Lock
 from time import monotonic
 
+from .file_scope import TargetBatches
 from .skin_tones import Sampling
 
 
@@ -79,6 +82,62 @@ class ItemQueue(Job):
     def stop(self):
         super().stop()
         self.waiting.clear()
+
+
+class TransferQueue(ItemQueue):
+    def __init__(self):
+        super().__init__("Pack to Folder")
+        self.batches = deque()
+        self.reservations = []
+
+    def append_stream(self, stream, count):
+        self.batches.append(iter(stream))
+        self.task.total += count
+        self.fill()
+
+    def append(self, items):
+        self.append_stream(items,len(items))
+
+    def fill(self):
+        if self.ending:
+            self.batches.clear()
+        while not self.waiting and self.batches:
+            self.waiting.extend(islice(self.batches[0],512))
+            if not self.waiting:
+                self.batches.popleft()
+
+class DeleteQueue(ItemQueue):
+    """Reserve paths on disk and feed the recycle worker one bounded batch at a time."""
+    def __init__(self):
+        super().__init__("Recycle Bin")
+        self.sources = deque()
+        self.seen = sqlite3.connect("")
+        self.seen.execute("CREATE TABLE reserved(path TEXT PRIMARY KEY) WITHOUT ROWID")
+
+    def add_paths(self, paths):
+        self.sources.append(iter((paths,)))
+        self.task.total += len(paths)
+
+    def add_matches(self, matches):
+        batches = matches.targets()
+        first = next(batches, ())
+        self.sources.append(chain((first,), batches))
+        self.task.total += len(matches)
+
+    def fill(self):
+        if self.ending:
+            self.sources.clear()
+        while self.sources and not self.waiting:
+            batch = next(self.sources[0], None)
+            if batch is None:
+                self.sources.popleft()
+                continue
+            with self.seen:
+                for path in batch:
+                    if self.seen.execute("INSERT OR IGNORE INTO reserved VALUES(?)",(path,)).rowcount:
+                        self.waiting.append(path)
+                    else:
+                        self.task.total -= 1
 
 
 @dataclass(eq=False)
@@ -199,6 +258,15 @@ class ScanJob(Job):
         self.task.total += request.units
         if self.cancel is None:
             self.task.stage = "Waiting"
+
+    def next_request(self):
+        request = self.batches.popleft()
+        if isinstance(request.selected,TargetBatches):
+            paths = request.selected.take()
+            if request.selected.pending:
+                self.batches.appendleft(request)
+            return replace(request,selected=paths)
+        return request
 
     def clear(self):
         super().clear()

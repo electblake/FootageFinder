@@ -159,7 +159,10 @@ class Censorships(YoloFilters):
         self.confidence_value.setText(f"{self.confidence.value()}%")
         visible = {}
         for label, entry in indexes.get(self.detector.currentData(), {}).items():
-            count = sum(score >= cutoff for score in entry["scores"])
+            if "score_counts" in entry:
+                count = sum(n for score, n in entry["score_counts"].items() if score >= cutoff)
+            else:
+                count = sum(score >= cutoff for score in entry["scores"])
             if count:
                 thumb = entry["thumb"] if entry["preview_score"] >= cutoff else None
                 visible[label] = {"count": count, "thumb": thumb}

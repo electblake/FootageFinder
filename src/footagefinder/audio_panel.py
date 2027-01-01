@@ -111,6 +111,7 @@ class Audio(FilterPanel):
         self.settings = settings
         self.labels = DEFAULT_LABELS.copy()
         self.scores = []
+        self.file_counts = None
         self.manage = QPushButton("Manage Audio Model")
         self.manage.clicked.connect(self.manage_labels)
         self.layout().insertWidget(0, self.manage)
@@ -146,10 +147,11 @@ class Audio(FilterPanel):
 
     def reapply(self):
         self.run_all.setEnabled(bool(self.labels))
-        self.set_scores(self.scores)
+        self.set_scores(self.scores, self.file_counts)
         self.changed.emit()
 
-    def set_scores(self, scores):
+    def set_scores(self, scores, file_counts=None):
+        self.file_counts = file_counts
         self.scores = scores
         self.matches = {name: set() for name in self.labels}
         counts = Counter()
@@ -161,7 +163,7 @@ class Audio(FilterPanel):
                 for name, prompt in self.labels.items():
                     if values[prompt] >= threshold:
                         self.matches[name].add(media)
-                        counts[name] += 1
+                        counts[name] += file_counts[media] if file_counts is not None else 1
         self.set_index({name: counts[name] for name in self.labels})
 
     def media(self, labels):

@@ -1977,6 +1977,72 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(next(w.sources.source_items()).text(w.sources.RESULTS), str(count + 3))
         self.assertEqual(scans.count(), 0)
 
+    def test_indexed_restore_filters_across_pages(self):
+        source = self.sample_library()
+        catalog = Catalog(self.config)
+        with catalog.db as db:
+            db.executemany("INSERT INTO files VALUES(?,256,1,?)",
+                           ((str(source / f"alias-{i:05}.jpg"), 1 + i % 2) for i in range(8300)))
+            db.execute("INSERT INTO people(id,name) VALUES(11,'Alex')")
+            db.execute("""INSERT INTO faces(media,person,seconds,score,crop,embedding)
+                          SELECT id,11,0,1,thumb,? FROM media WHERE id=2""",
+                       (np.ones(3,"f").tobytes(),))
+            db.execute("INSERT INTO objects VALUES(2,0,'hat',.85,'[]',?)", (OBJECT_MODEL,))
+        catalog.db.close()
+        w = self.open_window([str(source)],refresh=False)
+        self.wait_for(lambda: w.catalog_match_count == 8303 and len(w.identities) == 1)
+        self.assertEqual(w.labels.indexes[OBJECT_MODEL]["hat"]["score_counts"], {.85: 4151})
+        w.search.setText("alex")
+        self.wait_for(lambda: w.catalog_match_count == 4151)
+        self.assertEqual({item["media"] for item in w.grid.cards.items}, {2})
+        w.pager.number.setValue(11)
+        self.wait_for(lambda: w.grid.cards.rowCount() == 311)
+        self.assertEqual(w.count.text(), "3,841–4,151 of 4,151")
+        w.select_all_matches()
+        w.open_selected_tab()
+        saved = w.active_grid()
+        self.wait_for(lambda: saved.cards.rowCount() == 384)
+        self.assertEqual(len(saved.matches),4151)
+        saved.pager.number.setValue(11)
+        self.wait_for(lambda: saved.cards.rowCount() == 311)
+        self.assertEqual([item["path"] for item in saved.cards.items],
+                         [item["path"] for item in w.grid.cards.items])
+        self.assertEqual(sum(len(batch) for batch in saved.matches.targets("Image")),4151)
+        from footagefinder.pack import PackSelection
+        from footagefinder.jobs import DeleteQueue, TransferQueue
+        pack = PackSelection(saved.matches)
+        self.assertEqual({folder: len(group) for folder,group in pack.groups([source],0).items()}, {source:4151})
+        transfers = TransferQueue()
+        transfers.append_stream(pack.transfers("review",True,False,False),len(pack))
+        self.assertEqual(len(transfers.waiting),512)
+        seen = set()
+        while transfers.waiting:
+            item = transfers.take()
+            self.assertEqual(item.first,not seen)
+            seen.add(item.source)
+            self.assertEqual(item.last_in_batch,len(seen) == 4151)
+            transfers.complete()
+            transfers.fill()
+        self.assertEqual(len(seen),4151)
+        recycle = DeleteQueue()
+        recycle.add_matches(saved.matches)
+        recycle.add_matches(saved.matches)
+        recycle.fill()
+        while recycle.waiting:
+            self.assertLessEqual(len(recycle.waiting),512)
+            recycle.take()
+            recycle.complete()
+            recycle.fill()
+        self.assertEqual((recycle.task.done,recycle.task.total),(4151,4151))
+        recycle.seen.close()
+        membership = saved.matches.database
+        w.media_tabs.close_selection(saved)
+        self.wait_for(lambda: not membership.exists())
+        w.search.setText("absent")
+        w.clear_all.click()
+        self.wait_for(lambda: w.catalog_match_count == 8303)
+        self.assertEqual(w.grid.cards.rowCount(), 384)
+
     def test_page_jump_on_quarter_million_matches(self):
         w = self.open_window([str(self.sample_library())], refresh=False)
         sample = w.grid.cards.items[0]

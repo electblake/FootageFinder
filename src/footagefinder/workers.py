@@ -17,11 +17,15 @@ from send2trash import send2trash
 from . import cache
 from .catalog import Catalog, CatalogView, Detections, FileStamp, IMAGES, ScanFile, Target, VIDEOS, in_sources
 from .discovery import finish_discovery, record_batches
+from .browse_groups import BrowseGroups
+from .sample_facets import SampleFacets
+from .catalog_facets import CatalogFacets
+from .file_scope import BrowseQuery, CatalogMatches, FileScope, ResultSnapshot, browse_functions
 from .group_cache import GroupCache
 from .jobs import NAMES, QueueJob, WorkItem
-from .pack import pack_file
+from .pack import PackSelection, pack_file
 from .scan_process import ScanManager
-from .search import NO_IDENTITY, Batch, Library, Query, face_tree
+from .search import NO_IDENTITY, Batch, FaceGroups, Library, Query, face_tree
 
 
 def file_metadata(path, size_bytes, dimensions, media_id=None):
@@ -52,6 +56,14 @@ class ViewUpdate:
     restoring: bool = False
 
 
+@dataclass(frozen=True)
+class CatalogScope:
+    database: Path
+    roots: dict
+    confidence: float
+    models: frozenset
+
+
 class Indexer(QObject):
     folder_totals = Signal(object)
     disk_discovered = Signal(object, object)
@@ -65,6 +77,8 @@ class Indexer(QObject):
     sample_ready = Signal(object, object)
     cache_sizes_ready = Signal(object, str)
     memory_cleared = Signal(str)
+    browser_opened = Signal(object, object)
+    catalog_facets = Signal(object, object)
     restored = Signal(object, int)
     restore_progress = Signal(object, str, int, float)
     grouping = Signal(object, object, int)
@@ -90,6 +104,8 @@ class Indexer(QObject):
         super().__init__()
         self.data = data
         self.in_memory = in_memory
+        self.restore_reference = None
+        self.paged_scope = False
         self.segment_models = frozenset()
         self.catalog = None
         self.manager = None
@@ -190,11 +206,35 @@ class Indexer(QObject):
     def restore(self, roots, stop, distance, confidence):
         self.begin(roots, stop, distance)
         self.catalog.face_confidence = confidence
+        scope = FileScope.folders(roots)
+        if not self.in_memory and scope.paths(self.catalog.db, 1, 8192):
+            self.directory_counts = Counter()
+            self.indexed_paths = set()
+            self.open_paged_scope(stop, roots, confidence)
+            return
+        self.paged_scope = False
         self.paths = self.known_paths()
         self.total = len(self.paths)
         self.restored.emit(stop, self.total)
         self.restoring = True
         self.snapshot()
+
+    def open_paged_scope(self, stop, roots, confidence):
+        self.paged_scope = True
+        scope = FileScope.folders(roots)
+        self.published_scope = self.view_roots, self.distance
+        self.browser_opened.emit(stop, CatalogScope(self.data / "library.sqlite3", roots, confidence,
+                                                   self.segment_models))
+        with self.catalog.db:
+            self.catalog.db.execute("BEGIN")
+            facets = CatalogFacets.read(self.catalog.db, scope, self.segment_models)
+            if self.restore_reference is not None and self.catalog.db.execute(
+                "SELECT 1 FROM browse_media WHERE media=?", (self.restore_reference,)
+            ).fetchone():
+                facets.reference = self.restore_reference
+        self.directory_counts = Counter(facets.directories)
+        self.folder_totals.emit(self.directory_counts.copy())
+        self.catalog_facets.emit(stop, facets)
 
     @Slot(object, object, object)
     def scan(self, request, stop, job):
@@ -408,15 +448,9 @@ class Indexer(QObject):
     def known_paths(self, roots=None):
         if roots is None:
             roots = self.roots
-        folders = {}
-        paths = {}
-        for name, media in self.catalog.db.execute("SELECT path,media FROM files ORDER BY path"):
-            directory = dirname(name)
-            if directory not in folders:
-                folders[directory] = in_sources(Path(name), roots)
-            if folders[directory]:
-                paths[Path(name)] = media
-        return paths
+        scope = FileScope.folders(roots)
+        return {Path(name): media for name, media in self.catalog.db.execute(
+            scope.select("path,media", ordered=True), scope.parameters)}
 
     def show_known(self, stop):
         if stop is not self.stop:
@@ -464,7 +498,10 @@ class Indexer(QObject):
         self.view_deferred = False
         paths, self.deferred_paths = self.deferred_paths, {}
         if self.published_scope != (self.view_roots, self.distance):
-            self.send_view(self.known_paths(self.view_roots), self.distance)
+            if self.paged_scope:
+                self.open_paged_scope(stop,self.view_roots,self.catalog.face_confidence)
+            else:
+                self.send_view(self.known_paths(self.view_roots), self.distance)
         elif paths:
             if self.view_roots != self.roots:
                 paths = [p for p in paths if in_sources(p, self.view_roots)]
@@ -494,6 +531,9 @@ class Indexer(QObject):
     def send_view(self, paths, distance):
         # Persistent catalogs have an independent WAL reader on the view thread.
         # A private in-memory database instead passes its rows across by value.
+        if not self.in_memory and (self.paged_scope or distance is not None and len(paths) > 8192):
+            self.open_paged_scope(self.stop,self.view_roots,self.catalog.face_confidence)
+            return
         if self.in_memory:
             self.catalog.set_scope(paths)
             update = (Batch(self.catalog.db, self.segment_models) if distance is None else
@@ -747,6 +787,9 @@ class Indexer(QObject):
 
     @Slot()
     def publish_pack(self):
+        if self.paged_scope:
+            self.open_paged_scope(self.stop,self.view_roots,self.catalog.face_confidence)
+            return
         self.paths = self.known_paths()
         self.total = len(self.paths)
         self.snapshot()
@@ -768,6 +811,12 @@ class Indexer(QObject):
         self.paths.pop(path, None)
         self.pending.pop(path, None)
         self.updated.discard(path)
+        if self.paged_scope and not self.processing:
+            if row is not None:
+                self.directory_counts[dirname(name)] -= 1
+            self.total = sum(self.directory_counts.values())
+            self.deleted.emit(name,self.total,row[0] if row else None)
+            return
         if name in self.indexed_paths:
             self.indexed_paths.remove(name)
             self.directory_counts[dirname(name)] -= 1
@@ -814,8 +863,16 @@ class Indexer(QObject):
                 GROUP BY f.media""", (self.frame_count, absent_only)):
             self.pending[Path(path)] = (FileStamp(size, modified), None)
 
+    def detection_paths(self):
+        if self.paged_scope and self.request.selected:
+            rows = self.catalog.db.execute("""
+                SELECT f.path,f.media FROM json_each(?) p CROSS JOIN files f ON f.path=p.value""",
+                (json.dumps([str(path) for path in self.request.selected]),))
+            return {Path(name):media for name,media in rows if in_sources(Path(name),self.roots)}
+        return self.known_paths()
+
     def plan_catalog_samples(self, stop):
-        self.paths = self.known_paths()
+        self.paths = self.detection_paths()
         reuse_view = self.published_scope == (self.view_roots, self.distance)
         self.set_detection_scope()
         queue, = self.queues.values()
@@ -877,9 +934,12 @@ class Indexer(QObject):
 
     def detect_selected(self, stop):
         # Use saved samples and the same detector queue as full-folder requests.
-        self.paths = self.known_paths()
+        self.paths = self.detection_paths()
         self.scan_media = self.paths.copy()
-        self.snapshot()
+        if self.paged_scope:
+            self.reuse_scan_view(stop)
+        else:
+            self.snapshot()
         self.total = self.last_processed = len(self.paths)
         self.last_updated = 0
         self.set_detection_scope()
@@ -914,6 +974,15 @@ class Grouper(QObject):
 
 
 class Worker(QObject):
+    browser_ready = Signal(object)
+    browse_group_facets = Signal(object, object, object, object, object)
+    sample_facets = Signal(object, object, object, object)
+    browser_faces = Signal(object, object, object, int, object)
+    page_loaded = Signal(object, object, int, int, object)
+    page_count = Signal(object, object, object, object)
+    browse_counts = Signal(object, object, object)
+    pack_selection_ready = Signal(object,object,object)
+    saved_page = Signal(object, object)
     selection_items = Signal(object)
     files_removed = Signal(object)
     restore_progress = Signal(object, str, int, float)
@@ -927,6 +996,7 @@ class Worker(QObject):
 
     def __init__(self, distance, closing, cache_path=":memory:"):
         super().__init__()
+        self.browse_scope = None
         self.cache_path = cache_path
         self.cache = None
         self.closing = closing
@@ -938,8 +1008,138 @@ class Worker(QObject):
         self.timer = QTimer(self, singleShot=True, interval=3000)
         self.timer.timeout.connect(self.refresh_faces)
 
+    @Slot(object, object)
+    def open_browser(self, stop, scope):
+        self.library = None
+        self.timer.stop()
+        self.dirty = False
+        self.browser_groups = None
+        self.browse_directories = None
+        self.browser_no_identity = 0
+        self.browse_scope = scope
+        self.browse_query = self.browse_snapshot = self.browse_query_matches = None
+        self.stop = stop
+        if self.view is None:
+            self.view = CatalogView(scope.database)
+        browse_functions(self.view.db)
+        self.view.face_confidence = scope.confidence
+        self.browse_groups = BrowseGroups(self.view.db,scope.roots,self.group_cache())
+        self.browser_ready.emit(stop)
+
+    @Slot(object, object)
+    def set_browser_faces(self, stop, facets):
+        if stop is not self.stop:
+            return
+        groups = FaceGroups()
+        groups.raw_faces = facets.raw_faces
+        groups.tree = None
+        groups.cached_faces = self.group_cache().read_trees(groups.raw_faces)
+        groups.group_faces(self.distance)
+        self.browser_groups = groups
+        self.browse_directories = {folder: n for folder,n in facets.directories.items()
+                                   if in_sources(Path(folder) / "_",self.browse_scope.roots)}
+        if isinstance(self.browse_query_matches,CatalogMatches):
+            self.browse_counts.emit(stop,self.browse_query,self.browse_directories)
+        self.browser_no_identity = facets.no_identity
+        self.browser_faces.emit(stop, groups.identities, groups.faces, facets.no_identity, None)
+
+    @Slot(object, object, int, int)
+    def read_page(self, stop, query, page, limit):
+        if stop is not self.stop or stop.is_set() or query.work.stopped():
+            return
+        scope = self.browse_scope
+        if self.browser_groups is None and (query.face is not None or query.included_faces or query.excluded_faces):
+            self.sort_finished.emit(query.work)
+            return
+        plan = BrowseQuery.from_filters(scope.roots, query, self.browser_groups, self.browser_no_identity)
+        changed = self.browse_query is not query
+        filtered_samples = bool(query.included_skin_tones or query.excluded_skin_tones or
+                                query.included_hair or query.excluded_hair)
+        if changed:
+            plan = self.browse_groups.similarity(query,plan,self.browser_groups)
+            plan = self.browse_groups.prepare(query, plan)
+        if changed and filtered_samples:
+            samples = SampleFacets.read(self.view.db, plan, query, self.browser_groups, query.work.stopped)
+            plan = samples.plan
+            self.sample_facets.emit(stop, query, samples.skin, samples.hair)
+        elif not changed:
+            plan = self.browse_plan
+        if query.work.stopped():
+            return
+        if changed:
+            plan = self.browse_groups.sort(query,plan)
+            self.browse_group_facets.emit(stop, query, self.browse_groups.depth_groups,
+                                          self.browse_groups.pose_groups, self.browse_groups.groups)
+        if query.work.stopped():
+            return
+        snapshot = self.browse_snapshot if self.browse_query is query else None
+        build_snapshot = changed and (query.text or query.order != "Default" or filtered_samples or
+                                      plan.predicate != "(" + FileScope.folders(scope.roots).predicate + ")" or
+                                      plan.source != "files")
+        if build_snapshot:
+            snapshot = ResultSnapshot()
+            snapshot.build(self.view.db, FileScope.folders(scope.roots), plan, lambda: stop.is_set() or query.work.stopped(),
+                           lambda paths: self.emit_catalog_page(stop,query,1,limit,paths),limit)
+        else:
+            paths = snapshot.page(page, limit) if snapshot is not None else plan.page(self.view.db, page, limit)
+            self.emit_catalog_page(stop,query,page,limit,paths)
+        if self.browse_query is not query and not query.work.stopped():
+            matches = snapshot if snapshot is not None else CatalogMatches(scope.database,plan,plan.count(self.view.db))
+            self.browse_query = query
+            self.browse_plan = plan
+            self.browse_snapshot = snapshot
+            self.page_count.emit(stop, query, matches, len(matches))
+            self.browse_query_matches = matches
+            counts = snapshot.directories if snapshot is not None else self.browse_directories
+            if counts is not None:
+                self.browse_counts.emit(stop,query,counts)
+            if not filtered_samples and not query.work.stopped():
+                samples = SampleFacets.read(self.view.db, plan, query, self.browser_groups, query.work.stopped)
+                self.sample_facets.emit(stop, query, samples.skin, samples.hair)
+        self.sort_finished.emit(query.work)
+
+    def emit_catalog_page(self, stop, query, page, limit, paths):
+        scope = self.browse_scope
+        self.view.set_scope(paths)
+        library = Library(self.view.db, segment_models=scope.models, defer_groups=True)
+        library.initialize_groups(self.distance, None, self.group_cache())
+        if self.browser_groups is not None:
+            groups = self.browser_groups
+            library.faces = groups.faces
+            library.people = dict(groups.people)
+            library.media_faces = {item["media"]: groups.media_faces.get(item["media"], []) for item in library.items}
+            library.names = {item["media"]: groups.names.get(item["media"], set()) for item in library.items}
+            library.update_tags(library.items)
+        rows = {row["path"]: row for row in library.search(Query(label_model=query.label_model,
+                    label_confidence=query.label_confidence, skin_threshold=query.skin_threshold))}
+        if not query.work.stopped():
+            ordered = [rows[path] for path in paths]
+            self.browse_groups.decorate(query,ordered,library.features)
+            self.page_loaded.emit(stop, query, page, limit, ordered)
+
+    @Slot(object,object,object)
+    def prepare_pack_selection(self, matches, name, action):
+        self.pack_selection_ready.emit(PackSelection(matches),name,action)
+
+    @Slot(object,object)
+    def capture_selection(self, saved, matches):
+        saved.capture(matches)
+
+    @Slot(object)
+    def discard_selection(self, database):
+        database.unlink()
+
+    @Slot(object,int,int,float,int,object)
+    def read_saved_page(self, saved, number, limit, confidence, distance, token):
+        paths = saved.page(number,limit)
+        rows = self.selection_rows(saved.database.parent / "library.sqlite3", paths, confidence, distance)
+        self.saved_page.emit(token,[rows[path] for path in paths if path in rows])
+
     @Slot(object, object, float, int)
     def restore_selections(self, database, paths, confidence, distance):
+        self.selection_items.emit(self.selection_rows(database, paths, confidence, distance))
+
+    def selection_rows(self, database, paths, confidence, distance):
         view = CatalogView(database)
         view.face_confidence = confidence
         view.set_scope(paths)
@@ -948,10 +1148,13 @@ class Worker(QObject):
             library = Library(view.db, defer_groups=True)
         library.initialize_groups(distance, None, self.group_cache())
         view.db.close()
-        self.selection_items.emit({item["path"]: item for item in library.search(Query())})
+        return {item["path"]: item for item in library.search(Query())}
 
     @Slot(object)
     def clear_skin_results(self, media):
+        if self.browse_scope is not None:
+            self.browse_query = self.browse_snapshot = None
+            return
         for row, item in enumerate(self.library.items):
             if item["media"] in media:
                 self.library.items[row] = self.library.by_path[item["path"]] = dict(item, observations=())
@@ -965,11 +1168,15 @@ class Worker(QObject):
     @Slot(object)
     def reuse_view(self, stop):
         self.stop = stop
-        self.publish()
+        if self.browse_scope is not None:
+            self.browser_ready.emit(stop)
+        else:
+            self.publish()
 
 
     @Slot(object, object, object)
     def receive(self, stop, batch, distance):
+        self.browse_scope = None
         if isinstance(batch, ViewUpdate):
             def report_restore(stage, done):
                 self.restore_progress.emit(stop, stage, done, monotonic())
@@ -1015,6 +1222,11 @@ class Worker(QObject):
 
     @Slot(object)
     def remove_files(self, paths):
+        if self.browse_scope is not None:
+            self.browse_query = self.browse_snapshot = None
+            self.browser_ready.emit(self.stop)
+            self.files_removed.emit(paths)
+            return
         library = self.library
         for path in paths:
             library.by_path.pop(path, None)
@@ -1059,6 +1271,14 @@ class Worker(QObject):
     @Slot()
     def group(self):
         self.refresh_faces()
+        if self.browse_scope is not None:
+            groups = self.browser_groups
+            if groups is not None and not self.busy and len(groups.raw_faces) > 1:
+                self.busy = True
+                self.group_token = WorkItem("Clustering",self.stop,len(groups.raw_faces))
+                self.grouping.emit(self.stop,self.group_token,len(groups.raw_faces))
+                self.cluster.emit(groups,groups.raw_faces,self.group_token)
+            return
         if self.library is None or self.busy or len(self.raw) < 2:
             return
         faces = self.library.raw_faces
@@ -1073,6 +1293,15 @@ class Worker(QObject):
     @Slot(object, object, object)
     def grouped(self, library, faces, tree):
         self.busy = False
+        if self.browse_scope is not None and library is self.browser_groups:
+            current = not self.group_token.stopped()
+            if current:
+                self.group_cache().save_tree(faces,tree)
+                library.tree = tree
+                library.cached_faces = self.group_cache().read_trees(faces)
+                self.regroup(self.distance,None)
+            self.grouped_count.emit(self.group_token,len(faces),current)
+            return
         current = self.library is library and library.raw_faces is faces and not self.dirty and not self.group_token.stopped()
         if current:
             self.group_cache().save_tree(faces, tree)
@@ -1085,6 +1314,11 @@ class Worker(QObject):
     @Slot(int, object)
     def regroup(self, distance, request):
         self.distance = distance
+        if self.browse_scope is not None and self.browser_groups is not None:
+            self.browser_groups.group_faces(distance)
+            self.browser_faces.emit(self.stop,self.browser_groups.identities,self.browser_groups.faces,
+                                    self.browser_no_identity,request)
+            return
         if self.library is not None:
             self.library.regroup(distance)
             self.publish(request)

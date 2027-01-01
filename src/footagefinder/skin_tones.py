@@ -73,24 +73,27 @@ OPTION_COLORS = {
 }
 
 
+def skin_facet_match(match, selected, excluded):
+    if match is None:
+        return not any(selected), ()
+    options = MATCH_OPTIONS[match]
+    blocked = [key for key, choices in zip(options, selected)
+               if key in excluded or (choices and key not in choices)]
+    if not blocked:
+        return True, options
+    return False, blocked if len(blocked) == 1 else ()
+
+
 def filter_skin_options(items, included, excluded):
     selected = [included.intersection(options) for options in SECTIONS.values()]
     counts = Counter()
     visible = []
     for item in items:
-        if not item["skin_tones"]:
-            if not included:
-                visible.append(item)
-            continue
-        match, = item["skin_tones"]
-        options = MATCH_OPTIONS[match]
-        blocked = [i for i, (key, choices) in enumerate(zip(options, selected))
-                   if key in excluded or (choices and key not in choices)]
-        if not blocked:
+        match = item["skin_tones"][0] if item["skin_tones"] else None
+        show, keys = skin_facet_match(match, selected, excluded)
+        counts.update(keys)
+        if show:
             visible.append(item)
-            counts.update(options)
-        elif len(blocked) == 1:
-            counts[options[blocked[0]]] += 1
     return visible, counts
 
 

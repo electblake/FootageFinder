@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.83.0] - 2027-01-01
+
+### Changed
+
+- Large saved catalogs now load one page of media cards at a time. Result counts and filter summaries cover the full selection while the grid stays responsive. Saved selection tabs and bulk detection, packing, and recycling use bounded batches.
+- Default order uses the catalog path index. Sorting keeps equal values in a stable order across page boundaries.
+
 ## [0.82.0] - 2027-01-01
 
 ### Added

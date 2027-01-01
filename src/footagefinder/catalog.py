@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS video_samples(
 CREATE TABLE IF NOT EXISTS files(
  path TEXT PRIMARY KEY, size INTEGER, modified INTEGER, media INTEGER REFERENCES media);
 CREATE INDEX IF NOT EXISTS files_media ON files(media);
+CREATE INDEX IF NOT EXISTS files_browse_path ON files(path COLLATE NOCASE,path);
 CREATE INDEX IF NOT EXISTS files_stamp ON files(size,modified);
 CREATE TABLE IF NOT EXISTS people(
  id INTEGER PRIMARY KEY, name TEXT, exemplar BLOB);
@@ -745,6 +746,17 @@ class CatalogView:
             SELECT id AS media,0 AS seconds FROM visible CROSS JOIN media ON visible.media=media.id
             WHERE kind='Image'
             UNION SELECT media,seconds FROM visible CROSS JOIN video_samples USING(media)""")
+
+    def set_folder_scope(self, scope):
+        # SQLite views cannot bind parameters. Let SQLite quote the bound literals.
+        pieces = scope.predicate.split("?")
+        predicate = pieces[0] + "".join(
+            self.db.execute("SELECT quote(?)", (value,)).fetchone()[0] + piece
+            for value, piece in zip(scope.parameters, pieces[1:], strict=True)
+        )
+        with self.db:
+            self.db.execute("DROP TABLE scope")
+            self.db.execute("CREATE TEMP VIEW scope AS SELECT path FROM files WHERE " + predicate)
 
     def set_scope(self, paths):
         with self.db:
