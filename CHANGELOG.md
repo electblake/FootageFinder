@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.77.0] - 2027-01-01
+
+### Changed
+
+- Renamed visual Groups to Clusters and added a Reset name action. Saved names, filters and tab preferences carry over.
+- Replaced the cluster radius spinbox with a four-decimal slider that updates the grid as you adjust it.
+- Reorganized Clusters around thumbnail cards with independent, remembered size and sort settings.
+
 ## [0.76.0] - 2027-01-01
 
 ### Added

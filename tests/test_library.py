@@ -446,7 +446,7 @@ class LibraryTest(unittest.TestCase):
         catalog.db.execute("UPDATE media SET features=?", (features[0].tobytes(),))
         library = Library(catalog.db)
         query = Query(order="Visual clusters", minimum=2)
-        self.assertEqual([i["caption"] for i in library.search(query)], ["Group 1", "Group 1"])
+        self.assertEqual([i["caption"] for i in library.search(query)], ["Cluster 1", "Cluster 1"])
         catalog.set_scope(paths[:1])
         catalog.db.execute("UPDATE media SET features=? WHERE id IN (SELECT media FROM visible)",
                            (features[1].tobytes(),))
@@ -914,7 +914,7 @@ class LibraryTest(unittest.TestCase):
                 Query(order="Visual clusters", minimum=2, eps=0.01)
             )
             self.assertEqual(
-                [i["caption"] for i in ordered], ["Group 1", "Group 1", "Ungrouped"]
+                [i["caption"] for i in ordered], ["Cluster 1", "Cluster 1", "Ungrouped"]
             )
             c.db.commit()
             c.db.close()

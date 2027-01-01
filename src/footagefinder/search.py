@@ -330,7 +330,7 @@ def clusters(matrix, query, cache=None, paths=None):
         ) < np.linalg.norm(last - matrix[order[0]]):
             order.reverse()
         for i in order:
-            yield i, f"Group {number}"
+            yield i, f"Cluster {number}"
         last = matrix[order[-1]]
     for i in noise:
         if query.work:

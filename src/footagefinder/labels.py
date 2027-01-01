@@ -199,7 +199,17 @@ class FilterPanel(FilterControls):
 
 class Groups(FilterPanel):
     def __init__(self, settings):
-        super().__init__("group")
+        super().__init__("cluster")
+        self.list.setViewMode(QListView.IconMode)
+        self.list.setResizeMode(QListView.Adjust)
+        self.list.setMovement(QListView.Static)
+        self.list.setIconSize(QSize(92, 100))
+        self.list.setGridSize(QSize(108, 152))
+        self.list.setTextElideMode(Qt.ElideMiddle)
+        self.list.setVerticalScrollMode(QListView.ScrollPerPixel)
+        self.thumbnails = ThumbnailControls([self.list])
+        self.layout().insertLayout(0, self.thumbnails)
+        self.thumbnails.sort.currentTextChanged.connect(self.populate)
         self.settings = settings
         self.names = {}
         if settings is not None:
@@ -210,6 +220,15 @@ class Groups(FilterPanel):
             settings.endGroup()
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self.menu)
+
+    def visible_keys(self):
+        if self.thumbnails.sort.currentText() == "Matches":
+            return sorted(self.index, key=lambda key: -self.index[key]["count"])
+        return self.index.keys()
+
+    def populate(self):
+        super().populate()
+        self.summary.setText(str(sum(key != "ungrouped" for key in self.model.keys)))
 
     def set_groups(self, index, groups):
         self.excluded = groups.resolve(self.excluded)
@@ -232,29 +251,33 @@ class Groups(FilterPanel):
         key = index.data(Qt.UserRole)
         entry = self.index[key]
         menu = QMenu(self.list)
-        menu.addAction("Rename Group", lambda: self.rename(key, entry))
+        menu.addAction("Rename Cluster", lambda: self.rename(key, entry))
+        menu.addAction("Reset name", lambda: self.save_name(key, entry, "")).setEnabled(bool(entry["aliases"]))
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.list.viewport().mapToGlobal(position))
 
     def rename(self, key, entry):
         name, ok = QInputDialog.getText(
             self,
-            "Rename Group",
-            "Display name (leave blank to reset)",
+            "Rename Cluster",
+            "Display name",
             text=entry["title"],
         )
         if ok:
+            self.save_name(key, entry, name.strip())
+
+    def save_name(self, key, entry, name):
+        for anchor in entry["aliases"]:
+            del self.names[anchor]
+        if name:
+            self.names[key] = name
+        if self.settings is not None:
             for anchor in entry["aliases"]:
-                del self.names[anchor]
-            if name.strip():
-                self.names[key] = name.strip()
-            if self.settings is not None:
-                for anchor in entry["aliases"]:
-                    self.settings.remove(f"groupNames/{anchor}")
-                if name.strip():
-                    self.settings.setValue(f"groupNames/{key}", name.strip())
-                self.settings.sync()
-            self.changed.emit()
+                self.settings.remove(f"groupNames/{anchor}")
+            if name:
+                self.settings.setValue(f"groupNames/{key}", name)
+            self.settings.sync()
+        self.changed.emit()
 
 
 # Linearize 8-bit sRGB once for relative luminance comparisons.

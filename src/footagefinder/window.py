@@ -30,7 +30,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -411,7 +410,7 @@ class Window(QMainWindow):
         self.update_display.clicked.connect(self.request_display)
         self.invert_all = QCheckBox("Invert filters")
         self.invert_all.setToolTip(
-            "Swap included and excluded subdirs, identities, skin tones, labels, segments, censorships, audio, overlays, poses, colors, groups and quality filters"
+            "Swap included and excluded subdirs, identities, skin tones, labels, segments, censorships, audio, overlays, poses, colors, clusters and quality filters"
         )
         self.grid = MediaGrid()
         self.grid.set_display_limit(self.preference("grid/displayLimit", self.grid.cards.display_limit))
@@ -583,7 +582,7 @@ class Window(QMainWindow):
             "Colors": self.color_filters,
             "Skin Tones": self.skin_tones,
             "Hair Color": self.hair,
-            "Groups": self.groups,
+            "Clusters": self.groups,
             "Quality": self.quality,
             "Poses": self.poses,
             "Audio": self.audio,
@@ -591,7 +590,7 @@ class Window(QMainWindow):
             "Censorships": self.censorships,
             "Depth": self.depth,
         }
-        order = self.preference("panelOrder", [])
+        order = ["Clusters" if name == "Groups" else name for name in self.preference("panelOrder", [])]
         selected_panel = self.preference("panel", 0)
         if "Labels" in order and "Segments" not in order:
             position = order.index("Labels") + 1
@@ -611,7 +610,7 @@ class Window(QMainWindow):
         self.tabs.setCurrentIndex(selected_panel)
         self.filter_menu = FilterMenu("Filters", view)
         view.addMenu(self.filter_menu)
-        hidden = self.preference("hiddenPanels", [])
+        hidden = {"Clusters" if name == "Groups" else name for name in self.preference("hiddenPanels", [])}
         for name, panel in self.filter_panels.items():
             action = self.filter_menu.addAction(name)
             action.setCheckable(True)
@@ -749,8 +748,12 @@ class Window(QMainWindow):
         self.timer = QTimer(self, interval=200, singleShot=True)
         self.timer.timeout.connect(self.refresh)
         self.tabs.currentChanged.connect(self.tab_changed)
-        for control in self.controls.values():
-            control.valueChanged.connect(lambda: self.timer.start())
+        for name, control in self.controls.items():
+            if name == "Radius":
+                control.valueChanged.connect(self.radius_changed)
+                control.sliderReleased.connect(self.apply_radius)
+            else:
+                control.valueChanged.connect(lambda: self.timer.start())
         self.search.textChanged.connect(lambda: self.timer.start())
         self.max_depth.valueChanged.connect(self.refresh)
         self.sort.activated.connect(self.change_order)
@@ -810,22 +813,33 @@ class Window(QMainWindow):
             task.rate = ""
             self.activity.update_task(self.restore_job, done, 0)
 
+    def radius_changed(self):
+        if not self.timer.isActive():
+            self.timer.start()
+
+    def apply_radius(self):
+        self.timer.stop()
+        self.refresh()
+
     def setup_group_controls(self):
         layout = self.groups.layout()
-        grouping = QGroupBox("Group membership")
-        layout.insertWidget(0, grouping)
-        form = QFormLayout(grouping)
-        radius = QDoubleSpinBox()
-        radius.setDecimals(4)
-        radius.setRange(0.0001, 2)
-        radius.setSingleStep(0.01)
-        radius.setValue(self.preference("Radius", 0.25))
-        radius.setToolTip("Maximum visual distance between neighboring files.")
+        form = QFormLayout()
+        layout.insertLayout(0, form)
+        radius = QSlider(Qt.Horizontal)
+        radius.setAccessibleName("Radius")
+        radius.setRange(1, 20000)
+        radius.setPageStep(100)
+        radius.setValue(round(self.preference("Radius", 0.25) * 10000))
+        self.radius_value = QLabel(f"{radius.value() / 10000:.4f}")
+        radius.valueChanged.connect(lambda value: self.radius_value.setText(f"{value / 10000:.4f}"))
+        radius_row = QHBoxLayout()
+        radius_row.addWidget(radius, 1)
+        radius_row.addWidget(self.radius_value)
         minimum = QSpinBox()
         minimum.setRange(1, 10000)
         minimum.setValue(self.preference("Min. neighbors", 3))
         minimum.setToolTip("Number of files within the radius, including the file itself.")
-        form.addRow("Radius", radius)
+        form.addRow("Radius", radius_row)
         form.addRow("Min. neighbors", minimum)
         self.controls = {"Radius": radius, "Min. neighbors": minimum}
 
@@ -834,7 +848,6 @@ class Window(QMainWindow):
         self.weight_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.weight_toggle.setArrowType(Qt.RightArrow)
         self.weight_toggle.setCheckable(True)
-        self.weight_toggle.setToolTip("Adjust how groups and similar results are calculated.")
         layout.insertWidget(1, self.weight_toggle)
         weights = QScrollArea()
         weights.setWidgetResizable(True)
@@ -868,15 +881,12 @@ class Window(QMainWindow):
             )
         )
 
-        order = QGroupBox("Result order")
-        layout.insertWidget(3, order)
-        actions = QVBoxLayout(order)
         self.similar = button("Find similar to selected", self.nearest)
         self.similar.setToolTip("Rank results by visual distance from the selected file.")
-        actions.addWidget(self.similar)
+        layout.addWidget(self.similar)
         row(
-            actions,
-            button("Sort by group", self.cluster),
+            layout,
+            button("Sort by cluster", self.cluster),
             button("Name order", self.restore_order),
         )
 
@@ -1696,7 +1706,7 @@ class Window(QMainWindow):
                 self.kind.currentText(),
                 self.sort.currentText(),
                 tuple(self.controls[k].value() for k in WEIGHTS),
-                self.controls["Radius"].value(),
+                self.controls["Radius"].value() / 10000,
                 self.controls["Min. neighbors"].value(),
                 self.reference,
                 tuple(self.included_faces),
@@ -2655,8 +2665,9 @@ class Window(QMainWindow):
         self.skin_tones.distance.setValue(0)
         self.segments.ignore.setChecked(True)
         self.skin_tones.threshold.setValue(0)
-        for name, value in {"Radius": 0.25, "Min. neighbors": 3, **WEIGHTS}.items():
+        for name, value in {"Radius": 2500, "Min. neighbors": 3, **WEIGHTS}.items():
             self.controls[name].setValue(value)
+        self.radius_value.setText("0.2500")
         for panel in self.filter_panels.values():
             if isinstance(panel, FilterPanel):
                 panel.search.clear()
@@ -2907,5 +2918,5 @@ class Window(QMainWindow):
         if not self.restoring:
             self.save_session()
         for key, widget in self.controls.items():
-            self.settings.setValue(key, widget.value())
+            self.settings.setValue(key, widget.value() / 10000 if key == "Radius" else widget.value())
         self.settings.sync()
