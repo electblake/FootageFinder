@@ -318,6 +318,112 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(reopened.frame_analysis.frame_count.value(), 7)
         self.assertEqual(reopened.frame_analysis.frame_quality.currentText(), "Medium")
 
+    def test_settings_apply_power_policy_during_refresh(self):
+        self.use_local_tasks()
+        source = self.sample_library()
+        w = self.open_window([str(source)],refresh=False)
+        def startup(window):
+            return [line for line in window.activity.output.toPlainText().splitlines()
+                    if "Process execution-speed throttling" in line]
+        self.assertEqual(len(startup(w)),1)
+        self.assertIn("True. Process execution-speed throttling: disabled",startup(w)[0])
+        started, release = Event(), Event()
+        original = ScanTasks.discover
+        def discover(tasks,roots,threads,persistent):
+            started.set()
+            release.wait(15)
+            return original(tasks,roots,threads,persistent)
+        with patch.object(ScanTasks,"discover",discover):
+            w.load_media()
+            self.wait_for(started.is_set)
+            job = w.scan_job
+            self.assertFalse(w.database_action.isEnabled())
+            w.settings_action.trigger()
+            dialog = self.app.activeModalWidget()
+            self.assertTrue(dialog.power_saving.isChecked())
+            dialog.power_saving.setChecked(False)
+            dialog.accept()
+            self.assertIs(w.scan_job,job)
+            self.assertTrue(w.scanning)
+            release.set()
+            self.wait_for(lambda: not w.scanning)
+        w.close()
+        w = self.open_window([],refresh=False)
+        self.assertEqual(len(startup(w)),1)
+        self.assertIn("False. Process execution-speed throttling: system managed", startup(w)[0])
+        w.settings_action.trigger()
+        dialog = self.app.activeModalWidget()
+        self.assertFalse(dialog.power_saving.isChecked())
+        dialog.power_saving.setChecked(True)
+        dialog.accept()
+        w.close()
+        w = self.open_window([],refresh=False)
+        self.assertIn("True. Process execution-speed throttling: disabled",startup(w)[0])
+
+    def test_drag_and_remove_selection_members(self):
+        source = self.sample_library()
+        w = self.open_window([str(source)],refresh=False)
+        tabs = w.media_tabs
+        bar = tabs.tabBar()
+        paths = [item["path"] for item in w.grid.cards.items]
+        self.assertGreater(w.pager.mapToGlobal(QPoint()).y(),w.grid.viewport().mapToGlobal(QPoint()).y())
+        def drop(paths, index=None, cancel=False):
+            grid = w.active_grid()
+            grid.drag_paths = tuple(map(Path,paths))
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(path) for path in paths])
+            args = (Qt.CopyAction | Qt.MoveAction,mime,Qt.LeftButton,Qt.NoModifier)
+            enter = QDragEnterEvent(QPointF(bar.tabRect(0).center()),*args)
+            QApplication.sendEvent(bar,enter)
+            self.assertTrue(enter.isAccepted())
+            self.assertEqual(tabs.tabText(tabs.count()-1),"+ New selection")
+            target = tabs.count()-1 if index is None else index
+            point = bar.tabRect(target).center()
+            move = QDragMoveEvent(QPointF(point),*args)
+            QApplication.sendEvent(bar,move)
+            self.assertEqual(bar.highlight,target)
+            if cancel:
+                from PySide6.QtGui import QDragLeaveEvent
+                QApplication.sendEvent(bar,QDragLeaveEvent())
+            else:
+                event = QDropEvent(QPointF(point),*args)
+                QApplication.sendEvent(bar,event)
+                self.assertTrue(event.isAccepted())
+            grid.drag_paths = ()
+            self.assertIsNone(bar.placeholder)
+        drop(paths,cancel=True)
+        self.assertEqual(tabs.count(),1)
+        drop(paths)
+        first = w.active_grid()
+        self.assertEqual(first.paths,paths)
+        self.assertGreater(first.pager.mapToGlobal(QPoint()).y(),first.viewport().mapToGlobal(QPoint()).y())
+        drop(paths[:1])
+        second = w.active_grid()
+        tabs.setCurrentWidget(first)
+        drop(paths,index=2)
+        self.assertIs(w.active_grid(),second)
+        self.assertEqual(second.paths,paths)
+        tabs.setCurrentWidget(first)
+        def remove(rows):
+            first.clearSelection()
+            for row in rows:
+                first.selectionModel().select(first.cards.index(row),QItemSelectionModel.Select)
+            w.media_menu(first.visualRect(first.cards.index(rows[0])).center())
+            menu = self.app.activePopupWidget()
+            next(action for action in menu.actions() if action.text() == "Remove from this tab").trigger()
+            menu.close()
+        remove([1])
+        self.assertEqual(first.paths,[paths[0],paths[2]])
+        remove([0,1])
+        self.assertFalse(first.paths)
+        w.close()
+        w = self.open_window([],refresh=False)
+        self.wait_for(lambda: w.media_tabs.widget(2).cards.rowCount() == 3)
+        self.assertEqual(w.media_tabs.widget(1).paths,[])
+        self.assertEqual(w.media_tabs.widget(2).paths,paths)
+        self.assertEqual(w.grid.cards.rowCount(),3)
+        self.assertTrue(all(Path(path).is_file() for path in paths))
+
     def test_frame_analysis_and_media_library_layout(self):
         self.use_local_tasks()
         source = self.sample_library()

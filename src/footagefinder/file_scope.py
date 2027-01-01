@@ -395,6 +395,10 @@ class SavedSelection:
     def __len__(self):
         return self.total
 
+    def stored_count(self):
+        with closing(sqlite3.connect(self.database)) as db:
+            return db.execute("SELECT count(*) FROM selection").fetchone()[0]
+
     def capture(self, matches):
         with closing(sqlite3.connect(self.database)) as db, db:
             db.execute("CREATE TABLE selection(position INTEGER PRIMARY KEY,path TEXT UNIQUE)")
@@ -423,6 +427,16 @@ class SavedSelection:
     def __iter__(self):
         for batch in self.targets():
             yield from ({"path": path} for path in batch)
+
+    def modify(self, create, added, removed, clear):
+        with closing(sqlite3.connect(self.database)) as db, db:
+            if create:
+                db.execute("CREATE TABLE selection(position INTEGER PRIMARY KEY,path TEXT UNIQUE)")
+            if clear:
+                db.execute("DELETE FROM selection")
+            db.executemany("DELETE FROM selection WHERE path=?",((path,) for path in removed))
+            db.executemany("INSERT OR IGNORE INTO selection(path) VALUES(?)",((path,) for path in added))
+            return replace(self,total=db.execute("SELECT count(*) FROM selection").fetchone()[0])
 
     def edit(self, removed=(), moved=None):
         with closing(sqlite3.connect(self.database)) as db, db:

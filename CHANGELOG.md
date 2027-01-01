@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.84.0] - 2027-01-01
+
+### Added
+
+- Drag selected media onto a selection tab to add it, or onto **+ New selection** to create a tab. **Remove from this tab** removes the selected references while keeping the files and their other tab memberships.
+- Application Settings now lets you opt FootageFinder out of Windows execution-speed throttling. This defaults to enabled. Activity records the effective process policy at startup.
+
+### Changed
+
+- Application Settings stays accessible during media refresh and detection. Grid limit and page controls now sit below the media grid, including in selection tabs.
+
 ## [0.83.0] - 2027-01-01
 
 ### Changed

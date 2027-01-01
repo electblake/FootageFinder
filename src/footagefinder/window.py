@@ -59,6 +59,7 @@ from . import explorer
 from .jobs import DeleteQueue, TransferQueue, ItemQueue, ScanJob, ScanRequest, WorkItem, WorkQueue
 from .activity import Activity, LoadRate, Trace, log_name
 from .app_settings import ApplicationSettings
+from . import power
 from .database_dialog import ManageDatabase
 from .audio_panel import Audio
 from .overlay_panel import Overlays
@@ -221,6 +222,8 @@ class Window(QMainWindow):
     pageRequested = Signal(object, object, int, int)
     queryRequested = Signal(object, object)
     preparePackSelection = Signal(object,object,object)
+    restoreSelectionCount = Signal(object)
+    selectionEdit = Signal(object,object)
     captureSelection = Signal(object, object)
     savedPageRequested = Signal(object, int, int, float, int, object)
     discardSelection = Signal(object)
@@ -281,6 +284,7 @@ class Window(QMainWindow):
         view.addAction(self.preview.toggleViewAction())
         self.resizeDocks([self.preview], [350], Qt.Horizontal)
         self.activity = Activity(self)
+        self.apply_power_preference()
         self.addDockWidget(Qt.BottomDockWidgetArea, self.activity)
         self.resizeDocks([self.activity], [190], Qt.Vertical)
         view.addAction(self.activity.toggleViewAction())
@@ -392,6 +396,9 @@ class Window(QMainWindow):
         self.selectionRestoreRequested.connect(self.worker.restore_selections)
         self.preparePackSelection.connect(self.worker.prepare_pack_selection)
         self.worker.pack_selection_ready.connect(lambda paths,name,action: self.show_pack_dialog(name,paths,action))
+        self.restoreSelectionCount.connect(self.worker.read_selection_count)
+        self.selectionEdit.connect(self.worker.edit_selection)
+        self.worker.selection_edited.connect(self.selection_edited)
         self.captureSelection.connect(self.worker.capture_selection)
         self.savedPageRequested.connect(self.worker.read_saved_page)
         self.discardSelection.connect(self.worker.discard_selection)
@@ -524,7 +531,7 @@ class Window(QMainWindow):
         self.pager.changed.connect(self.change_page)
         self.pager.limit_changed.connect(self.change_grid_limit)
         row(middle, self.search, QLabel("Min depth"), self.min_depth, QLabel("Max depth"), self.max_depth,
-            self.pager, pack_button).setStretch(0, 1)
+            pack_button).setStretch(0, 1)
         self.open_selection = QToolButton()
         self.open_selection.setAccessibleName("Open selected in new tab")
         self.open_selection.setToolTip(self.open_selection.accessibleName())
@@ -556,7 +563,7 @@ class Window(QMainWindow):
         self.details.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.colors = QComboBox()
         self.colors.setAccessibleName("Dominant colors")
-        row(middle, self.count, self.details, self.colors).setStretch(1, 1)
+        row(middle, self.pager, self.count, self.details, self.colors).setStretch(2, 1)
         self.tabs = QTabWidget()
         self.tabs.setTabBar(FilterTabBar())
         self.tabs.setMovable(True)
@@ -848,6 +855,7 @@ class Window(QMainWindow):
             for name, panel in self.filter_panels.items():
                 for controls in panel.findChildren(ThumbnailControls):
                     controls.remember(self.settings, name)
+        self.media_tabs.dropped.connect(self.drop_into_selection)
         self.media_tabs.discard.connect(self.discardSelection.emit)
         self.media_tabs.currentChanged.connect(self.media_tab_changed)
         saved_tabs = json.loads(self.preference("media/selectionTabs", "[]"))
@@ -855,6 +863,7 @@ class Window(QMainWindow):
         for title, paths in saved_tabs:
             if isinstance(paths, dict):
                 saved = SavedSelection(data / paths["selection"], paths["count"])
+                self.restoreSelectionCount.emit(saved)
                 self.add_selection_tab(title, paths, saved)
             else:
                 self.restoring_selection_tabs.append(self.add_selection_tab(title, paths, []))
@@ -894,7 +903,7 @@ class Window(QMainWindow):
         header.addWidget(grid.pager)
         header.addWidget(grid.range_label)
         header.addStretch()
-        grid.setViewportMargins(0, grid.page_header.sizeHint().height(), 0, 0)
+        grid.setViewportMargins(0, 0, 0, grid.page_header.sizeHint().height())
         grid.pager.changed.connect(lambda page: self.display_saved_page(grid, page))
         grid.pager.limit_changed.connect(self.change_grid_limit)
         self.display_saved_page(grid, 1)
@@ -908,6 +917,66 @@ class Window(QMainWindow):
         self.select_mode.toggled.connect(grid.set_select_mode)
         self.memory.clear_requested.connect(grid.clear_memory)
         return grid
+
+    def persist_selection_tabs(self):
+        if self.settings is not None:
+            self.settings.setValue("media/selectionTabs",self.media_tabs.serialize())
+
+    def drop_into_selection(self, target, paths):
+        source = self.active_grid()
+        paths = list(dict.fromkeys(str(Path(path)) for path in paths))
+        if target is source:
+            return
+        if target is None:
+            target = self.add_selection_tab(self.media_tabs.next_title(),[],[])
+        if isinstance(target.matches,SavedSelection) or len(target.paths) + len(paths) > 8192:
+            self.edit_disk_selection(target,add=paths)
+        else:
+            existing = set(target.paths)
+            added = [path for path in paths if path not in existing]
+            page = {row["path"]:row for row in source.cards.items}
+            target.paths.extend(added)
+            if all(path in page for path in added):
+                target.matches.extend(page[path] for path in added)
+                self.display_saved_page(target,target.pager.number.value())
+            else:
+                self.edit_disk_selection(target)
+        self.persist_selection_tabs()
+        self.media_tabs.setCurrentWidget(target)
+
+    def edit_disk_selection(self, grid, *, add=(), remove=(), clear=False):
+        saved = grid.matches
+        if not isinstance(saved,SavedSelection):
+            saved = SavedSelection(self.data_folder / f"selection-{uuid4().hex}.sqlite3",0)
+            add = list(dict.fromkeys([*grid.paths,*add]))
+            grid.paths = {"selection":saved.database.name,"count":0}
+            grid.matches = saved
+            create = True
+        else:
+            create = False
+        self.selectionEdit.emit(saved,(create,add,remove,clear))
+
+    def selection_edited(self, saved):
+        for grid in self.media_tabs.selections():
+            if isinstance(grid.matches,SavedSelection) and grid.matches.database == saved.database:
+                grid.matches = saved
+                grid.paths["count"] = len(saved)
+                self.display_saved_page(grid,grid.pager.number.value())
+                self.persist_selection_tabs()
+                return
+
+    def remove_from_selection(self, grid, matches):
+        if isinstance(grid.matches,SavedSelection):
+            if matches is grid.matches:
+                self.edit_disk_selection(grid,clear=True)
+            else:
+                self.edit_disk_selection(grid,remove=[row["path"] for row in matches])
+            return
+        removed = {row["path"] for row in matches}
+        grid.paths = [path for path in grid.paths if path not in removed]
+        grid.matches = [row for row in grid.matches if row["path"] not in removed]
+        self.display_saved_page(grid,grid.pager.number.value())
+        self.persist_selection_tabs()
 
     def open_selected_tab(self):
         if self.grid.all_matches_selected and isinstance(self.grid.matches, (CatalogMatches, ResultSnapshot)):
@@ -1637,7 +1706,6 @@ class Window(QMainWindow):
         self.scanning = active
         self.gpu_action.setEnabled(not active)
         if self.settings is not None:
-            self.settings_action.setEnabled(not active)
             self.database_action.setEnabled(not active)
         self.sources.stop.setEnabled(active)
         self.activity.cancel.setEnabled(active)
@@ -2561,6 +2629,11 @@ class Window(QMainWindow):
                 self, title, "Installed. On Windows 11, look under Show more options."
             )
 
+    def apply_power_preference(self):
+        disabled = self.preference(power.PREFERENCE,True)
+        mode = power.execution_policy(disabled)
+        self.activity.log(f"Disable Windows power saving: {disabled}. Process execution-speed throttling: {mode}.")
+
     def show_application_settings(self):
         ApplicationSettings(self).open()
 
@@ -2776,6 +2849,8 @@ class Window(QMainWindow):
 
         title = "Delete Files" if len(matches) == 1 else f"Delete Files ({len(matches)})"
         menu = QMenu(grid)
+        if grid is not self.grid:
+            menu.addAction("Remove from this tab",lambda: self.remove_from_selection(grid,matches))
         menu.addAction(title, lambda: self.delete_files(matches if isinstance(matches, (CatalogMatches, ResultSnapshot, SavedSelection)) else paths())).setEnabled(not self.packing)
         menu.addAction("Copy files", grid.copy_files)
         menu.addAction("Copy file paths", lambda: QApplication.clipboard().setText("\n".join(paths())))

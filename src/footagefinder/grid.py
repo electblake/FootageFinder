@@ -576,7 +576,8 @@ class MediaGrid(QAbstractItemView):
         restore = anchor and anchor[0].isValid() and self.verticalOffset() == anchor[2]
         super().resizeEvent(event)
         if hasattr(self, "page_header"):
-            self.page_header.setGeometry(0, 0, self.width(), self.page_header.sizeHint().height())
+            height = self.page_header.sizeHint().height()
+            self.page_header.setGeometry(0, self.height()-height, self.width(), height)
         if restore:
             self.doItemsLayout()
             rect = self.visualRect(QModelIndex(anchor[0]))

@@ -982,6 +982,7 @@ class Worker(QObject):
     page_count = Signal(object, object, object, object)
     browse_counts = Signal(object, object, object)
     pack_selection_ready = Signal(object,object,object)
+    selection_edited = Signal(object)
     saved_page = Signal(object, object)
     selection_items = Signal(object)
     files_removed = Signal(object)
@@ -1120,6 +1121,14 @@ class Worker(QObject):
     @Slot(object,object,object)
     def prepare_pack_selection(self, matches, name, action):
         self.pack_selection_ready.emit(PackSelection(matches),name,action)
+
+    @Slot(object)
+    def read_selection_count(self,saved):
+        self.selection_edited.emit(type(saved)(saved.database,saved.stored_count()))
+
+    @Slot(object,object)
+    def edit_selection(self,saved,edits):
+        self.selection_edited.emit(saved.modify(*edits))
 
     @Slot(object,object)
     def capture_selection(self, saved, matches):

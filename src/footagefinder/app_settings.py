@@ -2,12 +2,13 @@
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
     QPushButton, QSpinBox, QVBoxLayout,
 )
 
 from .catalog import FRAME_QUALITY
 from .file_drag import DECISION
+from . import power
 
 
 class ApplicationSettings(QDialog):
@@ -23,6 +24,9 @@ class ApplicationSettings(QDialog):
         layout.addWidget(self.reset_drag)
         form = QFormLayout()
         layout.addLayout(form)
+        self.power_saving = QCheckBox("Disable Windows power saving for FootageFinder")
+        self.power_saving.setChecked(parent.preference(power.PREFERENCE,True))
+        form.addRow(self.power_saving)
         analysis = parent.frame_analysis
         self.frames = QSpinBox()
         self.frames.setRange(analysis.frame_count.minimum(), analysis.frame_count.maximum())
@@ -47,6 +51,9 @@ class ApplicationSettings(QDialog):
         window = self.parentWidget()
         window.frame_analysis.frame_count.setValue(self.frames.value())
         window.frame_analysis.frame_quality.setCurrentText(self.quality.currentText())
+        if self.power_saving.isChecked() != window.preference(power.PREFERENCE,True):
+            window.settings.setValue(power.PREFERENCE,self.power_saving.isChecked())
+            window.apply_power_preference()
         window.save_frame_preferences()
         window.settings.sync()
         super().accept()
