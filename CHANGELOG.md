@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.82.0] - 2027-01-01
+
+### Added
+
+- Added page navigation and minimum folder depth above the media grid. Grid limit sets the number of cards per page for Grid, Masonry and saved selections. Select the current page or all matches.
+- Catalog restore shows which saved detections are loading, records read and throughput. Activity logs each read and its elapsed time.
+
 ## [0.81.0] - 2027-01-01
 
 ### Changed

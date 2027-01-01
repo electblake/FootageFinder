@@ -278,6 +278,8 @@ class MediaGrid(QAbstractItemView):
     def __init__(self):
         super().__init__()
         self.cards = MediaCards()
+        self.matches = []
+        self.all_matches_selected = False
         self.cluster_borders = False
         self.context_selection = None
         self.anchor = QPersistentModelIndex()
@@ -302,6 +304,19 @@ class MediaGrid(QAbstractItemView):
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setDragDropMode(QAbstractItemView.DragOnly)
         self.setDefaultDropAction(Qt.CopyAction)
+
+    @property
+    def matches(self):
+        return self.cards.matches
+
+    @matches.setter
+    def matches(self, items):
+        self.cards.matches = items
+
+    def selected_items(self):
+        if self.all_matches_selected:
+            return iter(self.matches)
+        return (i.data(Qt.UserRole) for i in sorted(self.selectedIndexes(), key=lambda i: i.row()))
 
     def current(self):
         return self.currentIndex().data(Qt.UserRole)
@@ -560,6 +575,8 @@ class MediaGrid(QAbstractItemView):
         self.scrollbar_anchor = None
         restore = anchor and anchor[0].isValid() and self.verticalOffset() == anchor[2]
         super().resizeEvent(event)
+        if hasattr(self, "page_header"):
+            self.page_header.setGeometry(0, 0, self.width(), self.page_header.sizeHint().height())
         if restore:
             self.doItemsLayout()
             rect = self.visualRect(QModelIndex(anchor[0]))
@@ -616,7 +633,7 @@ class MediaGrid(QAbstractItemView):
         )
 
     def copy_files(self):
-        self.copy_paths(self.cards.paths(self.selectedIndexes()))
+        self.copy_paths([Path(item["path"]) for item in self.selected_items()])
 
     def copy_paths(self, paths):
         if paths:
@@ -684,7 +701,7 @@ class MediaGrid(QAbstractItemView):
         super().mouseReleaseEvent(event)
 
     def startDrag(self, actions):
-        self.drag_paths = tuple(self.cards.paths(self.selectedIndexes()))
+        self.drag_paths = tuple(Path(item["path"]) for item in self.selected_items())
         effect = drag_files(self.window(), self.drag_paths)
         self.drag_paths = ()
         self.drop_action = None

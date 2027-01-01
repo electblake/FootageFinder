@@ -33,7 +33,7 @@ class MediaTabs(QTabWidget):
     def add_selection(self, title, paths, items):
         grid = MediaGrid()
         grid.paths = paths
-        grid.cards.replace(items)
+        grid.matches = items
         index = self.addTab(grid, title)
         close = QToolButton()
         close.setAutoRaise(True)

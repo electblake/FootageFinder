@@ -299,7 +299,7 @@ class SessionTest(unittest.TestCase):
         self.assertIsInstance(dialog, ApplicationSettings)
         dialog.reset_drag.click()
         self.assertFalse(w.settings.contains(DECISION))
-        dialog.grid_limit.setValue(192)
+        w.grid_limit.setValue(192)
         dialog.frames.setValue(7)
         dialog.quality.setCurrentText("Medium")
         dialog.accept()
@@ -307,7 +307,6 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(w.frame_analysis.frame_quality.currentText(), "Medium")
         action.trigger()
         dialog = self.app.activeModalWidget()
-        dialog.grid_limit.setValue(256)
         dialog.frames.setValue(3)
         dialog.quality.setCurrentText("Low")
         dialog.reject()
@@ -768,7 +767,7 @@ class SessionTest(unittest.TestCase):
         def check_depth(window, depth, expected):
             window.max_depth.setValue(depth)
             self.wait_for(lambda: {i["title"] for i in window.grid.cards.items} == set(expected))
-            self.assertEqual(window.count.text(), str(len(expected)))
+            self.assertEqual(window.count.text(), f"1–{len(expected)} of {len(expected)}" if expected else "0")
 
         w = self.open_window([str(source)])
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
@@ -1948,35 +1947,55 @@ class SessionTest(unittest.TestCase):
         catalog.db.close()
         w = self.open_window([str(source)], refresh=False, restore_timeout=60)
         grid = w.grid
-        self.wait_for(lambda: grid.cards.rowCount() == count + 3)
-        grid.resize(800, 480)
+        self.wait_for(lambda: grid.cards.rowCount() == 384)
+        scans = QSignalSpy(w.scanRequested)
         for layout in ("Grid", "Masonry"):
             grid.set_layout(layout)
             for limit in (384, 64):
-                grid.set_display_limit(limit)
-                for row in (0, count, 123, count // 2, count + 2, 17):
-                    index = grid.cards.index(row)
-                    grid.scrollTo(index)
-                    grid.viewport().repaint()
-                    rect = grid.visualRect(index)
-                    self.assertTrue(rect.intersects(grid.viewport().rect()), (layout, limit, row))
-                    self.assertEqual(grid.indexAt(rect.intersected(grid.viewport().rect()).center()), index)
-                    self.assertLessEqual(sum(map(len, grid.pages.values())), limit)
-                    self.assertEqual(len(grid.cards.resident), limit)
-                    self.assertLessEqual(len(grid.cards.loading), 16)
-                grid.selectAll()
-                self.assertEqual(w.select_none.text(), f"Select none ({count + 3})")
-                self.assertEqual(len(grid.cards.paths(grid.selectedIndexes())), count + 3)
-                grid.clearSelection()
-                self.assertEqual(w.select_none.text(), "Select none (0)")
+                w.grid_limit.setValue(limit)
+                w.pager.number.setValue(1)
+                first = grid.cards.items[0]["path"]
+                pages = (count + 2) // limit + 1
+                self.assertEqual(w.pager.pages.text(), f"of {pages}")
+                w.pager.next.click()
+                self.assertNotEqual(grid.cards.items[0]["path"], first)
+                self.assertEqual(grid.cards.rowCount(), limit)
+                w.pager.number.setValue(pages)
+                self.assertEqual(grid.cards.rowCount(), (count + 3) % limit)
+                self.assertFalse(w.pager.next.isEnabled())
+                w.select_all_matches()
+                self.assertEqual(len(list(grid.selected_items())), count + 3)
+                w.select_none.click()
+                self.assertFalse(list(grid.selected_items()))
             w.search.setText("fixture-02399")
             self.wait_for(lambda: grid.cards.rowCount() == 1)
             self.assertEqual(grid.cards.items[0]["path"], str(source / "fixture-02399.jpg"))
             w.sort.setCurrentText("Newest")
             w.search.clear()
-            self.wait_for(lambda: grid.cards.rowCount() == count + 3)
+            self.wait_for(lambda: grid.cards.rowCount() == 64)
             self.assertEqual(grid.cards.items[0]["title"], "fixture-02399.jpg")
             self.assertEqual(next(w.sources.source_items()).text(w.sources.RESULTS), str(count + 3))
+        self.assertEqual(scans.count(), 0)
+
+    def test_page_jump_on_quarter_million_matches(self):
+        w = self.open_window([str(self.sample_library())], refresh=False)
+        sample = w.grid.cards.items[0]
+        matches = [dict(sample, path=str(i), media=i) for i in range(250000)]
+        w.display_items(matches, preserve=False, shown_counts={})
+        self.assertEqual(w.pager.pages.text(), "of 652")
+        for mode in ("Grid", "Masonry"):
+            w.grid.set_layout(mode)
+            w.pager.number.setValue(100)
+            self.assertEqual(w.count.text(), "38,017–38,400 of 250,000")
+            self.assertEqual([item["media"] for item in w.grid.cards.items], list(range(38016, 38400)))
+            w.pager.number.setValue(652)
+            self.assertEqual(w.grid.cards.rowCount(), 16)
+            self.assertFalse(w.pager.next.isEnabled())
+            w.pager.number.setValue(1)
+        w.display_items([], preserve=False, shown_counts={})
+        self.assertEqual(w.pager.pages.text(), "of 0")
+        for control in (w.pager.previous, w.pager.number, w.pager.next):
+            self.assertFalse(control.isEnabled())
 
     def test_large_viewport_renders_more_tiles_than_display_limit(self):
         grid = MediaGrid()
@@ -2108,6 +2127,7 @@ class SessionTest(unittest.TestCase):
     def test_filter_scroll_anchor_and_empty_results(self):
         w = self.open_window([str(self.sample_library())])
         self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 3)
+        w.grid_limit.setValue(2048)
         grid = w.grid
         sample = grid.cards.items[0]
         items = [dict(sample, path=str(self.config / f"{i}.jpg"), height=100 + i % 43)
@@ -2152,7 +2172,7 @@ class SessionTest(unittest.TestCase):
         self.addCleanup(w.close)
         grid = w.grid
         self.wait_for(lambda: not w.scanning and grid.cards.rowCount() == 3)
-        self.assertEqual(w.count.text(), "3")
+        self.assertEqual(w.count.text(), "1–3 of 3")
         w.display.setCurrentText("Masonry")
         tile = grid.visualRect(grid.cards.index(0))
         self.assertEqual(tile.height(), tile.width())
@@ -2177,7 +2197,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(w.select_none.text(), "Select none (0)")
         self.assertFalse(grid.selectedIndexes())
         self.assertFalse(w.pack_action.isEnabled())
-        buttons["Select all"].click()
+        buttons["Select all matches"].click()
         self.assertEqual(len(grid.selectedIndexes()), 3)
         self.assertTrue(w.pack_action.isEnabled())
         w.select_mode.click()
@@ -3447,17 +3467,24 @@ os._exit(9)
         with catalog.db:
             catalog.db.executemany("INSERT INTO files VALUES(?,?,?,?)",
                                    ((str(source / f"extra-{i}.jpg"), 16, 0, 1) for i in range(600)))
+            catalog.db.executemany("INSERT INTO objects(media,seconds,model,label,score) VALUES(1,0,?,?,?)",
+                                   ((OBJECT_MODEL, "car", 0.9) for _ in range(3000)))
         catalog.db.close()
         w = Window([str(source)], data=self.config, config=self.config)
         self.addCleanup(w.close)
         progress = QSignalSpy(w.worker.restore_progress)
         scans = QSignalSpy(w.scanRequested)
-        self.wait_for(lambda: w.restore_job is None and w.grid.cards.rowCount() == 603)
+        self.wait_for(lambda: w.restore_job is None and w.grid.cards.rowCount() == 384)
         events = [progress.at(i) for i in range(progress.count())]
         counts = [count for _, stage, count, _ in events if stage == "Loading saved media"]
         self.assertEqual(counts, sorted(counts))
-        self.assertEqual((counts[0], counts[-1]), (1, 603))
+        self.assertEqual((counts[0], counts[-1]), (0, 603))
         self.assertEqual(events[-1][1], "Preparing filters")
+        labels = [n for _, stage, n, _ in events if stage == "Reading saved object labels"]
+        self.assertEqual((labels[0], labels[-1]), (0, 3000))
+        self.assertTrue(any(0 < n < 3000 for n in labels))
+        for name in ("faces", "skin samples", "hair samples", "object labels"):
+            self.assertIn(f"Reading saved {name} completed", w.activity.output.toPlainText())
         old = w.stop
         w.restore_sources()
         w.catalog_restore_progress(old, "Loading saved media", 500, monotonic())
@@ -3657,7 +3684,7 @@ os._exit(9)
             restored.search.setText("saved-12")
             self.wait_for(lambda: restored.last_query.text == "saved-12")
             restored.search.clear()
-            self.wait_for(lambda: len(restored.grid.cards.items) == 1203)
+            self.wait_for(lambda: len(restored.grid.matches) == 1203)
             restored.regroup_button.click()
             restored.close()
             db = Catalog(self.config).db

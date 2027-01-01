@@ -72,6 +72,7 @@ from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL, POSE_MODEL
 from .depth import DEFAULT_DEPTH_DISTANCE
 from .depth_panel import DepthPanel
 from .poses import Poses
+from .pager import Pager
 from .pack import PACK_MERGE, FolderMerge, PackSettingsDialog, PackToFolderDialog, pack_files
 from .preview import PreviewDetails
 from .quality_panel import Quality
@@ -141,6 +142,8 @@ class DisplayDetectionButton(QPushButton):
     def __init__(self, original, cards, detect, kind=None, *, missing=False):
         scope = "missing" if missing else "display"
         super().__init__(f"{original.text()} ({scope})", original.parentWidget())
+        self.setToolTip("Process all matching pages in this tab." if not missing else
+                        "Process missing detections across all matching pages in this tab.")
         self.missing = missing
         self.original = original
         self.cards = None
@@ -170,7 +173,7 @@ class DisplayDetectionButton(QPushButton):
         self.setEnabled(self.original.isEnabled() and self.cards.rowCount() > 0)
 
     def queue_display(self):
-        paths = tuple(dict.fromkeys(item["path"] for item in self.cards.items
+        paths = tuple(dict.fromkeys(item["path"] for item in self.cards.matches
                                     if self.kind is None or item["kind"] == self.kind))
         if paths:
             self.detect(paths, retry_missing=self.missing)
@@ -471,12 +474,21 @@ class Window(QMainWindow):
         pack_button = QToolButton()
         pack_button.setDefaultAction(self.pack_action)
         pack_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.min_depth = QSpinBox()
+        self.min_depth.setRange(0, 32767)
+        self.min_depth.setAccessibleName("Min depth")
         self.max_depth = QSpinBox()
         self.max_depth.setRange(-1, 32767)
         self.max_depth.setValue(-1)
         self.max_depth.setAccessibleName("Max depth")
         self.max_depth.setToolTip("Folder levels below an enabled source. −1 is unlimited.")
-        row(middle, self.search, QLabel("Max depth"), self.max_depth, pack_button).setStretch(0, 1)
+        self.pager = Pager(self.grid.cards.display_limit)
+        self.grid.pager = self.pager
+        self.grid_limit = self.pager.limit
+        self.pager.changed.connect(self.change_page)
+        self.pager.limit_changed.connect(self.change_grid_limit)
+        row(middle, self.search, QLabel("Min depth"), self.min_depth, QLabel("Max depth"), self.max_depth,
+            self.pager, pack_button).setStretch(0, 1)
         self.open_selection = QToolButton()
         self.open_selection.setAccessibleName("Open selected in new tab")
         self.open_selection.setToolTip(self.open_selection.accessibleName())
@@ -486,7 +498,8 @@ class Window(QMainWindow):
         self.select_none = button("Select none (0)", self.grid.clearSelection)
         row(
             middle,
-            button("Select all", self.grid.selectAll),
+            button("Select all matches", self.select_all_matches),
+            button("Select page", self.select_page),
             self.select_none,
             button("Invert selection", self.grid.invert_selection),
             self.open_selection,
@@ -785,6 +798,7 @@ class Window(QMainWindow):
             else:
                 control.valueChanged.connect(self.radius_changed)
         self.search.textChanged.connect(lambda: self.timer.start())
+        self.min_depth.valueChanged.connect(self.refresh)
         self.max_depth.valueChanged.connect(self.refresh)
         self.sort.activated.connect(self.change_order)
         self.kind.currentIndexChanged.connect(self.refresh)
@@ -817,7 +831,10 @@ class Window(QMainWindow):
         grid.setContextMenuPolicy(Qt.CustomContextMenu)
         grid.customContextMenuRequested.connect(self.media_menu)
         grid.selectionModel().currentChanged.connect(self.selected)
-        grid.selectionModel().selectionChanged.connect(self.update_pack_action)
+        def selection_changed():
+            grid.all_matches_selected = False
+            self.update_pack_action()
+        grid.selectionModel().selectionChanged.connect(selection_changed)
         grid.doubleClicked.connect(
             lambda index: QDesktopServices.openUrl(
                 QUrl.fromLocalFile(index.data(Qt.UserRole)["path"])
@@ -826,6 +843,18 @@ class Window(QMainWindow):
 
     def add_selection_tab(self, title, paths, items):
         grid = self.media_tabs.add_selection(title, paths, items)
+        grid.page_header = QWidget(grid)
+        header = QHBoxLayout(grid.page_header)
+        header.setContentsMargins(0, 0, 0, 0)
+        grid.pager = Pager(self.grid_limit.value())
+        grid.range_label = QLabel()
+        header.addWidget(grid.pager)
+        header.addWidget(grid.range_label)
+        header.addStretch()
+        grid.setViewportMargins(0, grid.page_header.sizeHint().height(), 0, 0)
+        grid.pager.changed.connect(lambda page: self.display_saved_page(grid, page))
+        grid.pager.limit_changed.connect(self.change_grid_limit)
+        self.display_saved_page(grid, 1)
         self.connect_media_grid(grid)
         grid.set_display_limit(self.grid.cards.display_limit)
         grid.set_layout(self.display.currentText())
@@ -838,7 +867,7 @@ class Window(QMainWindow):
         return grid
 
     def open_selected_tab(self):
-        items = [index.data(Qt.UserRole) for index in sorted(self.grid.selectedIndexes(), key=lambda i: i.row())]
+        items = list(self.grid.selected_items())
         grid = self.add_selection_tab(self.media_tabs.next_title(), [item["path"] for item in items], items)
         self.media_tabs.setCurrentWidget(grid)
         grid.setCurrentIndex(grid.cards.index(0))
@@ -846,9 +875,45 @@ class Window(QMainWindow):
     def media_selections_loaded(self, items):
         for grid in self.media_tabs.selections():
             if grid in self.restoring_selection_tabs:
-                grid.cards.replace([items[path] for path in grid.paths if path in items])
+                grid.matches = [items[path] for path in grid.paths if path in items]
+                self.display_saved_page(grid, 1)
         self.restoring_selection_tabs.clear()
         self.selected()
+
+    def select_page(self):
+        self.grid.all_matches_selected = False
+        self.grid.selectAll()
+        self.update_pack_action()
+
+    def select_all_matches(self):
+        self.grid.selectAll()
+        self.grid.all_matches_selected = bool(self.grid.matches)
+        self.update_pack_action()
+
+    def change_grid_limit(self, limit):
+        self.settings.setValue("grid/displayLimit", limit)
+        for grid in (self.grid, *self.media_tabs.selections()):
+            with QSignalBlocker(grid.pager.limit):
+                grid.pager.limit.setValue(limit)
+            grid.set_display_limit(limit)
+            if grid is self.grid:
+                self.change_page(self.pager.number.value())
+            else:
+                self.display_saved_page(grid, grid.pager.number.value())
+
+    @staticmethod
+    def display_saved_page(grid, page):
+        count = len(grid.matches)
+        start, end = grid.pager.update_range(count, page)
+        grid.cards.replace(grid.matches[start:end])
+        grid.range_label.setText(f"{start + 1:,}–{end:,} of {count:,}" if count else "0")
+
+    def change_page(self, page):
+        selected_all = self.grid.all_matches_selected
+        self.display_page(self.grid.matches, False, page=page)
+        if selected_all:
+            self.select_all_matches()
+        self.grid.verticalScrollBar().setValue(0)
 
     def media_tab_changed(self):
         for control in self.findChildren(DisplayDetectionButton):
@@ -875,6 +940,7 @@ class Window(QMainWindow):
         self.update_subdirs()
         self.restore_count = count
         self.restore_rate = LoadRate()
+        self.restore_read_stage = None
         self.restore_job.task.stage = "Reading saved detections"
         self.activity.display()
 
@@ -882,12 +948,26 @@ class Window(QMainWindow):
         if stop is not self.stop or self.restore_job is None:
             return
         task = self.restore_job.task
+        if stage != self.restore_read_stage:
+            if self.restore_read_stage:
+                self.activity.log(f"{self.restore_read_stage} completed ({self.restore_read_count} records in "
+                                  f"{timestamp - self.restore_read_start:.2f}s)")
+            self.restore_read_stage = stage
+            self.restore_read_start = timestamp
+            self.restore_read_log = timestamp
+            self.restore_rate = LoadRate()
+            self.activity.log(stage)
+        self.restore_read_count = done
+        if timestamp - self.restore_read_log >= 5:
+            self.activity.log(f"{stage} ({done} records)")
+            self.restore_read_log = timestamp
         task.stage = stage
         if stage == "Loading saved media":
             task.rate = self.restore_rate.status(done, self.restore_count, timestamp, "items/s")
             self.activity.update_task(self.restore_job, done, self.restore_count)
         else:
-            task.rate = ""
+            elapsed = timestamp - self.restore_read_start
+            task.rate = f"{done} records ({done / elapsed:.1f} records/s)" if elapsed > 0 else ""
             self.activity.update_task(self.restore_job, done, 0)
 
     def radius_changed(self):
@@ -1034,6 +1114,7 @@ class Window(QMainWindow):
             self.sources.roots.topLevelItem(s.value("session/folderRow", type=int))
         )
         self.search.setText(s.value("session/search", type=str))
+        self.min_depth.setValue(s.value("session/minDepth", 0, type=int))
         self.max_depth.setValue(s.value("session/maxDepth", -1, type=int))
         self.subdirs.included = set(self.preference("session/includedSubdirs", []))
         self.subdirs.excluded = set(self.preference("session/excludedSubdirs", []))
@@ -1120,6 +1201,7 @@ class Window(QMainWindow):
             s.setValue("session/allIdentities", self.all_identities)
         s.setValue("session/folderRow", self.sources.roots.indexOfTopLevelItem(self.sources.roots.currentItem()))
         s.setValue("session/search", self.search.text())
+        s.setValue("session/minDepth", self.min_depth.value())
         s.setValue("session/maxDepth", self.max_depth.value())
         s.setValue("session/includedSubdirs", sorted(self.subdirs.included))
         s.setValue("session/excludedSubdirs", sorted(self.subdirs.excluded))
@@ -1282,7 +1364,7 @@ class Window(QMainWindow):
         roots = self.sources.enabled_roots()
         directories = {}
         visible = []
-        candidates = self.recycle_candidates if self.delete_job else self.grid.cards.items
+        candidates = self.recycle_candidates if self.delete_job else self.grid.matches
         for item in candidates:
             directory = dirname(item["path"])
             if directory not in directories:
@@ -1853,8 +1935,9 @@ class Window(QMainWindow):
                 tuple(self.included_faces),
                 self.face,
                 self.threshold.value(),
+                min_depth=self.min_depth.value(),
                 max_depth=self.max_depth.value(),
-                source_roots=frozenset(self.sources.enabled_roots()) if self.max_depth.value() >= 0 else frozenset(),
+                source_roots=frozenset(self.sources.enabled_roots()) if self.min_depth.value() or self.max_depth.value() >= 0 else frozenset(),
                 censorship_model=self.censorships.detector.currentData(),
                 censorship_confidence=self.censorships.confidence.value() / 100,
                 included_censorships=frozenset(self.censorships.included),
@@ -1957,10 +2040,11 @@ class Window(QMainWindow):
             for grid in self.media_tabs.selections():
                 if not moved.keys().isdisjoint(grid.paths):
                     grid.paths = [moved.get(path, path) for path in grid.paths]
-                    grid.cards.replace([
+                    grid.matches = [
                         dict(item, path=moved[item["path"]], title=Path(moved[item["path"]]).name)
-                        if item["path"] in moved else item for item in grid.cards.items
-                    ])
+                        if item["path"] in moved else item for item in grid.matches
+                    ]
+                    self.display_saved_page(grid, grid.pager.number.value())
             self.moved = {}
             self.pack_query = None
             self.publishing_pack = False
@@ -2012,6 +2096,15 @@ class Window(QMainWindow):
         if shown_counts is None:
             shown_counts = Counter(dirname(item["path"]) for item in items)
         self.sources.set_counts(self.sources.RESULTS, shown_counts)
+        self.grid.matches = items
+        self.display_page(items, preserve, moved, anchor_filter=anchor_filter,
+                          page=self.pager.number.value() if preserve else 1)
+
+    def display_page(self, items, preserve, moved=None, *, anchor_filter=False, page):
+        hidden = self.delete_reserved | self.recycled_visible
+        total = len(items)
+        start, end = self.pager.update_range(total, page)
+        items = items[start:end]
         offset = self.grid.verticalScrollBar().value()
         anchor = None
         if not anchor_filter or self.restoring:
@@ -2024,7 +2117,7 @@ class Window(QMainWindow):
                 paths, row, top = anchor
                 self.empty_grid_anchor = tuple(paths), row, top
         previous = self.grid.current()
-        self.count.setText(str(len(items)))
+        self.count.setText(f"{start + 1:,}–{end:,} of {total:,}" if total else "0")
         self.update_pack_action()
         if preserve and anchor is None and self.grid.cards.insert_new(items):
             if previous and (
@@ -2244,12 +2337,13 @@ class Window(QMainWindow):
             self.chosen = self.face_by_id[min(active)]
 
     def update_pack_action(self):
-        count = sum(span.height() for span in self.grid.selectionModel().selection())
+        count = len(self.grid.matches) if self.grid.all_matches_selected else sum(
+            span.height() for span in self.grid.selectionModel().selection())
         self.select_none.setText(f"Select none ({count})")
         self.open_selection.setEnabled(count > 0)
         grid = self.active_grid()
         self.pack_action.setEnabled(grid.selectionModel().hasSelection() and self.can_pack(
-            (Path(i.data(Qt.UserRole)["path"]) for i in grid.selectedIndexes()) if self.packing else ()
+            (Path(item["path"]) for item in grid.selected_items()) if self.packing else ()
         ))
 
     def can_pack(self, paths):
@@ -2308,7 +2402,7 @@ class Window(QMainWindow):
 
     def set_packing(self, active):
         self.packing = active
-        for control in (self.search, self.max_depth, self.sort, self.kind, self.orientation, self.invert_all, self.similar,
+        for control in (self.search, self.min_depth, self.max_depth, self.sort, self.kind, self.orientation, self.invert_all, self.similar,
                         self.clear_all, self.reset):
             control.setEnabled(not active)
         for i in range(self.tabs.count()):
@@ -2326,7 +2420,7 @@ class Window(QMainWindow):
     def show_pack_dialog(self, folder_name="", paths=None, action=None):
         if paths is None:
             grid = self.active_grid()
-            paths = grid.cards.paths(grid.selectedIndexes())
+            paths = [Path(item["path"]) for item in grid.selected_items()]
         if not paths or not self.can_pack(paths):
             return
         dialog = PackToFolderDialog(self, paths, self.scan_roots)
@@ -2465,7 +2559,7 @@ class Window(QMainWindow):
         if not selection.isSelected(index):
             selection.setCurrentIndex(index, QItemSelectionModel.ClearAndSelect)
         indexes = selection.selectedIndexes()
-        paths = list(map(str, grid.cards.paths(indexes)))
+        paths = [item["path"] for item in grid.selected_items()]
         title = "Delete Files" if len(paths) == 1 else f"Delete Files ({len(paths)})"
         menu = QMenu(grid)
         menu.addAction(title, lambda: self.delete_files(paths)).setEnabled(not self.packing)
@@ -2623,7 +2717,7 @@ class Window(QMainWindow):
         if answer == QMessageBox.Yes:
             if self.delete_job is None:
                 self.delete_job = ItemQueue("Recycle Bin")
-                self.recycle_candidates = self.grid.cards.items.copy()
+                self.recycle_candidates = self.grid.matches.copy()
                 self.delete_changes = []
                 self.delete_trace = Trace(self.activity, "Recycle Bin")
                 self.activity.begin(self.delete_job)
@@ -2673,7 +2767,8 @@ class Window(QMainWindow):
         for grid in self.media_tabs.selections():
             if not removed.isdisjoint(grid.paths):
                 grid.paths = [path for path in grid.paths if path not in removed]
-                grid.cards.replace([item for item in grid.cards.items if item["path"] not in removed])
+                grid.matches = [item for item in grid.matches if item["path"] not in removed]
+                self.display_saved_page(grid, grid.pager.number.value())
         self.recycled_visible.difference_update(removed)
 
     def delete_finished(self, path, remaining, media_id):
@@ -2797,11 +2892,12 @@ class Window(QMainWindow):
     def clear_all_filters(self, *, defaults=False):
         # Publish one query after the widgets and their filter sets agree.
         with ExitStack() as stack:
-            for widget in (self.search, self.max_depth, self.kind, self.orientation, self.invert_all,
+            for widget in (self.search, self.min_depth, self.max_depth, self.kind, self.orientation, self.invert_all,
                            self.threshold, *self.controls.values(), *self.filter_controls()):
                 stack.enter_context(QSignalBlocker(widget))
             self.timer.stop()
             self.search.clear()
+            self.min_depth.setValue(0)
             self.max_depth.setValue(-1)
             self.kind.setCurrentIndex(0)
             self.orientation.setCurrentIndex(0)

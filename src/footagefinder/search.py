@@ -84,6 +84,7 @@ class Query:
     skin_threshold: float = 0.0
     included_skin_tones: frozenset[str] = frozenset()
     excluded_skin_tones: frozenset[str] = frozenset()
+    min_depth: int = 0
     max_depth: int = -1
     source_roots: frozenset[Path] = frozenset()
     build_visual: bool = field(default=True, compare=False)
@@ -413,9 +414,10 @@ class VisualGroups:
 
 class Batch:
     def __init__(self, db, segment_models=(), restore_progress=None):
+        self.restore_progress = restore_progress
         self.raw_faces = [
             dict(row)
-            for row in db.execute("""
+            for row in self.saved_rows(db, "Reading saved faces", """
             SELECT faces.*, people.name FROM active_frames CROSS JOIN faces USING(media,seconds)
             LEFT JOIN people ON people.id=faces.person
             WHERE faces.score > face_confidence() ORDER BY faces.id""")
@@ -425,7 +427,7 @@ class Batch:
         face_media = {face["media"] for face in self.raw_faces}
         sample_times = defaultdict(list)
         observations = defaultdict(list)
-        for row in db.execute("""
+        for row in self.saved_rows(db, "Reading saved skin samples", """
                 WITH samples AS (
                     SELECT media,seconds,j.key AS ordinal,j.value AS rgb
                     FROM active_frames CROSS JOIN skin_frames USING(media,seconds),
@@ -443,7 +445,7 @@ class Batch:
                 sample["frame_box"] = tuple(json.loads(sample["frame_box"]))
             observations[sample["media"]].append(sample)
         hair = defaultdict(list)
-        for row in db.execute("""SELECT media,seconds,ordinal,box,frame_box,confidence,rgb,preview,mask,pixels,shade FROM active_frames
+        for row in self.saved_rows(db, "Reading saved hair samples", """SELECT media,seconds,ordinal,box,frame_box,confidence,rgb,preview,mask,pixels,shade FROM active_frames
                                  CROSS JOIN hair_samples USING(media,seconds) ORDER BY media,seconds,ordinal"""):
             sample = dict(row)
             sample["rgb"] = tuple(json.loads(sample["rgb"]))
@@ -452,13 +454,15 @@ class Batch:
             hair[sample["media"]].append(sample)
         overlays = defaultdict(dict)
         # SQLite returns seconds from the row supplying the single MAX.
-        for media, key, score, seconds in db.execute("""
+        for media, key, score, seconds in self.saved_rows(db, "Reading saved overlays", """
                 SELECT media,template,max(score),seconds FROM active_frames
                 CROSS JOIN overlay_runs USING(media,seconds) GROUP BY media,template"""):
             overlays[media][key] = score, seconds
-        for media, seconds in db.execute("""SELECT media,seconds FROM visible
+        for media, seconds in self.saved_rows(db, "Reading saved video samples", """SELECT media,seconds FROM visible
                 CROSS JOIN video_samples USING(media) ORDER BY media,segment"""):
             sample_times[media].append(seconds)
+        if restore_progress:
+            restore_progress("Loading saved media", 0)
         rows = db.execute("""SELECT files.*,m.kind,m.width,m.height,m.duration,m.thumb,
                 d.profile AS depth_profile,m.features,m.palette,e.codec,e.fps,e.bitrate,a.scores,
                 CASE WHEN m.kind='Video' THEN
@@ -500,22 +504,40 @@ class Batch:
                     next_report = now + 0.1
         if restore_progress:
             restore_progress("Loading saved media", len(self.items))
-            restore_progress("Preparing filters", len(self.items))
+
         self.load_censorships(db)
         self.load_poses(db)
         self.segment_models = tuple(segment_models)
         self.load_labels(db)
+        if restore_progress:
+            restore_progress("Preparing filters", len(self.items))
+        self.restore_progress = None
+
+    def saved_rows(self, db, stage, sql, parameters=()):
+        report = self.restore_progress
+        if report is None:
+            yield from db.execute(sql, parameters)
+            return
+        report(stage, 0)
+        next_report = monotonic()
+        count = 0
+        for count, row in enumerate(db.execute(sql, parameters), 1):
+            yield row
+            if count % 256 == 0 and monotonic() >= next_report:
+                report(stage, count)
+                next_report = monotonic() + 0.25
+        report(stage, count)
 
     def load_censorships(self, db):
         detections = defaultdict(lambda: defaultdict(dict))
-        for media, model, label, score in db.execute("""
+        for media, model, label, score in self.saved_rows(db, "Reading saved censorship scores", """
                 SELECT media,model,entry.key,max(entry.value)
                 FROM active_frames CROSS JOIN censorship_runs USING(media,seconds), json_each(scores) entry
                 GROUP BY media,model,entry.key"""):
             detections[media][model][label] = score
         crops = defaultdict(dict)
         # SQLite takes the thumbnail from the row that supplies the maximum.
-        for media, model, label, score, thumb in db.execute("""
+        for media, model, label, score, thumb in self.saved_rows(db, "Reading saved censorship previews", """
                 SELECT p.media,p.model,p.label,max(entry.value),p.thumb
                 FROM active_frames CROSS JOIN censorship_previews p USING(media,seconds)
                 JOIN censorship_runs r USING(media,model,seconds)
@@ -529,7 +551,7 @@ class Batch:
     def load_poses(self, db):
         poses = defaultdict(dict)
         runs = defaultdict(Counter)
-        for media, model, seconds, people in db.execute("""
+        for media, model, seconds, people in self.saved_rows(db, "Reading saved poses", """
                 SELECT media,model,seconds,people FROM active_frames
                 CROSS JOIN pose_frames USING(media,seconds) ORDER BY media,seconds,model"""):
             runs[media][model] += 1
@@ -553,13 +575,13 @@ class Batch:
         detections = defaultdict(dict)
         hits = defaultdict(dict)
         models = defaultdict(dict)
-        for media, model, frames in db.execute(
+        for media, model, frames in self.saved_rows(db, "Reading saved label runs",
             """SELECT media,model,count(*) FROM active_frames
             CROSS JOIN object_runs USING(media,seconds) GROUP BY media,model ORDER BY model"""
         ):
             models[media][model] = frames
         label_models = defaultdict(lambda: defaultdict(dict))
-        for media, model, label, score, seconds in db.execute("""
+        for media, model, label, score, seconds in self.saved_rows(db, "Reading saved object labels", """
                 SELECT media,model,label,score,seconds FROM active_frames
                 CROSS JOIN objects USING(media,seconds) ORDER BY score"""):
             if model not in self.segment_models:
@@ -569,7 +591,7 @@ class Batch:
                 model_hits[label] = scores, seconds
         segments = defaultdict(lambda: defaultdict(dict))
         placeholders = ",".join("?" for _ in self.segment_models)
-        for media, label, score, count, seconds, segment_model in db.execute(
+        for media, label, score, count, seconds, segment_model in self.saved_rows(db, "Reading saved segments",
             f"""WITH per_model AS (
                 SELECT media,seconds,label,model,max(score) AS confidence,count(*) AS hits
                 FROM active_frames CROSS JOIN objects USING(media,seconds)
@@ -1002,13 +1024,13 @@ class Library(Batch):
                 orientation = "Portrait" if item["width"] < item["height"] else "Landscape"
                 if orientation != q.orientation:
                     continue
-            if q.max_depth >= 0:
+            if q.min_depth or q.max_depth >= 0:
                 folder = dirname(item["path"])
                 if folder not in depth_matches:
                     parent = Path(folder)
-                    depth_matches[folder] = parent in q.source_roots or not q.source_roots.isdisjoint(
-                        islice(parent.parents, q.max_depth)
-                    )
+                    depth = next((i for i, ancestor in enumerate((parent, *parent.parents))
+                                  if ancestor in q.source_roots), -1)
+                    depth_matches[folder] = depth >= q.min_depth and (q.max_depth < 0 or depth <= q.max_depth)
                 if not depth_matches[folder]:
                     continue
             if not q.matches_subdirs(item["path"]) or not q.quality.matches(item):
