@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.76.0] - 2027-01-01
+
+### Added
+
+- Added an optional Cluster borders checkbox for both visual cluster sort modes. Its setting is remembered across restarts.
+- Added a Cluster submenu to outlined grid items. Select, add, remove, include, exclude, copy or pack members of the clicked cluster within the filtered results.
+
 ## [0.75.0] - 2027-01-01
 
 ### Changed

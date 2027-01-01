@@ -20,7 +20,7 @@ from PySide6.QtCore import (
     Signal,
     Slot,
 )
-from PySide6.QtGui import QImage, QRegion, QKeySequence, QBrush, QIcon, QPainter, QPalette, QPen, QPixmap, qGray
+from PySide6.QtGui import QColor, QImage, QRegion, QKeySequence, QBrush, QIcon, QPainter, QPalette, QPen, QPixmap, qGray
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QListView, QStyle, QStyledItemDelegate
 
 from .search import NO_IDENTITY
@@ -232,8 +232,12 @@ class MediaCards(Cards):
         ))
 
     def mimeData(self, indexes):
+        return self.file_mime(self.paths(indexes))
+
+    @staticmethod
+    def file_mime(paths):
         data = QMimeData()
-        data.setUrls([QUrl.fromLocalFile(str(path)) for path in self.paths(indexes)])
+        data.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
         return data
 
 
@@ -274,6 +278,8 @@ class MediaGrid(QAbstractItemView):
     def __init__(self):
         super().__init__()
         self.cards = MediaCards()
+        self.cluster_borders = False
+        self.context_selection = None
         self.anchor = QPersistentModelIndex()
         self.scrollbar_anchor = None
         self.covers = MediaDelegate(self)
@@ -299,6 +305,10 @@ class MediaGrid(QAbstractItemView):
 
     def current(self):
         return self.currentIndex().data(Qt.UserRole)
+
+    def set_cluster_borders(self, enabled):
+        self.cluster_borders = enabled
+        self.viewport().update()
 
     @Slot(str)
     def clear_memory(self, resource):
@@ -472,16 +482,21 @@ class MediaGrid(QAbstractItemView):
                     self.rendered.add(row)
             canvas.end()
             painter.drawPixmap(0, 0, self.viewport_image)
-            painter.setPen(QPen(palette.highlight(), 3))
         for row in visible:
             index = self.cards.index(row)
             selected = selection.isSelected(index)
             if composite:
                 if selected:
+                    painter.setPen(QPen(palette.highlight(), 3))
                     painter.drawRect(self.visualRect(index).adjusted(1, 1, -2, -2))
             else:
                 pixmap = self.cards.pixmaps.get(self.cards.items[row]["thumb"])
                 self.covers.paint_tile(painter, self.visualRect(index), palette, selected, pixmap)
+            item = self.cards.items[row]
+            if self.cluster_borders and "cluster_color" in item:
+                color = QColor.fromHsv(item["cluster_color"] * 137 % 360, 180, 235)
+                painter.setPen(QPen(color, 2))
+                painter.drawRect(self.visualRect(index).adjusted(5, 5, -6, -6))
         painter.end()
         self.cards.load_window(visible, self.rendered)
 
@@ -601,9 +616,11 @@ class MediaGrid(QAbstractItemView):
         )
 
     def copy_files(self):
-        indexes = self.selectedIndexes()
-        if indexes:
-            data = self.cards.mimeData(indexes)
+        self.copy_paths(self.cards.paths(self.selectedIndexes()))
+
+    def copy_paths(self, paths):
+        if paths:
+            data = self.cards.file_mime(paths)
             data.setData('application/x-qt-windows-mime;value="Preferred DropEffect"', COPY.to_bytes(4, "little"))
             QApplication.clipboard().setMimeData(data)
 
@@ -628,6 +645,9 @@ class MediaGrid(QAbstractItemView):
             event.accept()
             return
         if event.button() == Qt.RightButton and index.isValid():
+            self.context_selection = None
+            if self.cluster_borders and "cluster_key" in index.data(Qt.UserRole):
+                self.context_selection = set(self.cards.paths(self.selectedIndexes()))
             if not self.selectionModel().isSelected(index):
                 self.selectionModel().setCurrentIndex(index, QItemSelectionModel.ClearAndSelect)
             event.accept()

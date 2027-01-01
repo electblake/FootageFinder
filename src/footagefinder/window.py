@@ -425,6 +425,9 @@ class Window(QMainWindow):
         )
         self.select_mode.toggled.connect(self.grid.set_select_mode)
         self.select_mode.setChecked(self.preference("interaction/select_mode", False))
+        self.cluster_borders = QCheckBox("Cluster borders")
+        self.cluster_borders.toggled.connect(self.grid.set_cluster_borders)
+        self.cluster_borders.setChecked(self.preference("media/clusterBorders", False))
         filters = row(
             middle,
             self.display,
@@ -434,6 +437,7 @@ class Window(QMainWindow):
             self.update_display,
             self.invert_all,
             self.select_mode,
+            self.cluster_borders,
         )
         for control in (self.display, self.kind, self.orientation, self.sort):
             filters.setStretchFactor(control, 1)
@@ -2076,14 +2080,17 @@ class Window(QMainWindow):
     def update_pack_action(self):
         count = sum(span.height() for span in self.grid.selectionModel().selection())
         self.select_none.setText(f"Select none ({count})")
-        self.pack_action.setEnabled(
+        self.pack_action.setEnabled(self.grid.selectionModel().hasSelection() and self.can_pack(
+            (Path(i.data(Qt.UserRole)["path"]) for i in self.grid.selectedIndexes()) if self.packing else ()
+        ))
+
+    def can_pack(self, paths):
+        return (
             not self.scanning and not self.manual
             and self.active is self.stop
-            and self.grid.selectionModel().hasSelection()
             and (not self.packing or (
                 not self.pack_job.ending and not self.publishing_pack
-                and not any(Path(i.data(Qt.UserRole)["path"]) in self.reserved_moves
-                            for i in self.grid.selectedIndexes())
+                and not any(path in self.reserved_moves for path in paths)
             ))
         )
 
@@ -2149,10 +2156,10 @@ class Window(QMainWindow):
         self.menuBar().setEnabled(not active)
 
     def show_pack_dialog(self, folder_name="", paths=None, action=None):
-        if not self.pack_action.isEnabled():
-            return
         if paths is None:
             paths = self.grid.cards.paths(self.grid.selectedIndexes())
+        if not paths or not self.can_pack(paths):
+            return
         dialog = PackToFolderDialog(self, paths, self.scan_roots)
         if folder_name:
             dialog.folder_name.setText(folder_name)
@@ -2280,6 +2287,11 @@ class Window(QMainWindow):
         if not index.isValid():
             return
         selection = self.grid.selectionModel()
+        previous = self.grid.context_selection
+        cluster = index.data(Qt.UserRole).get("cluster_key") if self.grid.cluster_borders else None
+        if cluster is not None and previous is None:
+            previous = set(self.grid.cards.paths(selection.selectedIndexes()))
+        self.grid.context_selection = None
         if not selection.isSelected(index):
             selection.setCurrentIndex(index, QItemSelectionModel.ClearAndSelect)
         indexes = selection.selectedIndexes()
@@ -2290,6 +2302,8 @@ class Window(QMainWindow):
         menu.addAction("Copy files", self.grid.copy_files)
         menu.addAction("Copy file paths", lambda: QApplication.clipboard().setText("\n".join(paths)))
         menu.addAction(self.pack_action)
+        if cluster is not None:
+            self.add_cluster_menu(menu, cluster, previous)
         self.add_grid_filters(menu, (self.grid.cards.items[i.row()] for i in indexes))
         detect = QMenu("Detect…", menu)
         if not self.packing and self.labels.detector.count():
@@ -2316,6 +2330,35 @@ class Window(QMainWindow):
         )
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.grid.viewport().mapToGlobal(position))
+
+    def add_cluster_menu(self, menu, cluster, previous):
+        cards = self.grid.cards
+        paths = [Path(item["path"]) for item in cards.items if item.get("cluster_key") == cluster]
+        members = set(paths)
+
+        def select(paths):
+            selection = QItemSelection()
+            first = None
+            for row, item in enumerate(cards.items):
+                if Path(item["path"]) in paths:
+                    if first is None:
+                        first = row
+                elif first is not None:
+                    selection.select(cards.index(first), cards.index(row - 1))
+                    first = None
+            if first is not None:
+                selection.select(cards.index(first), cards.index(len(cards.items) - 1))
+            self.grid.selectionModel().select(selection, QItemSelectionModel.ClearAndSelect)
+
+        submenu = menu.addMenu("Cluster")
+        submenu.addAction("Select", lambda: select(members))
+        submenu.addAction("Add to selection", lambda: select(previous | members))
+        submenu.addAction("Remove from selection", lambda: select(previous - members))
+        submenu.addAction("Include", lambda: self.groups.set_filters([cluster], False))
+        submenu.addAction("Exclude", lambda: self.groups.set_filters([cluster], True))
+        submenu.addAction("Copy files", lambda: self.grid.copy_paths(paths))
+        submenu.addAction("Copy file paths", lambda: QApplication.clipboard().setText("\n".join(map(str, paths))))
+        submenu.addAction("Pack to Folder…", lambda: self.show_pack_dialog(paths=paths)).setEnabled(self.can_pack(paths))
 
     def grid_filter_values(self, item):
         for sample in item["hair"]:
@@ -2837,6 +2880,7 @@ class Window(QMainWindow):
         self.settings.setValue("sort", self.sort.currentText())
         self.settings.setValue("media/display", self.display.currentText())
         self.settings.setValue("interaction/select_mode", self.select_mode.isChecked())
+        self.settings.setValue("media/clusterBorders", self.cluster_borders.isChecked())
         self.settings.setValue("cosine", self.threshold.value())
         self.settings.setValue("casting/faceThreads", self.face_threads.value())
         self.settings.setValue("casting/device", self.face_device.currentData())

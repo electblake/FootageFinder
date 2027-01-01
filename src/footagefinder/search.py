@@ -1142,8 +1142,15 @@ class Library(Batch):
             ]
         if q.order in ("Visual clusters", DISPLAY_CLUSTERS):
             items.sort(key=lambda item: groups.rank[item["path"]])
-            return [ChainMap({"caption": index[groups.by_media[str(item["media"])]]["title"]}, item)
-                    for item in items]
+            colors = {key: i for i, key in enumerate(groups.entries)}
+            result = []
+            for item in items:
+                key = groups.by_media[str(item["media"])]
+                fields = {"caption": index[key]["title"]}
+                if key != "ungrouped":
+                    fields.update(cluster_key=key, cluster_color=colors[key])
+                result.append(ChainMap(fields, item))
+            return result
         if q.order == "Default" or (q.order == "Name" and q.face is not None and not q.reverse_match):
             return items
         if q.work:

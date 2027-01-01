@@ -1911,7 +1911,7 @@ class SessionTest(unittest.TestCase):
         grid.set_display_limit(64)
         grid.resize(2100, 1450)
         blob = jpeg(Image.new("RGB", (32, 32), "red"))
-        grid.cards.replace([dict(path=str(i), title=str(i), width=32, height=32,
+        grid.cards.replace([dict(path=str(i), title=str(i), width=32, height=32, cluster_color=1,
                                  thumb=blob + i.to_bytes(2, "little")) for i in range(600)])
         grid.show()
         for row in (0, 599, 280):
@@ -1921,6 +1921,15 @@ class SessionTest(unittest.TestCase):
             self.assertGreater(len(grid.rendered), grid.cards.display_limit)
             self.assertLessEqual(len(grid.cards.pixmaps), 64)
             self.assertLessEqual(len(grid.cards.resident), 64)
+        index = next(grid.cards.index(i) for i in grid.rendered
+                     if grid.viewport().rect().contains(grid.visualRect(grid.cards.index(i))))
+        rect = grid.visualRect(index)
+        point = QPoint(rect.left() + 5, rect.center().y())
+        for enabled in (True, False):
+            grid.set_cluster_borders(enabled)
+            image = grid.viewport().grab().toImage()
+            color = image.pixelColor(point * image.devicePixelRatio())
+            self.assertEqual(abs(color.hsvHue() - 137) <= 1, enabled)
 
     def test_large_grid_decodes_visible_thumbnails_without_blocking_refresh(self):
         source = self.sample_library()
@@ -3495,6 +3504,74 @@ os._exit(9)
         restored = self.open_window([])
         self.addCleanup(restored.close)
         self.assertEqual(restored.controls["RGB"].value(), 1.25)
+
+    def test_cluster_actions_use_visible_members_and_keep_other_selections(self):
+        source = self.sample_library()
+        catalog = Catalog(self.config)
+        with catalog.db:
+            for i in range(4, 84):
+                shutil.copyfile(source / "1.jpg", source / f"visible-{i}.jpg")
+                catalog.db.execute("""INSERT INTO media(id,kind,width,height,thumb,palette,features)
+                    SELECT ?,kind,width,height,thumb,palette,features FROM media WHERE id=?""",
+                                   (i, 1 if i < 44 else 3))
+                catalog.db.execute("INSERT INTO files VALUES(?,1,1,?)", (str(source / f"visible-{i}.jpg"), i))
+        catalog.db.close()
+        w = self.open_window([str(source)], refresh=False)
+        w.grid.setFixedSize(480, 300)
+        w.search.setText("visible-")
+        w.controls["Min. neighbors"].setValue(2)
+        self.assertFalse(w.cluster_borders.isChecked())
+        w.cluster_borders.click()
+        grid = w.grid
+
+        def trigger(label):
+            grid.scrollTo(grid.cards.index(0))
+            point = grid.visualRect(grid.cards.index(0)).center()
+            QTest.mouseClick(grid.viewport(), Qt.RightButton, Qt.NoModifier, point)
+            w.media_menu(point)
+            menu = self.app.activePopupWidget()
+            cluster = next(a.menu() for a in menu.actions() if a.text() == "Cluster")
+            next(a for a in cluster.actions() if a.text() == label).trigger()
+            menu.close()
+
+        for order in ("Visual clusters", "Visual cluster (display)"):
+            w.sort.setCurrentText(order)
+            w.sort.activated.emit(w.sort.currentIndex())
+            self.wait_for(lambda: w.last_query.order == order and len(grid.cards.items) == 80)
+            key = grid.cards.items[0]["cluster_key"]
+            paths = [i["path"] for i in grid.cards.items if i["cluster_key"] == key]
+            self.assertEqual(len(paths), 40)
+            other = grid.cards.index(79)
+            grid.setCurrentIndex(other)
+            trigger("Add to selection")
+            self.assertEqual(w.select_none.text(), "Select none (41)")
+            trigger("Remove from selection")
+            self.assertEqual(grid.selectedIndexes(), [other])
+            trigger("Copy file paths")
+            self.assertEqual(QApplication.clipboard().text().splitlines(), paths)
+            trigger("Copy files")
+            self.assertEqual([u.toLocalFile() for u in QApplication.clipboard().mimeData().urls()],
+                             [Path(p).as_posix() for p in paths])
+            QApplication.clipboard().clear()
+            trigger("Pack to Folder…")
+            dialog = w.findChild(PackToFolderDialog)
+            self.assertEqual(dialog.paths, list(map(Path, paths)))
+            dialog.reject()
+            self.app.sendPostedEvents(dialog, QEvent.DeferredDelete)
+            trigger("Select")
+            self.assertEqual(w.select_none.text(), "Select none (40)")
+            trigger("Include")
+            self.wait_for(lambda: [i["path"] for i in grid.cards.items] == paths)
+            w.groups.clear_filters()
+            self.wait_for(lambda: len(grid.cards.items) == 80)
+            trigger("Exclude")
+            self.wait_for(lambda: len(grid.cards.items) == 40 and not set(paths).intersection(
+                i["path"] for i in grid.cards.items))
+            w.groups.clear_filters()
+            self.wait_for(lambda: len(grid.cards.items) == 80)
+        w.close()
+        reopened = self.open_window([], refresh=False)
+        self.assertTrue(reopened.cluster_borders.isChecked())
 
     def test_group_filters_and_rename(self):
         source = self.sample_library()
