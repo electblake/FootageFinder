@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.78.0] - 2027-01-01
+
+### Added
+
+- Open selected files in a separate tab beside Media Library. Tabs keep the selected files in grid order as library filters change. Rename tabs by double-clicking their titles, or close them individually. Open tabs return when you restart FootageFinder.
+
 ## [0.77.0] - 2027-01-01
 
 ### Changed

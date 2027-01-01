@@ -40,6 +40,8 @@ from PySide6.QtGui import (
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import (
     QApplication,
+    QLineEdit,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -339,8 +341,8 @@ class SessionTest(unittest.TestCase):
         selected = w.grid.selectedIndexes()
         path = w.grid.current()["path"]
         scans = QSignalSpy(w.scanRequested)
-        page = w.media_tabs.addTab(QPushButton(), "Test page")
-        w.media_tabs.setCurrentIndex(page)
+        w.open_selection.click()
+        self.assertEqual(w.media_tabs.currentIndex(), 1)
         w.media_tabs.setCurrentIndex(0)
         self.assertEqual(w.grid.selectedIndexes(), selected)
         self.assertEqual(w.grid.current()["path"], path)
@@ -1822,6 +1824,76 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(bytes(copied.data('application/x-qt-windows-mime;value="Preferred DropEffect"')),
                          COPY.to_bytes(4, "little"))
         clip.clear()
+
+    def test_saved_selection_tabs(self):
+        source = self.sample_library()
+        catalog = Catalog(self.config)
+        with catalog.db:
+            for i in range(100):
+                path = source / f"extra-{i}.jpg"
+                path.hardlink_to(source / "1.jpg")
+                stat = path.stat()
+                catalog.db.execute("INSERT INTO files VALUES(?,?,?,?)",
+                                   (str(path), stat.st_size, stat.st_mtime_ns, 1))
+        catalog.db.close()
+        window = self.open_window([str(source)], refresh=False)
+        self.wait_for(lambda: window.grid.cards.rowCount() == 103)
+        grid = window.grid
+        tabs = window.media_tabs
+        paths = [item["path"] for item in grid.cards.items]
+        self.assertFalse(grid.viewport().rect().intersects(grid.visualRect(grid.cards.index(102))))
+        grid.clearSelection()
+        self.assertFalse(window.open_selection.isEnabled())
+        grid.selectionModel().setCurrentIndex(grid.cards.index(102), QItemSelectionModel.ClearAndSelect)
+        grid.selectionModel().select(grid.cards.index(0), QItemSelectionModel.Select)
+        window.open_selection.click()
+        first = window.active_grid()
+        self.assertEqual(first.paths, [paths[0], paths[102]])
+        self.assertEqual(tabs.tabText(1), "Selected 1")
+        first.selectionModel().setCurrentIndex(first.cards.index(1), QItemSelectionModel.ClearAndSelect)
+        self.assertEqual(window.preview.media, first.current()["media"])
+        window.media_menu(first.visualRect(first.currentIndex()).center())
+        menu = first.findChild(QMenu)
+        next(a for a in menu.actions() if a.text() == "Copy file paths").trigger()
+        self.assertEqual(QApplication.clipboard().text(), paths[102])
+        menu.close()
+        tabs.setCurrentIndex(0)
+        self.assertEqual(sorted(i.row() for i in grid.selectedIndexes()), [0, 102])
+        grid.selectionModel().setCurrentIndex(grid.cards.index(1), QItemSelectionModel.ClearAndSelect)
+        window.open_selection.click()
+        self.assertEqual(tabs.tabText(2), "Selected 2")
+        self.assertEqual(window.active_grid().paths, [paths[1]])
+        bar = tabs.tabBar()
+        tabs.setCurrentIndex(1)
+        for key, expected in ((Qt.Key_Escape, "Selected 1"), (Qt.Key_Return, "Review")):
+            QTest.mouseDClick(bar, Qt.LeftButton, pos=bar.tabRect(1).center())
+            editor = next(e for e in bar.findChildren(QLineEdit) if e.isVisible())
+            self.assertEqual(editor.selectedText(), "Selected 1")
+            editor.setText("Review")
+            QTest.keyClick(editor, key)
+            self.app.processEvents()
+            self.assertEqual(tabs.tabText(1), expected)
+        tabs.setCurrentIndex(0)
+        window.search.setText("no matching filename")
+        self.wait_for(lambda: not grid.cards.items)
+        window.close()
+
+        restored = self.open_window([], refresh=False)
+        tabs = restored.media_tabs
+        self.wait_for(lambda: tabs.widget(1).cards.rowCount() == 2)
+        self.assertEqual([tabs.tabText(i) for i in (1, 2)], ["Review", "Selected 2"])
+        self.assertEqual([[i["path"] for i in g.cards.items] for g in tabs.selections()],
+                         [[paths[0], paths[102]], [paths[1]]])
+        tabs.tabBar().tabButton(1, QTabBar.RightSide).click()
+        restored.close()
+        final = self.open_window([], refresh=False)
+        tabs = final.media_tabs
+        self.wait_for(lambda: tabs.widget(1).cards.rowCount() == 1)
+        self.assertEqual(tabs.count(), 2)
+        self.assertEqual(tabs.tabText(1), "Selected 2")
+        tabs.setCurrentIndex(1)
+        tabs.tabBar().tabButton(1, QTabBar.RightSide).click()
+        self.assertIs(final.active_grid(), final.grid)
 
     def test_media_layouts(self):
         grid = MediaGrid()

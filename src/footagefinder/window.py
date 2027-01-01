@@ -8,6 +8,8 @@ from subprocess import Popen
 from threading import Event
 from time import monotonic
 
+import json
+
 import qt_themes
 from platformdirs import user_config_path
 from PySide6.QtCore import (
@@ -63,6 +65,7 @@ from .gpu import GpuDialog
 from .file_drag import COPY, LINK, MOVE, choose_transfer
 from .grid import CastingGrid, MediaGrid
 from .labels import Colors, FilterPanel, Groups, Labels, Segments
+from .media_tabs import MediaTabs
 from .memory import MemoryPanel
 from .censorships import Censorships
 from .models import DEFAULT_FACE_CONFIDENCE, DETECTORS, OBJECT_MODEL, POSE_MODEL, POSE_MODELS, cuda_available
@@ -140,14 +143,22 @@ class DisplayDetectionButton(QPushButton):
         super().__init__(f"{original.text()} ({scope})", original.parentWidget())
         self.missing = missing
         self.original = original
-        self.cards = cards
+        self.cards = None
         self.detect = detect
         self.kind = kind
         original.installEventFilter(self)
+        self.clicked.connect(self.queue_display)
+        self.set_cards(cards)
+
+    def set_cards(self, cards):
+        if self.cards is not None:
+            self.cards.modelReset.disconnect(self.update_available)
+            self.cards.rowsInserted.disconnect(self.update_available)
+            self.cards.rowsRemoved.disconnect(self.update_available)
+        self.cards = cards
         cards.modelReset.connect(self.update_available)
         cards.rowsInserted.connect(self.update_available)
         cards.rowsRemoved.connect(self.update_available)
-        self.clicked.connect(self.queue_display)
         self.update_available()
 
     def eventFilter(self, watched, event):
@@ -196,6 +207,7 @@ class Window(QMainWindow):
     nameRequested = Signal(object, str)
     scanRequested = Signal(object, object, object)
     queryRequested = Signal(object, object)
+    selectionRestoreRequested = Signal(object, object, float, int)
     updateDisplayRequested = Signal(object)
     closing = Signal()
 
@@ -342,6 +354,8 @@ class Window(QMainWindow):
         self.indexer.finished.connect(self.worker.finish)
 
         self.worker.restore_progress.connect(self.catalog_restore_progress)
+        self.selectionRestoreRequested.connect(self.worker.restore_selections)
+        self.worker.selection_items.connect(self.media_selections_loaded)
         self.worker.loaded.connect(self.loaded)
         self.worker.results.connect(self.show_results)
         self.worker.sort_finished.connect(self.sort_finished)
@@ -390,7 +404,8 @@ class Window(QMainWindow):
         )
         self.restoring = same_session and bool(saved_folders)
         center = QWidget()
-        self.media_tabs = QTabWidget()
+        self.media_tabs = MediaTabs()
+        self.media_tabs.tabBarDoubleClicked.connect(self.media_tabs.rename_selection)
         self.media_tabs.addTab(center, "Media Library")
         self.split.addWidget(self.media_tabs)
         middle = QVBoxLayout(center)
@@ -459,12 +474,19 @@ class Window(QMainWindow):
         self.max_depth.setAccessibleName("Max depth")
         self.max_depth.setToolTip("Folder levels below an enabled source. −1 is unlimited.")
         row(middle, self.search, QLabel("Max depth"), self.max_depth, pack_button).setStretch(0, 1)
+        self.open_selection = QToolButton()
+        self.open_selection.setAccessibleName("Open selected in new tab")
+        self.open_selection.setToolTip(self.open_selection.accessibleName())
+        self.open_selection.setIcon(self.style().standardIcon(QStyle.SP_TitleBarNormalButton))
+        self.open_selection.setEnabled(False)
+        self.open_selection.clicked.connect(self.open_selected_tab)
         self.select_none = button("Select none (0)", self.grid.clearSelection)
         row(
             middle,
             button("Select all", self.grid.selectAll),
             self.select_none,
             button("Invert selection", self.grid.invert_selection),
+            self.open_selection,
             self.clear_all,
             self.reset,
         )
@@ -473,8 +495,6 @@ class Window(QMainWindow):
         middle.addWidget(self.subdirs)
         self.sources.subdirs_changed.connect(self.update_subdirs)
         self.subdirs.changed.connect(self.refresh)
-        self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.grid.customContextMenuRequested.connect(self.media_menu)
         middle.addWidget(self.grid, 1)
         self.count = QLabel("0")
         self.count.setToolTip("Matching files")
@@ -761,23 +781,71 @@ class Window(QMainWindow):
         self.orientation.currentIndexChanged.connect(self.refresh)
         self.invert_all.toggled.connect(self.invert_filters)
         self.threshold.valueChanged.connect(self.refresh)
-        self.grid.selectionModel().currentChanged.connect(self.selected)
-        self.grid.selectionModel().selectionChanged.connect(self.update_pack_action)
-        self.grid.doubleClicked.connect(
-            lambda index: QDesktopServices.openUrl(
-                QUrl.fromLocalFile(index.data(Qt.UserRole)["path"])
-            )
-        )
+        self.connect_media_grid(self.grid)
         self.cast.clicked.connect(self.select_person)
         self.identities, self.faces = [], []
         if self.settings is not None:
             for name, panel in self.filter_panels.items():
                 for controls in panel.findChildren(ThumbnailControls):
                     controls.remember(self.settings, name)
+        self.media_tabs.currentChanged.connect(self.media_tab_changed)
+        saved_tabs = json.loads(self.preference("media/selectionTabs", "[]"))
+        self.restoring_selection_tabs = [self.add_selection_tab(title, paths, []) for title, paths in saved_tabs]
+        if saved_tabs:
+            paths = set().union(*(grid.paths for grid in self.media_tabs.selections()))
+            self.selectionRestoreRequested.emit(data / "library.sqlite3", paths,
+                                               self.applied_confidence, self.distance.value())
         self.selected()
         self.show_cast()
         if roots or saved_folders:
             self.restore_sources()
+
+    def active_grid(self):
+        return self.media_tabs.currentWidget() if self.media_tabs.currentIndex() > 0 else self.grid
+
+    def connect_media_grid(self, grid):
+        grid.setContextMenuPolicy(Qt.CustomContextMenu)
+        grid.customContextMenuRequested.connect(self.media_menu)
+        grid.selectionModel().currentChanged.connect(self.selected)
+        grid.selectionModel().selectionChanged.connect(self.update_pack_action)
+        grid.doubleClicked.connect(
+            lambda index: QDesktopServices.openUrl(
+                QUrl.fromLocalFile(index.data(Qt.UserRole)["path"])
+            )
+        )
+
+    def add_selection_tab(self, title, paths, items):
+        grid = self.media_tabs.add_selection(title, paths, items)
+        self.connect_media_grid(grid)
+        grid.set_display_limit(self.grid.cards.display_limit)
+        grid.set_layout(self.display.currentText())
+        grid.set_select_mode(self.select_mode.isChecked())
+        grid.set_cluster_borders(self.cluster_borders.isChecked())
+        grid.moved.connect(self.sources_changed)
+        self.display.currentTextChanged.connect(grid.set_layout)
+        self.select_mode.toggled.connect(grid.set_select_mode)
+        self.cluster_borders.toggled.connect(grid.set_cluster_borders)
+        self.memory.clear_requested.connect(grid.clear_memory)
+        return grid
+
+    def open_selected_tab(self):
+        items = [index.data(Qt.UserRole) for index in sorted(self.grid.selectedIndexes(), key=lambda i: i.row())]
+        grid = self.add_selection_tab(self.media_tabs.next_title(), [item["path"] for item in items], items)
+        self.media_tabs.setCurrentWidget(grid)
+        grid.setCurrentIndex(grid.cards.index(0))
+
+    def media_selections_loaded(self, items):
+        for grid in self.media_tabs.selections():
+            if grid in self.restoring_selection_tabs:
+                grid.cards.replace([items[path] for path in grid.paths if path in items])
+        self.restoring_selection_tabs.clear()
+        self.selected()
+
+    def media_tab_changed(self):
+        for control in self.findChildren(DisplayDetectionButton):
+            control.set_cards(self.active_grid().cards)
+        self.selected()
+        self.update_pack_action()
 
     def restore_sources(self, removed=()):
         if self.restore_job is not None:
@@ -1807,6 +1875,13 @@ class Window(QMainWindow):
             if query is not self.pack_query:
                 return
             moved = self.moved
+            for grid in self.media_tabs.selections():
+                if not moved.keys().isdisjoint(grid.paths):
+                    grid.paths = [moved.get(path, path) for path in grid.paths]
+                    grid.cards.replace([
+                        dict(item, path=moved[item["path"]], title=Path(moved[item["path"]]).name)
+                        if item["path"] in moved else item for item in grid.cards.items
+                    ])
             self.moved = {}
             self.pack_query = None
             self.publishing_pack = False
@@ -1940,7 +2015,7 @@ class Window(QMainWindow):
         self.refresh()
 
     def selected(self):
-        item = self.grid.current()
+        item = self.active_grid().current()
         if not self.packing:
             self.preview.display(item, self.overlays.details(item["media"]) if item else ())
         self.update_preview_filters()
@@ -1959,7 +2034,7 @@ class Window(QMainWindow):
             self.details.clear()
 
     def update_preview_filters(self):
-        item = self.grid.current()
+        item = self.active_grid().current()
         if not item or self.preview.media != item["media"]:
             return
 
@@ -2090,8 +2165,10 @@ class Window(QMainWindow):
     def update_pack_action(self):
         count = sum(span.height() for span in self.grid.selectionModel().selection())
         self.select_none.setText(f"Select none ({count})")
-        self.pack_action.setEnabled(self.grid.selectionModel().hasSelection() and self.can_pack(
-            (Path(i.data(Qt.UserRole)["path"]) for i in self.grid.selectedIndexes()) if self.packing else ()
+        self.open_selection.setEnabled(count > 0)
+        grid = self.active_grid()
+        self.pack_action.setEnabled(grid.selectionModel().hasSelection() and self.can_pack(
+            (Path(i.data(Qt.UserRole)["path"]) for i in grid.selectedIndexes()) if self.packing else ()
         ))
 
     def can_pack(self, paths):
@@ -2167,7 +2244,8 @@ class Window(QMainWindow):
 
     def show_pack_dialog(self, folder_name="", paths=None, action=None):
         if paths is None:
-            paths = self.grid.cards.paths(self.grid.selectedIndexes())
+            grid = self.active_grid()
+            paths = grid.cards.paths(grid.selectedIndexes())
         if not paths or not self.can_pack(paths):
             return
         dialog = PackToFolderDialog(self, paths, self.scan_roots)
@@ -2293,28 +2371,29 @@ class Window(QMainWindow):
         )
 
     def media_menu(self, position):
-        index = self.grid.indexAt(position)
+        grid = self.active_grid()
+        index = grid.indexAt(position)
         if not index.isValid():
             return
-        selection = self.grid.selectionModel()
-        previous = self.grid.context_selection
-        cluster = index.data(Qt.UserRole).get("cluster_key") if self.grid.cluster_borders else None
+        selection = grid.selectionModel()
+        previous = grid.context_selection
+        cluster = index.data(Qt.UserRole).get("cluster_key") if grid.cluster_borders else None
         if cluster is not None and previous is None:
-            previous = set(self.grid.cards.paths(selection.selectedIndexes()))
-        self.grid.context_selection = None
+            previous = set(grid.cards.paths(selection.selectedIndexes()))
+        grid.context_selection = None
         if not selection.isSelected(index):
             selection.setCurrentIndex(index, QItemSelectionModel.ClearAndSelect)
         indexes = selection.selectedIndexes()
-        paths = list(map(str, self.grid.cards.paths(indexes)))
+        paths = list(map(str, grid.cards.paths(indexes)))
         title = "Delete Files" if len(paths) == 1 else f"Delete Files ({len(paths)})"
-        menu = QMenu(self.grid)
+        menu = QMenu(grid)
         menu.addAction(title, lambda: self.delete_files(paths)).setEnabled(not self.packing)
-        menu.addAction("Copy files", self.grid.copy_files)
+        menu.addAction("Copy files", grid.copy_files)
         menu.addAction("Copy file paths", lambda: QApplication.clipboard().setText("\n".join(paths)))
         menu.addAction(self.pack_action)
         if cluster is not None:
             self.add_cluster_menu(menu, cluster, previous)
-        self.add_grid_filters(menu, (self.grid.cards.items[i.row()] for i in indexes))
+        self.add_grid_filters(menu, (grid.cards.items[i.row()] for i in indexes))
         detect = QMenu("Detect…", menu)
         if not self.packing and self.labels.detector.count():
             detect.addAction("Labels", lambda: self.scan(
@@ -2339,10 +2418,11 @@ class Window(QMainWindow):
             "Reveal in File Explorer", lambda: Popen(["explorer.exe", "/select,", path])
         )
         menu.aboutToHide.connect(menu.deleteLater)
-        menu.popup(self.grid.viewport().mapToGlobal(position))
+        menu.popup(grid.viewport().mapToGlobal(position))
 
     def add_cluster_menu(self, menu, cluster, previous):
-        cards = self.grid.cards
+        grid = self.active_grid()
+        cards = grid.cards
         paths = [Path(item["path"]) for item in cards.items if item.get("cluster_key") == cluster]
         members = set(paths)
 
@@ -2358,7 +2438,7 @@ class Window(QMainWindow):
                     first = None
             if first is not None:
                 selection.select(cards.index(first), cards.index(len(cards.items) - 1))
-            self.grid.selectionModel().select(selection, QItemSelectionModel.ClearAndSelect)
+            grid.selectionModel().select(selection, QItemSelectionModel.ClearAndSelect)
 
         submenu = menu.addMenu("Cluster")
         submenu.addAction("Select", lambda: select(members))
@@ -2366,7 +2446,7 @@ class Window(QMainWindow):
         submenu.addAction("Remove from selection", lambda: select(previous - members))
         submenu.addAction("Include", lambda: self.groups.set_filters([cluster], False))
         submenu.addAction("Exclude", lambda: self.groups.set_filters([cluster], True))
-        submenu.addAction("Copy files", lambda: self.grid.copy_paths(paths))
+        submenu.addAction("Copy files", lambda: grid.copy_paths(paths))
         submenu.addAction("Copy file paths", lambda: QApplication.clipboard().setText("\n".join(map(str, paths))))
         submenu.addAction("Pack to Folder…", lambda: self.show_pack_dialog(paths=paths)).setEnabled(self.can_pack(paths))
 
@@ -2507,6 +2587,10 @@ class Window(QMainWindow):
         removed = set(paths)
         if self.delete_job is not None:
             self.recycle_candidates = [item for item in self.recycle_candidates if item["path"] not in removed]
+        for grid in self.media_tabs.selections():
+            if not removed.isdisjoint(grid.paths):
+                grid.paths = [path for path in grid.paths if path not in removed]
+                grid.cards.replace([item for item in grid.cards.items if item["path"] not in removed])
         self.recycled_visible.difference_update(removed)
 
     def delete_finished(self, path, remaining, media_id):
@@ -2724,7 +2808,7 @@ class Window(QMainWindow):
             )
 
     def nearest(self):
-        self.reference = self.grid.current()["media"]
+        self.reference = self.active_grid().current()["media"]
         self.refresh()
 
     def change_order(self):
@@ -2867,6 +2951,7 @@ class Window(QMainWindow):
         self.settings.setValue("frameQuality", self.frame_analysis.frame_quality.currentText())
 
     def save_profile(self):
+        self.settings.setValue("media/selectionTabs", self.media_tabs.serialize())
         self.settings.setValue("minimizeToTray", self.tray_action.isChecked())
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("dockState", self.saveState())

@@ -20,7 +20,7 @@ from .discovery import finish_discovery, record_batches
 from .jobs import NAMES, QueueJob, WorkItem
 from .pack import pack_file
 from .scan_process import ScanManager
-from .search import NO_IDENTITY, Batch, Library, face_tree
+from .search import NO_IDENTITY, Batch, Library, Query, face_tree
 
 
 def file_metadata(path, size_bytes, dimensions, media_id=None):
@@ -912,6 +912,7 @@ class Grouper(QObject):
 
 
 class Worker(QObject):
+    selection_items = Signal(object)
     files_removed = Signal(object)
     restore_progress = Signal(object, str, int, float)
     view_retargeted = Signal(object)
@@ -932,6 +933,17 @@ class Worker(QObject):
         self.dirty = False
         self.timer = QTimer(self, singleShot=True, interval=3000)
         self.timer.timeout.connect(self.group)
+
+    @Slot(object, object, float, int)
+    def restore_selections(self, database, paths, confidence, distance):
+        view = CatalogView(database)
+        view.face_confidence = confidence
+        view.set_scope(paths)
+        with view.db:
+            view.db.execute("BEGIN")
+            library = Library(view.db, distance)
+        view.db.close()
+        self.selection_items.emit({item["path"]: item for item in library.search(Query())})
 
     @Slot(object)
     def clear_skin_results(self, media):
