@@ -2117,7 +2117,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(selector.accessibleName(), "Thumbnail size")
         self.assertEqual(selector.toolTip(), "Thumbnail size")
         self.assertEqual(selector.currentText(), "Medium")
-        self.assertEqual([selector.itemText(i) for i in range(selector.count())], ["Small", "Medium", "Large"])
+        self.assertEqual([selector.itemText(i) for i in range(selector.count())], ["Tiny", "Small", "Medium", "Large", "XL"])
         self.assertGreater(selector.x(), w.display.x())
         item = grid.cards.items[0]
         matches = []
@@ -2136,7 +2136,7 @@ class SessionTest(unittest.TestCase):
             grid.setCurrentIndex(current)
             grid.scrollTo(current)
             medium = grid.columns
-            for size in ("Small", "Large", "Medium", "Large", "Small", "Medium"):
+            for size in ("Tiny", "Small", "Large", "XL", "Medium"):
                 _, row, top = grid.visible_anchor()
                 selector.setCurrentText(size)
                 rect = grid.visualRect(grid.cards.index(row))
@@ -2144,7 +2144,7 @@ class SessionTest(unittest.TestCase):
                 self.assertEqual(rect.top(), max(top, 1 - rect.height()))
                 if size == "Medium":
                     self.assertEqual(grid.columns, medium)
-                elif size == "Small":
+                elif size in ("Tiny", "Small"):
                     self.assertGreater(grid.columns, medium)
                 else:
                     self.assertLess(grid.columns, medium)
@@ -2158,6 +2158,28 @@ class SessionTest(unittest.TestCase):
         w.display.setCurrentText("Grid")
         self.assertEqual(selector.currentText(), "Large")
         w.open_selected_tab()
+        self.assertEqual(w.active_grid().target_width, grid.target_width)
+        tab = w.add_selection_tab("Review", [row["path"] for row in matches], matches)
+        w.media_tabs.setCurrentWidget(tab)
+        tab.pager.number.setValue(2)
+        for layout in ("Masonry", "Grid"):
+            w.display.setCurrentText(layout)
+            index = tab.cards.index(100)
+            tab.setCurrentIndex(index)
+            tab.scrollTo(index)
+            for size in ("Tiny", "XL"):
+                _, row, top = tab.visible_anchor()
+                selector.setCurrentText(size)
+                rect = tab.visualRect(tab.cards.index(row))
+                self.assertTrue(rect.intersects(tab.viewport().rect()))
+                self.assertEqual(rect.top(), max(top, 1 - rect.height()))
+                self.assertEqual(tab.selectedIndexes(), [index])
+                self.assertEqual(tab.pager.number.value(), 2)
+                tiles = [tab.visualRect(tab.cards.index(i)) for i in tab.rows_in(tab.viewport().rect())]
+                for i, tile in enumerate(tiles):
+                    self.assertGreaterEqual(tile.left(), 0)
+                    self.assertLess(tile.right(), tab.viewport().width())
+                    self.assertFalse(any(tile.intersects(other) for other in tiles[i+1:]))
         self.assertEqual(w.active_grid().target_width, grid.target_width)
         self.assertIs(w.latest_query, query)
         self.assertEqual(scans.count(), 0)
@@ -5577,19 +5599,16 @@ os._exit(9)
         from footagefinder.skin_tones import SECTIONS
 
         w = self.open_window([str(self.sample_library())])
-        for controls, views in (
-            (w.labels.thumbnails, [w.labels.list]),
-            (w.skin_tones.thumbnails, [v[0] for v in w.skin_tones.thumbnails.views]),
-            (w.cast_thumbnails, [w.cast]),
-        ):
+        for controls in (w.labels.thumbnails, w.skin_tones.thumbnails, w.cast_thumbnails, w.groups.thumbnails):
             combo = controls.thumbnail_size
-            self.assertEqual([combo.itemText(i) for i in range(combo.count())], ["Small", "Medium", "Large"])
+            self.assertEqual([combo.itemText(i) for i in range(combo.count())], ["Tiny", "Small", "Medium", "Large", "XL"])
             self.assertEqual(combo.currentText(), "Medium")
-            medium = [v.iconSize().width() for v in views]
-            combo.setCurrentText("Small")
-            self.assertTrue(all(v.iconSize().width() < n for v, n in zip(views, medium)))
-            combo.setCurrentText("Large")
-            self.assertTrue(all(v.iconSize().width() > n for v, n in zip(views, medium)))
+            for name, scale in zip(("Tiny", "Small", "Medium", "Large", "XL"), (0.4, 0.64, 1, 1.5, 2)):
+                combo.setCurrentText(name)
+                for view, icon, cell in controls.views:
+                    self.assertEqual(view.iconSize(), icon * scale)
+                    if cell.isValid():
+                        self.assertEqual(view.gridSize(), cell - icon + icon * scale)
         w.labels.set_index({"Zebra": {"count": 3, "thumb": None}, "Bird": {"count": 1, "thumb": None}})
         self.assertEqual(w.labels.model.keys, ["Bird", "Zebra"])
         w.labels.thumbnails.sort.setCurrentText("Matches")
@@ -5607,7 +5626,7 @@ os._exit(9)
 
     def test_filter_thumbnail_preferences_survive_restart(self):
         w = self.open_window([str(self.sample_library())])
-        choices = [("Small", "Matches"), ("Large", "Default"), ("Large", "Matches"), ("Small", "Default")]
+        choices = [("Tiny", "Matches"), ("Large", "Default"), ("XL", "Matches"), ("Small", "Default")]
 
         def selectors(window):
             return [window.cast_thumbnails, window.labels.thumbnails, window.skin_tones.thumbnails, window.hair]
@@ -5656,8 +5675,8 @@ os._exit(9)
         panel.sort.setCurrentText("Matches")
         self.assertEqual(panel.model.keys, ["1.80", "1"])
         widths = []
-        self.assertEqual(panel.thumbnail_size.count(), 3)
-        for name in ("Small", "Medium", "Large"):
+        self.assertEqual(panel.thumbnail_size.count(), 5)
+        for name in ("Tiny", "Small", "Medium", "Large", "XL"):
             panel.thumbnail_size.setCurrentText(name)
             widths.append(panel.list.gridSize().width())
             self.assertEqual(panel.decoration("1").availableSizes(), [panel.list.iconSize()])

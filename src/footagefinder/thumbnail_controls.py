@@ -3,7 +3,7 @@ from PySide6.QtWidgets import QComboBox, QFormLayout
 
 def thumbnail_size_selector():
     selector = QComboBox()
-    for label, scale in (("Small", 0.64), ("Medium", 1.0), ("Large", 1.5)):
+    for label, scale in (("Tiny", 0.4), ("Small", 0.64), ("Medium", 1.0), ("Large", 1.5), ("XL", 2.0)):
         selector.addItem(label, scale)
     selector.setCurrentText("Medium")
     return selector

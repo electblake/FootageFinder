@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.88.0] - 2027-01-01
+
+### Added
+
+- Added Tiny (40%) and XL (200%) thumbnail sizes to filter tabs, Media Library and selection tabs. Medium remains the default.
+
 ## [0.87.0] - 2027-01-01
 
 ### Added
