@@ -477,6 +477,8 @@ class Window(QMainWindow):
         self.sources.auto_labels.setChecked(self.preference("autoDetectLabels", False))
         self.sources.auto_poses.setChecked(self.preference("autoDetectPoses", False))
         self.sources.refresh_media.clicked.connect(self.load_media)
+        self.sources.stats_requested.connect(self.indexer.read_source_stats)
+        self.indexer.source_stats.connect(self.sources.catalog_stats)
         self.indexer.folder_totals.connect(self.sources.set_totals)
         self.indexer.folder_totals.connect(self.update_subdirs)
         self.indexer.disk_discovered.connect(self.sources.update_disk_counts)

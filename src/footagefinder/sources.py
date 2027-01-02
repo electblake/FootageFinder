@@ -2,12 +2,13 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from PySide6.QtCore import QItemSelectionModel, QRect, QSignalBlocker, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, QTimer, QItemSelectionModel, QRect, QSignalBlocker, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QDockWidget,
     QFileDialog,
     QFormLayout,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyleOptionHeader,
     QStyledItemDelegate,
+    QTableView,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -162,6 +164,9 @@ class FrameAnalysis(QDockWidget):
 
 class SourceFolders(QDockWidget):
     ENABLED, FOLDER, RECURSIVE, SUBDIRS, RESULTS, TOTAL, DISK, IMAGES = range(8)
+    stats_requested = Signal()
+    catalog_stats = Signal(object)
+    stats_changed = Signal(int)
     changed = Signal()
     recursive_changed = Signal()
     images_changed = Signal()
@@ -290,6 +295,9 @@ class SourceFolders(QDockWidget):
             checkbox.setChecked(parent.preference(f"sources/auto/{key}", False))
             self.auto_detectors[key] = checkbox
             layout.addWidget(checkbox)
+        self.manage = QPushButton("Manage Source Folders")
+        self.manage.clicked.connect(self.manage_folders)
+        dock_layout.addWidget(self.manage)
         self.remove_nested = QPushButton("Remove Nested Sources")
         self.remove_nested.setToolTip("Remove configured folders that have a parent in the source list. Parent settings are preserved.")
         self.remove_nested.clicked.connect(self.remove_nested_sources)
@@ -310,22 +318,35 @@ class SourceFolders(QDockWidget):
             self.split.restoreState(self.settings.value("sources/split"))
         self.remember_folders()
 
+    def manage_folders(self):
+        dialog = SourceManager(self)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.open()
+
     def remember_folders(self):
         self.history.update(map(Path, self.folders()))
         if self.settings is not None:
             self.settings.setValue("sources/history", sorted(map(str, self.history)))
 
     def refresh_history(self):
-        with QSignalBlocker(self.roots):
-            for item in list(self.all_rows()):
-                if item.data(self.FOLDER, Qt.UserRole):
-                    self.roots.takeTopLevelItem(self.roots.indexOfTopLevelItem(item))
-            if not self.show_all.isChecked():
-                return
-            historical = self.history.copy()
+        existing = {Path(item.text(self.FOLDER)): item for item in self.all_rows()
+                    if item.data(self.FOLDER, Qt.UserRole)}
+        historical = set()
+        if self.show_all.isChecked():
+            historical.update(self.history)
             if self.TOTAL in self.counts:
                 historical.update(self.counts[self.TOTAL][0])
-            for path in sorted(historical - set(map(Path, self.folders()))):
+            historical.difference_update(map(Path, self.folders()))
+        removed = existing.keys() - historical
+        added = historical - existing.keys()
+        if not (added or removed):
+            return
+        with QSignalBlocker(self.roots):
+            sorting = self.roots.isSortingEnabled()
+            self.roots.setSortingEnabled(False)
+            for path in removed:
+                self.roots.takeTopLevelItem(self.roots.indexOfTopLevelItem(existing[path]))
+            for path in sorted(added):
                 item = self.insert_folder(str(path), False, False)
                 item.setData(self.FOLDER, Qt.UserRole, True)
                 for column in (self.RECURSIVE, self.SUBDIRS):
@@ -335,6 +356,7 @@ class SourceFolders(QDockWidget):
                 item.setFont(self.FOLDER, font)
                 origin = "Previous source" if path in self.history else "Indexed containing folder"
                 item.setToolTip(self.FOLDER, f"{origin}\n{path}")
+            self.roots.setSortingEnabled(sorting)
 
     def open_source(self, item, column):
         if column == self.FOLDER:
@@ -394,17 +416,19 @@ class SourceFolders(QDockWidget):
         return (item for item in self.source_items() if not item.isHidden())
 
     def set_count(self, item, column, folder, recursive):
+        item.setData(column, Qt.DisplayRole, self.count_for(column, folder, recursive))
+
+    def count_for(self, column, folder, recursive):
         if column == self.DISK and not (
             (folder in self.disk_scopes and (not recursive or self.disk_scopes[folder]))
             or any(self.disk_scopes.get(parent) for parent in folder.parents)
         ):
-            item.setData(column, Qt.DisplayRole, None)
-            return
+            return None
         count = 0
         if column in self.counts:
             direct, tree = self.counts[column]
             count = (tree if recursive else direct)[folder]
-        item.setData(column, Qt.DisplayRole, count)
+        return count
 
     def set_count_mode(self, mode):
         self.roots.percentage = mode == "Percentage"
@@ -460,6 +484,8 @@ class SourceFolders(QDockWidget):
                 folder = Path(item.text(self.FOLDER)).absolute()
                 self.set_count(item, column, folder, item.checkState(self.RECURSIVE) == Qt.Checked)
 
+        self.stats_changed.emit(column)
+
     def source_items(self):
         return (item for item in self.all_rows() if not item.data(self.FOLDER, Qt.UserRole))
 
@@ -505,6 +531,9 @@ class SourceFolders(QDockWidget):
 
     def remove_folder(self):
         selected = [item for item in self.roots.selectedItems() if not item.data(self.FOLDER, Qt.UserRole)]
+        self.remove_rows(selected)
+
+    def remove_rows(self, selected):
         for item in selected:
             self.roots.takeTopLevelItem(self.roots.indexOfTopLevelItem(item))
         if selected:
@@ -541,8 +570,11 @@ class SourceFolders(QDockWidget):
         self.purge_requested.emit(roots)
 
     def set_all_sources(self, state):
+        self.set_enabled_rows(list(self.visible_sources()), state)
+
+    def set_enabled_rows(self, rows, state):
         with QSignalBlocker(self.roots):
-            for item in list(self.visible_sources()):
+            for item in rows:
                 item.setCheckState(self.ENABLED, state)
         self.changed.emit()
 
@@ -566,6 +598,10 @@ class SourceFolders(QDockWidget):
                 self.video_only.discard(path)
             else:
                 self.video_only.add(path)
+        self.save_images(rows)
+
+    def save_images(self, rows):
+        self.stats_changed.emit(self.IMAGES)
         if self.settings is not None:
             self.settings.setValue("sources/videoOnly", sorted(map(str, self.video_only)))
         if any(row.checkState(self.ENABLED) == Qt.Checked for row in rows):
@@ -573,37 +609,219 @@ class SourceFolders(QDockWidget):
 
     def folder_menu(self, position):
         item = self.roots.itemAt(position)
-        menu = QMenu(self.roots)
+        if item is not None and not item.isSelected():
+            self.roots.setCurrentItem(item, self.FOLDER, QItemSelectionModel.ClearAndSelect)
+        selected = self.roots.selectedItems() if item is not None else []
+        paths = [Path(row.text(self.FOLDER)).absolute() for row in selected]
+        self.show_folder_menu(self.roots, position, paths, list(self.visible_sources()), self.search.text())
+
+    def show_folder_menu(self, view, position, paths, visible, search):
+        menu = QMenu(view)
         menu.addAction("Add folder...", self.add_folder)
-        states = {row.checkState(self.ENABLED) for row in self.visible_sources()}
-        scope = "matching" if self.search.text() else "All"
-        enable = menu.addAction(f"Enable {scope}", lambda: self.set_all_sources(Qt.Checked))
-        disable = menu.addAction(f"Disable {scope}", lambda: self.set_all_sources(Qt.Unchecked))
-        enable.setEnabled(Qt.Unchecked in states)
-        disable.setEnabled(Qt.Checked in states)
-        if item is not None:
-            if not item.isSelected():
-                self.roots.setCurrentItem(item, self.FOLDER, QItemSelectionModel.ClearAndSelect)
-            roots = {Path(row.text(self.FOLDER)).absolute(): row.checkState(self.RECURSIVE) == Qt.Checked
-                     for row in self.roots.selectedItems()}
-            paths = list(roots)
+        states = {row.checkState(self.ENABLED) for row in visible}
+        scope = "matching" if search else "All"
+        for verb, state in (("Enable", Qt.Checked), ("Disable", Qt.Unchecked)):
+            action = menu.addAction(f"{verb} {scope}", lambda checked=False, state=state:
+                                    self.set_enabled_rows(visible, state))
+            action.setEnabled(any(current != state for current in states))
+        if paths:
+            by_path = {Path(row.text(self.FOLDER)).absolute(): row for row in self.all_rows()}
+            rows = [by_path[path] for path in paths if path in by_path and not by_path[path].data(self.FOLDER, Qt.UserRole)]
+            roots = {path: path in by_path and by_path[path].checkState(self.RECURSIVE) == Qt.Checked for path in paths}
             add_folder_actions(menu, paths)
             rescan = menu.addAction("Rescan", lambda: self.rescan_requested.emit(roots))
             rescan.setEnabled(self.refresh_media.isEnabled())
-            rows = [row for row in self.roots.selectedItems() if not row.data(self.FOLDER, Qt.UserRole)]
-            selected = self.roots.selectedItems()
-            for column, targets in ((self.RECURSIVE, rows), (self.IMAGES, selected), (self.SUBDIRS, rows)):
+            for column in (self.RECURSIVE, self.IMAGES, self.SUBDIRS):
                 label = self.roots.headerItem().text(column)
                 for verb, state in (("Enable", Qt.Checked), ("Disable", Qt.Unchecked)):
                     action = menu.addAction(f"{verb} {label}")
-                    action.triggered.connect(
-                        lambda checked=False, targets=targets, column=column, state=state:
-                        self.set_folder_option(targets, column, state)
-                    )
-                    action.setEnabled(any(row.checkState(column) != state for row in targets))
-            if not item.data(self.FOLDER, Qt.UserRole):
-                menu.addAction("Remove from list", self.remove_folder)
+                    if column == self.IMAGES:
+                        action.triggered.connect(lambda checked=False, state=state: self.set_image_paths(paths, state))
+                        action.setEnabled(any((path not in self.video_only) != (state == Qt.Checked) for path in paths))
+                    else:
+                        action.triggered.connect(lambda checked=False, column=column, state=state:
+                                                 self.set_folder_option(rows, column, state))
+                        action.setEnabled(any(row.checkState(column) != state for row in rows))
+            if rows:
+                menu.addAction("Remove from list", lambda: self.remove_rows(rows))
             purge = menu.addAction("Remove from database…", lambda: self.confirm_purge(paths))
             purge.setEnabled(not self.parentWidget().scanning and self.parentWidget().restore_job is None)
         menu.aboutToHide.connect(menu.deleteLater)
-        menu.popup(self.roots.viewport().mapToGlobal(position))
+        menu.popup(view.viewport().mapToGlobal(position))
+
+    def set_image_paths(self, paths, state):
+        selected = set(paths)
+        if state == Qt.Checked:
+            self.video_only.difference_update(selected)
+        else:
+            self.video_only.update(selected)
+        rows = [row for row in self.all_rows() if Path(row.text(self.FOLDER)).absolute() in selected]
+        with QSignalBlocker(self.roots):
+            for row in rows:
+                row.setCheckState(self.IMAGES, state)
+        self.save_images(rows)
+
+
+class ManagedFolders(QAbstractTableModel):
+    def __init__(self, panel, parent):
+        super().__init__(parent)
+        self.panel = panel
+        self.paths = []
+        self.totals = None
+        self.request_timer = QTimer(self, singleShot=True, interval=500)
+        self.reading_stats = False
+        self.stats_due = False
+        self.request_timer.timeout.connect(self.request_stats)
+        panel.catalog_stats.connect(self.set_totals)
+        self.reload()
+        self.request_stats()
+        for signal in (panel.changed, panel.recursive_changed, panel.subdirs_changed, panel.purge_requested):
+            signal.connect(self.reload)
+        panel.stats_changed.connect(self.update_stats)
+
+    def reload(self):
+        panel = self.panel
+        configured = {Path(row.text(panel.FOLDER)).absolute(): row for row in panel.source_items()}
+        folders = configured.keys() | panel.history
+        if self.totals is not None:
+            folders.update(self.totals[0])
+        self.configured = configured
+        if len(folders) != len(self.paths) or not folders.issuperset(self.paths):
+            self.beginResetModel()
+            self.paths = sorted(folders)
+            self.endResetModel()
+        elif self.paths:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self.paths)-1, self.columnCount()-1))
+
+    def request_stats(self):
+        if self.reading_stats:
+            self.stats_due = True
+        else:
+            self.reading_stats = True
+            self.panel.stats_requested.emit()
+
+    def set_totals(self, totals):
+        self.reading_stats = False
+        self.totals = totals
+        self.reload()
+        if self.stats_due:
+            self.stats_due = False
+            self.request_timer.start()
+
+    def update_stats(self, column):
+        if column == self.panel.TOTAL:
+            self.request_timer.start()
+        elif self.paths:
+            self.dataChanged.emit(self.index(0, column), self.index(len(self.paths)-1, column))
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.paths)
+
+    def columnCount(self, parent=QModelIndex()):
+        return self.panel.roots.columnCount()
+
+    def headerData(self, section, orientation, role):
+        if orientation == Qt.Horizontal and role in (Qt.DisplayRole, Qt.ToolTipRole):
+            return self.panel.roots.headerItem().data(section, role)
+        return super().headerData(section, orientation, role)
+
+    def data(self, index, role):
+        panel = self.panel
+        path = self.paths[index.row()]
+        column = index.column()
+        if column == panel.FOLDER and role in (Qt.DisplayRole, Qt.ToolTipRole):
+            return str(path)
+        row = self.configured.get(path)
+        if column == panel.ENABLED:
+            state = row.checkState(column) if row is not None else Qt.Unchecked
+            if role == Qt.CheckStateRole:
+                return state
+            if role == Qt.UserRole:
+                return state.value
+        if column == panel.FOLDER and role == Qt.UserRole:
+            return str(path).casefold()
+        if role in (Qt.DisplayRole, Qt.UserRole):
+            if column in (panel.RESULTS, panel.TOTAL, panel.DISK):
+                recursive = row is not None and row.checkState(panel.RECURSIVE) == Qt.Checked
+                if column == panel.TOTAL:
+                    return self.totals[int(recursive)][path] if self.totals is not None else None
+                return panel.count_for(column, path, recursive)
+            if column == panel.IMAGES:
+                return "☐" if path in panel.video_only else "✓"
+            if row is not None:
+                return row.text(column)
+
+    def flags(self, index):
+        flags = super().flags(index)
+        if index.column() == self.panel.ENABLED:
+            flags |= Qt.ItemIsUserCheckable
+        return flags
+
+    def setData(self, index, value, role):
+        if index.column() != self.panel.ENABLED or role != Qt.CheckStateRole:
+            return False
+        path = self.paths[index.row()]
+        row = self.configured.get(path)
+        if row is None:
+            self.panel.add_folders([path])
+        else:
+            row.setCheckState(index.column(), Qt.CheckState(value))
+        return True
+
+
+class SourceManager(QDialog):
+    def __init__(self, panel):
+        super().__init__(panel)
+        self.panel = panel
+        self.setWindowTitle("Manage Source Folders")
+        self.resize(1000, 600)
+        layout = QVBoxLayout(self)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(panel.search.placeholderText())
+        self.search.setClearButtonEnabled(True)
+        layout.addWidget(self.search)
+        self.model = ManagedFolders(panel, self)
+        self.proxy = QSortFilterProxyModel(self)
+        self.proxy.setSourceModel(self.model)
+        self.proxy.setSortRole(Qt.UserRole)
+        self.proxy.setFilterKeyColumn(panel.FOLDER)
+        self.proxy.setFilterCaseSensitivity(Qt.CaseInsensitive)
+        self.search.textChanged.connect(self.proxy.setFilterFixedString)
+        self.table = QTableView()
+        self.table.setModel(self.proxy)
+        self.table.setWordWrap(False)
+        self.table.verticalHeader().hide()
+        self.table.setSelectionBehavior(QTableView.SelectRows)
+        self.table.setSelectionMode(QTableView.ExtendedSelection)
+        self.table.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)
+        self.table.setSortingEnabled(True)
+        self.table.horizontalHeader().setSectionResizeMode(panel.FOLDER, QHeaderView.Stretch)
+        for column in range(self.model.columnCount()):
+            if column != panel.FOLDER:
+                self.table.setColumnWidth(column, max(50, self.table.horizontalHeader().sectionSizeHint(column)))
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self.folder_menu)
+        self.table.doubleClicked.connect(self.open_source)
+        layout.addWidget(self.table)
+        self.remove_nested = QPushButton(panel.remove_nested.text())
+        self.remove_nested.clicked.connect(panel.remove_nested_sources)
+        layout.addWidget(self.remove_nested)
+
+    def path_at(self, index):
+        return self.model.paths[self.proxy.mapToSource(index).row()]
+
+    def open_source(self, index):
+        if index.column() == self.panel.FOLDER:
+            open_folder(self.path_at(index))
+
+    def folder_menu(self, position):
+        index = self.table.indexAt(position)
+        selection = self.table.selectionModel()
+        paths = []
+        if index.isValid():
+            if not selection.isSelected(index):
+                selection.setCurrentIndex(index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+            paths = [self.path_at(row) for row in selection.selectedRows()]
+        term = self.search.text().casefold()
+        visible = [row for path, row in self.model.configured.items() if term in str(path).casefold()]
+        self.panel.show_folder_menu(self.table, position, paths, visible, term)

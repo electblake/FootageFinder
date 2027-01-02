@@ -1585,6 +1585,63 @@ class SessionTest(unittest.TestCase):
         self.assertNotIn(original / "unscanned.png", indexed)
         self.assertEqual({Path(item["path"]) for item in w.grid.cards.items}, indexed - {hidden / "new.png"})
 
+    def test_manage_source_folders_bulk_actions_and_catalog_counts(self):
+        from footagefinder.sources import SourceManager
+
+        source = self.sample_library()
+        child = source / "nested"
+        child.mkdir()
+        other = source.parent / "outside"
+        db = Catalog(self.config).db
+        self.addCleanup(db.close)
+        with db:
+            db.executemany("INSERT INTO files VALUES(?,0,0,1)",
+                           [(str(other / f"{i}.jpg"),) for i in range(2)])
+            db.executemany("INSERT INTO files VALUES(?,0,0,1)",
+                           ((str(other / str(i) / "sample.jpg"),) for i in range(10000)))
+        w = self.open_window([str(source), str(child)], refresh=False)
+        panel = w.sources
+        panel.history.add(other / "previous")
+        changed = QSignalSpy(panel.changed)
+        restore = QSignalSpy(w.restoreRequested)
+        panel.manage.click()
+        manager = panel.findChild(SourceManager)
+        self.wait_for(lambda: manager.proxy.rowCount() == 10004)
+        self.assertEqual(panel.roots.topLevelItemCount(), 2)
+        manager.search.setText("OUTSIDE")
+        self.assertEqual(manager.proxy.rowCount(), 10002)
+        first = manager.proxy.index(0, panel.FOLDER)
+        self.assertEqual(first.data(), str(other))
+        self.assertEqual(first.siblingAtColumn(panel.TOTAL).data(), 2)
+        self.assertEqual(first.siblingAtColumn(panel.RESULTS).data(), 0)
+        self.assertEqual((changed.count(), restore.count()), (0, 0))
+        self.assertFalse(panel.show_all.isChecked())
+
+        def trigger(action):
+            manager.folder_menu(manager.table.visualRect(manager.table.currentIndex()).center())
+            menu = self.app.activePopupWidget()
+            next(a for a in menu.actions() if a.text() == action).trigger()
+            menu.close()
+
+        manager.table.setCurrentIndex(first)
+        with patch("footagefinder.sources.QMessageBox.question", return_value=QMessageBox.Yes):
+            trigger("Remove from database…")
+        self.wait_for(lambda: w.restore_job is None and manager.proxy.rowCount() == 0)
+        self.assertEqual(db.execute("SELECT count(*) FROM files").fetchone()[0], 3)
+        manager.search.clear()
+        manager.table.selectAll()
+        trigger("Disable Images")
+        self.assertTrue({source, child} <= panel.video_only)
+        manager.remove_nested.click()
+        self.assertEqual(panel.folders(), [str(source)])
+        self.wait_for(lambda: w.restore_job is None)
+        manager.table.selectAll()
+        trigger("Remove from list")
+        self.assertEqual(panel.folders(), [])
+        self.assertEqual(db.execute("SELECT count(*) FROM files").fetchone()[0], 3)
+        self.assertEqual(changed.count(), 2)
+        manager.close()
+
     def test_remove_nested_sources(self):
         self.use_local_tasks()
         parent = self.sample_library()
@@ -4788,7 +4845,7 @@ os._exit(9)
             ]
             self.assertEqual(w.sources.refresh_media.text(), "Refresh Media")
             self.assertEqual(w.dockWidgetArea(w.sources), Qt.LeftDockWidgetArea)
-            self.assertEqual(w.sources.findChildren(QPushButton), [w.sources.remove_nested, w.sources.refresh_media, w.sources.stop])
+            self.assertEqual(w.sources.findChildren(QPushButton), [w.sources.manage, w.sources.remove_nested, w.sources.refresh_media, w.sources.stop])
             self.assertFalse(w.sources.stop.isEnabled())
             source_layout = w.sources.widget().layout()
             self.assertIs(source_layout.itemAt(source_layout.count() - 3).widget(), w.sources.remove_nested)

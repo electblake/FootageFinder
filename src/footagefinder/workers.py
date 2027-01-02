@@ -112,7 +112,9 @@ class PackCatalog(QObject):
 
 
 class Indexer(QObject):
+    source_stats = Signal(object)
     folder_totals = Signal(object)
+
     disk_discovered = Signal(object, object)
     reuse_view = Signal(object)
     view_changed = Signal(object)
@@ -196,6 +198,19 @@ class Indexer(QObject):
     def open_catalog(self):
         if self.catalog is None:
             self.catalog = Catalog(self.data, in_memory=self.in_memory)
+
+    @Slot()
+    def read_source_stats(self):
+        self.open_catalog()
+        direct = Counter(dirname(path) for path, in self.catalog.db.execute("SELECT path FROM files"))
+        counts = Counter()
+        for folder, count in direct.items():
+            counts[Path(folder)] += count
+        tree = counts.copy()
+        for folder, count in counts.items():
+            for parent in folder.parents:
+                tree[parent] += count
+        self.source_stats.emit((counts, tree))
 
     @Slot(str)
     def clear_memory(self, resource):

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.91.0] - 2027-01-02
+
+### Added
+
+- Added **Manage Source Folders** above **Remove Nested Sources**. Search and sort configured, historical, and indexed folders, inspect their Display, Scan, and Disk counts, and run bulk actions without loading those folders into the media grid.
+
+### Changed
+
+- Updated **Show all sources** to retain existing folder rows and their selections when counts refresh.
+
 ## [0.90.1] - 2027-01-02
 
 ### Fixed
