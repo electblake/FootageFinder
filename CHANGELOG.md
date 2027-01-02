@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.94.0] - 2027-01-02
+
+### Changed
+
+- Media refresh shows which item is being indexed, the current operation, and measured bytes or frames when available. Completed-file counts advance within each batch. If progress stalls, Activity shows how long it has been waiting and clears the ETA.
+- Media refresh uses run-local item numbers in Activity and copied diagnostics. Slow items, skips and failures can be traced without exposing media filenames or source folders.
+
 ## [0.93.0] - 2027-01-02
 
 ### Added

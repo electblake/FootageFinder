@@ -31,23 +31,40 @@ from .scan_process import ScanManager
 from .search import NO_IDENTITY, Batch, FaceGroups, Library, Query, face_tree
 
 
-def file_metadata(path, size_bytes, dimensions, media_id=None):
-    fields = {"size_bytes": size_bytes, "ext": path.suffix.lower()}
-    if dimensions is not None:
-        fields["dimensions"] = f"{dimensions[0]}x{dimensions[1]}"
-    if media_id is not None:
-        fields["media_id"] = media_id
-    return fields
+class IndexWatch:
+    """The indexer publishes immutable readings. The UI can read them while SQLite or a worker is busy."""
+    def __init__(self, tasks, items):
+        self.tasks = tasks
+        self.items = items
+        self.outcomes = {}
+        self.slow = {}
+        self.started = {}
+        self.reading = None
+        self.next_poll = 0
+        self.tasks.watch_paths(list(items))
 
+    def enter(self, path, stage, worker=True):
+        self.path = path
+        self.stage = stage
+        self.worker = worker and stage in ("Hashing media", "Reading video", "Sampling video")
+        item, size = self.items[path]
+        now = monotonic()
+        self.started.setdefault(item, now)
+        self.reading = item, stage, 0, size, now
+        self.next_poll = 0
 
-def compact_reason(reason, path):
-    for name in (str(path), path.as_posix()):
-        reason = reason.replace(repr(name), repr(path.name)).replace(name, path.name)
-    return reason
-
-
-def log_fields(fields):
-    return " ".join(f"{key}={value}" for key, value in fields.items())
+    def observe(self):
+        now = monotonic()
+        if self.worker and now >= self.next_poll:
+            self.next_poll = now + .25
+            measured = self.tasks.index_reading(self.path)
+            if measured is not None:
+                stage, done = measured
+                item, size = self.items[self.path]
+                if stage != self.stage and not (self.stage == "Hashing media" and stage == "Demuxing video"):
+                    return
+                if (stage, done) != self.reading[1:3]:
+                    self.reading = item, stage, done, size, now
 
 
 @dataclass(frozen=True)
@@ -139,9 +156,10 @@ class Indexer(QObject):
     queues_started = Signal(object, object)
     queue_finished = Signal(object, object)
     queue_progress = Signal(object, object, int, int, float)
-    file_failed = Signal(object, object, str, str)
-    no_video = Signal(object, object, str)
-    scan_phase = Signal(object, str, str)
+    index_started = Signal(object, object, str)
+    index_finished = Signal(object, object)
+    file_failed = Signal(object, int, str)
+    no_video = Signal(object, int)
     scan_problem = Signal(object, str)
     scan_detail = Signal(object, str)
     deleted = Signal(str, int, object)
@@ -185,6 +203,7 @@ class Indexer(QObject):
         if self.pool is not None:
             self.pool.shutdown(wait=False, cancel_futures=True)
             self.pool = None
+            self.catalog.index_watch = None
             self.detections.close()
         if self.manager is not None:
             if complete:
@@ -252,6 +271,7 @@ class Indexer(QObject):
         self.pack_targets.clear()
         self.scan_media = {}
         self.refresh_done = 0
+        self.item_numbers = {}
         self.discovering = False
         self.checkpoint_roots = ()
         self.folder_work = Counter()
@@ -472,6 +492,9 @@ class Indexer(QObject):
         absent = {path for files in known.values() for path in files.values()}
         return eligible, [path for path in checked if path in absent]
 
+    def item_number(self, path):
+        return self.item_numbers.setdefault(path, len(self.item_numbers) + 1)
+
     def orientation_matches(self, paths, stop, dimensions):
         matches = {}
         deferred_indexed = []
@@ -482,11 +505,10 @@ class Indexer(QObject):
         for done, (path, size, error) in enumerate(results, 1):
             if error or size is None:
                 self.unindexed_count += 1
-                metadata = log_fields(file_metadata(path, paths[path].st_size, size, self.scan_media.get(path)))
                 if error:
-                    self.file_failed.emit(stop, path, error, metadata)
+                    self.file_failed.emit(stop, self.item_number(path), "Unreadable media")
                 else:
-                    self.no_video.emit(stop, path, metadata)
+                    self.no_video.emit(stop, self.item_number(path))
             elif (size[0] < size[1]) == (self.orientation == "Portrait"):
                 matches[path] = paths[path]
                 dimensions[path] = size
@@ -620,12 +642,8 @@ class Indexer(QObject):
         if stop is not self.stop:
             return
         def report_failure(exc_type, error, traceback):
-            reason = str(error)
-            if isinstance(error, OSError):
-                for name in (error.filename, error.filename2):
-                    if name:
-                        reason = compact_reason(reason, Path(name))
-            self.scan_problem.emit(stop, f"{exc_type.__name__}: {reason}")
+            if exc_type is not None:
+                self.scan_problem.emit(stop, f"Scan failed ({exc_type.__name__})")
             self.processing = False
             self.released.emit(stop)
 
@@ -706,9 +724,7 @@ class Indexer(QObject):
     def pump(self, stop):
         self.detections.pump()
         for name, item, reason in self.detections.skipped:
-            message = f"Skipped {name} at {item.seconds:g}s for {item.path.name}"
-            self.scan_problem.emit(stop, f"{message}: {compact_reason(reason, item.path)}")
-            self.scan_detail.emit(stop, f"{message} media_id={item.media}: {compact_reason(reason, item.path)}")
+            self.scan_problem.emit(stop, f"Skipped {name} for item {self.item_number(item.path)} (analysis failed)")
         self.detections.skipped.clear()
         for queue in self.queues.values():
             counts = queue.offset, queue.total
@@ -728,50 +744,35 @@ class Indexer(QObject):
             if self.request.missing_only:
                 kinds = {path.suffix.lower() in VIDEOS for path in paths}
                 phase = {True: "Indexing videos", False: "Indexing images"}[kinds.pop()] if len(kinds) == 1 else "Indexing media"
-                self.scan_phase.emit(stop, phase, paths[0].name)
-            first = len(self.paths) + self.unindexed_count + 1
-            batch = []
-            for path in paths:
-                stamp, dimensions = self.pending[path]
-                fields = file_metadata(path, stamp.st_size, dimensions, self.scan_media.get(path))
-                batch.append(dict(filename=path.name, **fields))
-            self.scan_detail.emit(stop, f"index start files={first}-{first + len(paths) - 1}/{self.total} "
-                                        f"media={json.dumps(batch, ensure_ascii=False)}")
+                items = {path: (self.item_number(path), self.pending[path][0].st_size) for path in paths}
+                watch = self.catalog.index_watch = IndexWatch(self.catalog.tasks, items)
+                watch.enter(paths[0], "Reading file info")
+                self.index_started.emit(stop, watch, phase)
             files = self.catalog.prefetch(paths, pool, stop)
-            self.catalog.prepare(files, pool, stop, self.frame_count)
-            for file in files:
+            for file in self.catalog.prepared(files, pool, stop, self.frame_count):
                 if stop.is_set():
                     break
-                position = len(self.paths) + self.unindexed_count + 1
-                started = monotonic()
+                if self.request.missing_only:
+                    watch.enter(file.path, "Writing catalog", worker=False)
                 changed = self.catalog.index(file, self.frame_count, stop, self.detections, pool)
                 if not stop.is_set():
                     self.pump(stop)
-                index_ms = (monotonic() - started) * 1000
-                stamp, planned_dimensions = self.pending[file.path]
-                dimensions = file.dimensions
-                if dimensions is None and file.key[1:] == (stamp.st_size, stamp.st_mtime_ns):
-                    dimensions = planned_dimensions
-                media_id = file.media_id if file.media_id is not None else self.scan_media.get(file.path)
-                metadata = log_fields(file_metadata(file.path, file.key[1], dimensions, media_id))
                 if file.error or file.no_video:
                     del self.pending[file.path]
                     self.unindexed_count += 1
                     self.refresh_done += 1
+                    number = self.item_number(file.path)
                     if file.no_video:
-                        self.no_video.emit(stop, file.path, metadata)
+                        self.no_video.emit(stop, number)
                     else:
-                        reason = compact_reason(file.error, file.duplicate.path) if file.duplicate else file.error
-                        self.file_failed.emit(stop, file.path, reason, metadata)
+                        self.file_failed.emit(stop, number, "Unreadable media")
+                    if self.request.missing_only:
+                        watch.outcomes[number] = "skipped" if file.no_video else "failed"
+                        self.report_index_progress(stop)
                     if file.path in self.waiting:
                         self.waiting.remove(file.path)
                         self.snapshot()
                     continue
-                result = "updated" if changed else "interrupted" if stop.is_set() else "reused"
-                self.scan_detail.emit(
-                    stop, f"index file={position}/{self.total} result={result} "
-                    f"index_ms={index_ms:.2f} {metadata} filename={file.path.name}"
-                )
                 if stop.is_set() and not changed:
                     break
                 del self.pending[file.path]
@@ -781,7 +782,12 @@ class Indexer(QObject):
                 self.completed.append(file.path)
                 if file.indexed:
                     self.updated.add(file.path)
+                if self.request.missing_only:
+                    watch.outcomes[self.item_number(file.path)] = "updated" if changed else "reused"
+                    self.report_index_progress(stop)
             if self.request.missing_only:
+                self.catalog.index_watch = None
+                self.index_finished.emit(stop, watch)
                 completed_folders = {}
                 for path in paths:
                     if path not in self.pending:
@@ -830,6 +836,11 @@ class Indexer(QObject):
             self.progress.emit(stop, processed, self.total, len(self.updated), self.refresh_done, monotonic())
             self.last_processed = processed
             self.last_updated = len(self.updated)
+
+    def report_index_progress(self, stop):
+        self.last_processed = len(self.paths) + self.unindexed_count
+        self.last_updated = len(self.updated)
+        self.progress.emit(stop, self.last_processed, self.total, self.last_updated, self.refresh_done, monotonic())
 
     def record_pack(self, item, outcome, media):
         source, target = item.source, item.target

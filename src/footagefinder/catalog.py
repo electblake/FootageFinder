@@ -262,11 +262,13 @@ def segment_frame(video, stream, index, count, keyframes):
     return selected, seconds
 
 
-def scan_result(job, stop):
+def scan_result(job, stop, observe=None):
     # Return control to the indexer so it can terminate the entire scan process.
     while not job.done():
         if stop.is_set():
             return
+        if observe is not None:
+            observe()
         wait([job], timeout=0.04)
     return job.result()
 
@@ -365,10 +367,14 @@ def hash_remaining(source, hasher, stop, update):
     return hasher.digest()
 
 
-def file_digest(path, stop):
+def file_digest(path, stop, progress=None):
     with path.open("rb") as source:
         hasher = sha256()
-        return hash_remaining(source, hasher, stop, hasher.update)
+        def update(data):
+            hasher.update(data)
+            if progress is not None:
+                progress(source.tell())
+        return hash_remaining(source, hasher, stop, update)
 
 
 def image_preview(path, need_pixels):
@@ -383,7 +389,8 @@ def image_preview(path, need_pixels):
 class HashingReader:
     """Hash sequential demux reads once, ignoring repeated reads and distant probes."""
 
-    def __init__(self, source):
+    def __init__(self, source, progress=None):
+        self.progress = progress
         self.source = source
         self.name = source.name
         self.seek = source.seek
@@ -397,6 +404,8 @@ class HashingReader:
         self.hasher.update(data)
         self.hash_seconds += perf_counter() - started
         self.hashed += len(data)
+        if self.progress is not None:
+            self.progress(self.hashed)
 
     def read(self, size):
         offset = self.tell()
@@ -415,7 +424,7 @@ class HashingReader:
         return hash_remaining(self.source, self.hasher, stop, self.update)
 
 
-def video_encoding(path, stop):
+def video_encoding(path, stop, progress=None):
     with av.open(str(path) if isinstance(path, Path) else path) as video:
         if not video.streams.video:
             return None
@@ -426,6 +435,8 @@ def video_encoding(path, stop):
             if stop.is_set():
                 return
             size += packet.size
+            if progress is not None:
+                progress(size)
             if packet.is_keyframe:
                 keyframes.append((packet.pts, packet.dts))
         duration = float(duration_ticks(video, stream) * stream.time_base)
@@ -769,10 +780,18 @@ class CatalogView:
 class Catalog(CatalogView):
     """Owned by one worker thread. Each face result commits with its frame marker."""
 
+
+    def media_result(self, job, stop, path, stage):
+        if self.index_watch is None:
+            return scan_result(job, stop)
+        self.index_watch.enter(path, stage)
+        return scan_result(job, stop, self.index_watch.observe)
+
     def __init__(self, data=DATA, *, in_memory=False):
         if not in_memory:
             data.mkdir(parents=True, exist_ok=True)
         self.data = data
+        self.index_watch = None
         self.tasks = ScanTasks(data)
         self.feature_seconds = 0.0
         self.frame_quality = DEFAULT_FRAME_QUALITY
@@ -1021,11 +1040,13 @@ class Catalog(CatalogView):
         vectors = []
         job = file.analysis
         for indices in batched(range(count), 4):
-            samples = scan_result(job, stop)
+            samples = self.media_result(job, stop, file.path, "Sampling video")
             if stop.is_set():
                 return False
             if indices[-1] + 1 < count:
                 job = pool.submit(self.tasks.next_samples, file.path)
+            if self.index_watch is not None:
+                self.index_watch.enter(file.path, "Writing catalog", worker=False)
             segments = []
             for index, (frame_size, seconds, blob, duration) in zip(indices, samples, strict=True):
                 file.dimensions = frame_size
@@ -1119,7 +1140,7 @@ class Catalog(CatalogView):
         files = []
         stats = {path: pool.submit(self.tasks.stat, path) for path in paths}
         for path in paths:
-            stat = scan_result(stats[path], stop)
+            stat = self.media_result(stats[path], stop, path, "Reading file info")
             if stop.is_set():
                 break
             key = (str(path), stat.st_size, stat.st_mtime_ns)
@@ -1137,18 +1158,38 @@ class Catalog(CatalogView):
             files.append(file)
         return files
 
-    def prepare(self, files, pool, stop, frame_count):
+    def prepared(self, files, pool, stop, frame_count):
         scheduled = {}
+        ready = []
         for file in files:
             if stop.is_set():
                 return
+            # Schedule the next preview as soon as its digest is ready. Meanwhile,
+            # commit earlier finished work without waiting on a slow digest.
+            if ready and file.analysis is not None and not file.analysis.done():
+                if self.index_watch is not None:
+                    self.index_watch.enter(file.path, "Hashing media")
+                while ready and not file.analysis.done():
+                    if stop.is_set():
+                        return
+                    preview = ready[0].analysis
+                    if preview is None or preview.done():
+                        yield ready.pop(0)
+                        if self.index_watch is not None:
+                            self.index_watch.enter(file.path, "Hashing media")
+                    else:
+                        if self.index_watch is not None:
+                            self.index_watch.observe()
+                        wait((preview, file.analysis), timeout=.04, return_when=FIRST_COMPLETED)
             with file.read_media():
                 self.prepare_file(file, pool, stop, frame_count, scheduled)
+            ready.append(file)
+        yield from ready
 
     def prepare_file(self, file, pool, stop, frame_count, scheduled):
         known = file.cached
         if not known:
-            result = scan_result(file.analysis, stop)
+            result = self.media_result(file.analysis, stop, file.path, "Hashing media")
             if stop.is_set():
                 return
             if result is None:
@@ -1185,7 +1226,7 @@ class Catalog(CatalogView):
                     if sample:
                         file.keyframes = json.loads(positions)
             if need_encoding:
-                result = scan_result(pool.submit(self.tasks.encoding, file.path), stop)
+                result = self.media_result(pool.submit(self.tasks.encoding, file.path), stop, file.path, "Reading video")
                 if stop.is_set():
                     return
                 if result is None:
@@ -1220,9 +1261,11 @@ class Catalog(CatalogView):
             file.dimensions = known["width"], known["height"]
         video = path.suffix.lower() in VIDEOS
         if not video and not known:
-            analysis = scan_result(file.analysis, stop)
+            analysis = self.media_result(file.analysis, stop, file.path, "Reading image")
         if stop.is_set():
             return False
+        if self.index_watch is not None:
+            self.index_watch.enter(file.path, "Writing catalog", worker=False)
         with self.db:
             kind = "Video" if video else "Image"
             if known:
@@ -1479,7 +1522,7 @@ class Catalog(CatalogView):
             if stop.is_set():
                 break
             files = self.prefetch([path], pool, stop)
-            self.prepare(files, pool, stop, frame_count)
+            files = list(self.prepared(files, pool, stop, frame_count))
             if stop.is_set():
                 break
             new += self.index(files[0], frame_count, stop, detections, pool)

@@ -93,7 +93,7 @@ from .subdirs import Subdirs
 from .themes import ThemeDialog
 from .thumbnail_controls import ThumbnailControls, thumbnail_size_selector
 from .updates import UpdateDialog
-from .workers import compact_reason, Grouper, Indexer, PackWorker, Worker
+from .workers import Grouper, Indexer, PackWorker, Worker
 from .yolo import YoloControls
 
 CONFIG = user_config_path("FootageFinder", appauthor=False)
@@ -410,7 +410,11 @@ class Window(QMainWindow):
         self.indexer.cache_progress.connect(self.cache_progress)
         self.indexer.metadata_progress.connect(self.metadata_progress)
         self.indexer.discovery_progress.connect(self.discovery_progress)
-        self.indexer.scan_phase.connect(self.scan_phase)
+        self.indexing_started = False
+        self.index_watch = None
+        self.indexer.index_started.connect(self.index_started)
+        self.indexer.index_finished.connect(self.index_finished)
+        self.activity.clock.timeout.connect(self.show_index_progress)
         self.indexer.scan_problem.connect(self.scan_problem)
         self.indexer.scan_detail.connect(self.scan_detail)
         self.indexer.queues_started.connect(self.queues_started)
@@ -1915,6 +1919,8 @@ class Window(QMainWindow):
         job.suspended = False
         job.cancel = self.stop.set
         job.task.stage = ""
+        self.indexing_started = False
+        self.last_progress_trace = 0
         self.scan_phase(self.stop, "Discovering files" if request.missing_only else "Preparing samples", "")
         self.discovery_report = None
         self.discovery_started = monotonic()
@@ -1936,16 +1942,16 @@ class Window(QMainWindow):
         self.scan_roots = job.view_roots = self.sources.enabled_roots()
         self.update_subdirs()
         discovery_roots = request.roots if request.refresh_roots is None else request.refresh_roots
+        models = ""
+        if not request.missing_only:
+            models = (f"model={log_name(request.yolo.model) if request.yolo.model else None!r} "
+                      f"pose_model={log_name(request.yolo.pose_model) if request.yolo.pose_model else None!r} ")
         self.scan_trace(
             f"start sources={len(discovery_roots)} frames={request.frame_count} scan_threads={request.scan_threads} "
-            f"device={request.yolo.device} processors={sorted(request.processors)} "
-            f"model={log_name(request.yolo.model) if request.yolo.model else None!r} "
-            f"pose_model={log_name(request.yolo.pose_model) if request.yolo.pose_model else None!r} "
+            f"device={request.yolo.device} processors={sorted(request.processors)} {models}"
             f"face_confidence={request.face_confidence} face_threads={request.face_threads} face_device={request.face_device} "
             f"distance={request.distance} in_memory={self.indexer.in_memory}"
         )
-        for root, recursive in discovery_roots.items():
-            self.scan_trace(f"source recursive={recursive} folder={log_name(root)}")
         self.scanRequested.emit(request, self.stop, job)
 
     def stop_scan(self):
@@ -2010,17 +2016,70 @@ class Window(QMainWindow):
                 self.activity.finish(queue, result)
         self.activity.finish(self.scan_job, result)
 
-    def no_video(self, stop, path, metadata):
+    def no_video(self, stop, item):
         if stop is self.stop:
             self.scan_skips += 1
-            self.activity.log(f"{self.task}: Skipped {path.name} (no video stream)")
-            self.scan_trace(f"Skipped {path.name} (no video stream) {metadata}")
+            self.scan_trace(f"Skipped item {item} (no video stream)", visible=True)
 
-    def file_failed(self, stop, path, reason, metadata):
+    def file_failed(self, stop, item, category):
         if stop is self.stop:
             self.scan_failures += 1
-            self.activity.log(f"{self.task}: Failed {path.name}: {compact_reason(reason, path)}")
-            self.scan_trace(f"Failed {path.name}: {compact_reason(reason, path)} {metadata}")
+            self.scan_trace(f"Failed item {item} ({category})", visible=True)
+
+    def index_started(self, stop, watch, phase):
+        if stop is self.stop and self.scanning and not stop.is_set():
+            self.indexing_started = True
+            self.index_watch = watch
+            self.scan_phase(stop, phase, "")
+            self.show_index_progress()
+
+    def finish_slow_item(self, watch, terminal=None):
+        for item in tuple(watch.slow):
+            outcome = watch.outcomes.get(item)
+            if outcome or terminal:
+                if outcome and watch.slow[item]:
+                    self.scan_trace(f"item={item} resumed", visible=True)
+                self.scan_trace(f"item={item} outcome={outcome or terminal}", visible=True)
+                del watch.slow[item]
+
+    def index_finished(self, stop, watch):
+        if stop is self.stop and self.index_watch is watch:
+            self.finish_slow_item(watch, "stopped" if stop.is_set() else None)
+            self.index_watch = None
+            if not stop.is_set():
+                self.activity.set_status(self.scan_job, "")
+
+    def show_index_progress(self):
+        watch = self.index_watch
+        if watch is None or not self.scanning or self.stop.is_set() or self.scan_job.paused:
+            return
+        self.finish_slow_item(watch)
+        item, stage, done, size, last = watch.reading
+        if item in watch.outcomes:
+            return
+        now = monotonic()
+        idle = int(now - last)
+        if now - watch.started[item] >= 5 and item not in watch.slow:
+            self.scan_trace(f"item={item} slow stage={stage}", visible=True)
+            watch.slow[item] = False
+        text = f"Item {item} · {stage}"
+        if stage in ("Demuxing video", "Hashing media", "Reading video"):
+            if size < 1_000_000:
+                text += f" {done:,} / {size:,} bytes"
+            else:
+                text += f" {done / 1e6:.1f} MB / {size / 1e6:.1f} MB"
+        elif stage == "Sampling video":
+            text += f" · {done} frames"
+        if idle >= 5:
+            text += f" · No progress for {idle // 60:02}:{idle % 60:02}"
+            if not watch.slow[item]:
+                self.scan_trace(f"item={item} stage={stage} no_progress_s={idle}", visible=True)
+                watch.slow[item] = True
+            self.scan_job.task.rate = ""
+        elif watch.slow.get(item):
+            self.scan_trace(f"item={item} resumed", visible=True)
+            watch.slow[item] = False
+        self.activity.set_status(self.scan_job, text)
 
     def scan_problem(self, stop, message):
         if stop is self.stop:
@@ -2045,7 +2104,8 @@ class Window(QMainWindow):
             return
         if self.scan_counts is None:
             self.scan_trace(f"plan total={total} cached={i} pending={total - i}")
-        elif self.scan_counts != (i, total, new):
+        elif self.scan_counts != (i, total, new) and monotonic() - self.last_progress_trace >= 5:
+            self.last_progress_trace = monotonic()
             self.scan_trace(f"progress processed={i}/{total} updated={new} pending={total - i}")
         advanced = self.scan_counts is None or self.scan_counts[:2] != (i, total)
         self.scan_counts = i, total, new
@@ -2063,21 +2123,27 @@ class Window(QMainWindow):
             self.activity.update_task(self.scan_job, task.done, task.total, ("Files", i, total))
 
     def cache_progress(self, stop, done, total, timestamp):
+        if self.indexing_started:
+            return
         if stop is self.stop and self.scanning and not stop.is_set():
             self.scan_phase(stop, "Checking cached files", "")
             self.scan_job.task.rate = self.cache_rate.status(done, total, timestamp)
             self.activity.update_task(self.scan_job, done, total)
 
     def metadata_progress(self, stop, done, total, timestamp):
+        if self.indexing_started:
+            return
         if stop is self.stop and self.scanning and not stop.is_set():
             self.scan_phase(stop, "Reading dimensions", "")
             self.scan_job.task.rate = self.dimension_rate.status(done, total, timestamp)
             self.activity.update_task(self.scan_job, done, total)
 
     def discovery_progress(self, stop, directory, folders, files, sources_done, sources_total, reused):
+        if self.indexing_started:
+            return
         if stop is self.stop and not stop.is_set() and self.scanning:
             rate = files / max(.001, monotonic() - self.discovery_started)
-            message = (f"{log_name(directory)} · Sources {sources_done}/{sources_total} · Folders {folders} · Media files {files} "
+            message = (f"Sources {sources_done}/{sources_total} · Folders {folders} · Media files {files} "
                        f"· {rate:.3g} files/s · Reused folders {reused}")
             if self.scan_counts:
                 done, total, updated = self.scan_counts
@@ -2091,6 +2157,9 @@ class Window(QMainWindow):
     def scan_released(self, stop, result="Failed"):
         if stop is not self.stop:
             return
+        if self.index_watch is not None:
+            self.finish_slow_item(self.index_watch, "stopped" if stop.is_set() else result.lower())
+            self.index_watch = None
         job = self.scan_job
         job.cancel = None
         job.sample_queue = None

@@ -35,6 +35,7 @@ class ScanTasks:
         self.cancelled = {name: Event() for name in NAMES}
         self.censorship_model = None
         self.samples = {}
+        self.index_readings = {}
         self.timing_lock = Lock()
         self.times = Counter()
         self.calls = Counter()
@@ -133,27 +134,46 @@ class ScanTasks:
     def dimensions(self, path):
         return self._catalog.media_dimensions(path)
 
+    def watch_paths(self, paths):
+        self.index_readings = dict.fromkeys(paths)
+
+    def index_reading(self, path):
+        return self.index_readings[path]
+
+    def measure_index(self, path, stage):
+        readings = self.index_readings
+        if path in readings:
+            readings[path] = stage, 0
+
+            def advance(done):
+                readings[path] = stage, done
+
+            return advance
+
     def digest(self, path, possible_copy=False):
         started = perf_counter()
         if not possible_copy and path.suffix.lower() in self._catalog.VIDEOS:
             with path.open("rb", buffering=1024 * 1024) as source:
-                reader = self._catalog.HashingReader(source)
+                reader = self._catalog.HashingReader(source, self.measure_index(path, "Demuxing video"))
                 result = self._catalog.video_encoding(reader, self.stop)
                 if result is None:
                     return
                 encoding, keyframes = result
                 self.record("demux", perf_counter() - started - reader.hash_seconds)
                 started = perf_counter() - reader.hash_seconds
+                reader.progress = self.measure_index(path, "Hashing media")
+                if reader.progress is not None:
+                    reader.progress(reader.hashed)
                 digest = reader.finish(self.stop)
         else:
-            digest = self._catalog.file_digest(path, self.stop)
+            digest = self._catalog.file_digest(path, self.stop, self.measure_index(path, "Hashing media"))
             encoding = keyframes = None
         self.record("hash", perf_counter() - started)
         return digest, encoding, keyframes
 
     @timed
     def encoding(self, path):
-        return self._catalog.video_encoding(path, self.stop)
+        return self._catalog.video_encoding(path, self.stop, self.measure_index(path, "Reading video"))
 
     @timed
     def preview(self, path, need_pixels):
@@ -169,17 +189,22 @@ class ScanTasks:
 
     def sample(self, path, count, keyframes, frame_quality):
         frames = self._catalog.video_samples(path, count, keyframes, frame_quality)
-        self.samples[path] = frames, count
+        self.samples[path] = frames, count, 0
         return self.next_samples(path)
 
     @timed
     def next_samples(self, path):
-        frames, remaining = self.samples.pop(path)
-        result = list(islice(frames, 4))
+        frames, remaining, sampled = self.samples.pop(path)
+        advance = self.measure_index(path, "Sampling video")
+        result = []
+        for frame in islice(frames, 4):
+            result.append(frame)
+            if advance is not None:
+                advance(sampled + len(result))
         if remaining <= 4:
             frames.close()
         else:
-            self.samples[path] = frames, remaining - 4
+            self.samples[path] = frames, remaining - 4, sampled + len(result)
         return result
 
     @timed
@@ -432,7 +457,7 @@ class ScanManager(BaseManager):
 
 ScanManager.register(
     "tasks", ScanTasks,
-    exposed=("cancel", "clear_memory", "timings", "next_samples", "detect",
+    exposed=("watch_paths", "index_reading", "cancel", "clear_memory", "timings", "next_samples", "detect",
              "discover", "discovery_page", "stat", "dimensions", "digest", "encoding", "preview", "image", "sample",
              "depth", "audio", "censorships", "configure_overlays", "overlays", "configure_yolo", "objects", "poses", "faces",
              "skin_tones", "hair", "configure_detector", "configure_faces", "set_label_threshold"),

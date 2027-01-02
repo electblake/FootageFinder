@@ -3416,7 +3416,7 @@ class SessionTest(unittest.TestCase):
     def test_stop_during_blocked_discovery(self):
         self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
-        source = self.config / "images"
+        source = self.config / "private-discovery-root"
         other = self.config / "other"
         for folder in (source, other):
             folder.mkdir()
@@ -3445,6 +3445,7 @@ class SessionTest(unittest.TestCase):
             w.grid.setCurrentIndex(w.grid.cards.index(0))
             self.assertTrue(w.sources.stop.isEnabled())
             self.wait_for(lambda: "Folders 1 · Media files 0" in w.activity.status.text())
+            self.assertNotIn(source.name, w.activity.status.text())
             started_stop = monotonic()
             w.sources.stop.click()
             self.assertFalse(w.activity.cancel.isEnabled())
@@ -3456,6 +3457,10 @@ class SessionTest(unittest.TestCase):
             self.assertTrue(w.activity.bar.isHidden())
             self.assertIn("stop requested phase=discovery", "\n".join(w.activity.diagnostics))
             self.assertIn("stopped phase=discovery sources=1", "\n".join(w.activity.diagnostics))
+            for copy in (w.activity.copy_output, w.activity.copy_diagnostics):
+                copy()
+                for private in (source.name, "known.png", "new.png"):
+                    self.assertNotIn(private, QApplication.clipboard().text())
             self.assertTrue(w.sources.refresh_media.isEnabled())
             self.assertFalse(w.sources.stop.isEnabled())
 
@@ -3503,7 +3508,7 @@ class SessionTest(unittest.TestCase):
 
         def fail_batch(stop):
             workers.append(indexer.manager._process)
-            raise RuntimeError("inference failed")
+            raise RuntimeError("inference failed for private-file.mp4")
 
         with patch.object(indexer, "index_batch", fail_batch):
             with self.assertRaisesRegex(RuntimeError, "inference failed"):
@@ -3511,7 +3516,7 @@ class SessionTest(unittest.TestCase):
                                       YoloRun(None, "CPU", 1), 0.5, 1, 1, frozenset(), True, (), {})
                 indexer.scan(request, Event(), ScanJob(request))
         self.addCleanup(indexer.catalog.db.close)
-        self.assertEqual(details.at(details.count() - 1)[1], "RuntimeError: inference failed")
+        self.assertEqual(details.at(details.count() - 1)[1], "Scan failed (RuntimeError)")
         self.assertFalse(workers[0].is_alive())
         self.assertEqual(released.count(), 1)
         self.assertIsNone(indexer.manager)
@@ -4208,7 +4213,7 @@ os._exit(9)
         self.assertEqual(dock.bar.text(), "0 / 0")
         output = "\n".join(dock.diagnostics)
         self.assertIn(f"Media refresh id={w.scan_trace.id} start sources=1", output)
-        self.assertIn("source recursive=", output)
+        self.assertIn("start sources=1", output)
         self.assertIn("plan total=3 cached=3 pending=0", output)
         self.assertIn("result=complete processed=3/3 updated=0 reused=3 unprocessed=0 run_ms=", output)
         with patch("footagefinder.activity.QApplication") as app:
@@ -4968,8 +4973,8 @@ os._exit(9)
             log = "\n".join(w.activity.diagnostics)
             self.assertIn(f"Label detection id={w.scan_trace.id} start", log)
             self.assertIn(f"processors=['objects'] model={OBJECT_MODEL!r}", log)
-            self.assertIn("result=updated index_ms=", log)
             detection_log = log.split(f"Label detection id={w.scan_trace.id} start", 1)[1]
+            self.assertIn("result=complete processed=1/1 updated=1", detection_log)
             self.assertNotIn("index start files=", detection_log)
             self.assertNotIn("discovery files=", detection_log)
             self.assertNotIn(str(source), detection_log)
@@ -6556,7 +6561,7 @@ os._exit(9)
         self.assertEqual([call.args[1] for call in sample.call_args_list], [portrait])
         self.assertEqual([call.args[1] for call in digest.call_args_list], [portrait])
         self.assertEqual(w.scan_counts, (2, 2, 1))
-        self.assertIn(f"Failed {invalid.name}", w.activity.output.toPlainText())
+        self.assertRegex(w.activity.output.toPlainText(), r"Failed item \d+ \(Unreadable media\)")
         invalid.unlink()
         probe.reset_mock()
         w.orientation.setCurrentText("Landscape")
@@ -6643,8 +6648,7 @@ os._exit(9)
         detector.return_value = [("Phone", 0.9, None)]
         w.scan("Selected", "Detecting", {"objects"}, selected=[str(bad), str(good)])
         self.wait_for(lambda: not w.scanning and "Phone" in w.labels.index)
-        bad_id = next(item["media"] for item in w.grid.cards.items if item["path"] == str(bad))
-        self.assertIn(f"Skipped objects at 0s for {bad.name} media_id={bad_id}", "\n".join(w.activity.diagnostics))
+        self.assertRegex("\n".join(w.activity.diagnostics), r"Skipped objects for item \d+ \(analysis failed\)")
         detector.assert_called_once()
         (source / "broken.png").write_bytes(b"not an image")
         w.orientation.setCurrentText("Portrait")
@@ -6657,7 +6661,7 @@ os._exit(9)
     def test_refresh_skips_audio_only_mp4_and_indexes_new_video(self):
         self.use_local_tasks()
         self.config = Path(self.enterContext(TemporaryDirectory()))
-        source = self.config / "clips"
+        source = self.config / "private-audio-root"
         source.mkdir()
         w = self.open_window([str(source)])
         self.wait_for(lambda: not w.scanning)
@@ -6677,18 +6681,12 @@ os._exit(9)
             self.wait_for(lambda: not w.scanning)
             self.assertIn("1 skipped", w.activity.status.text())
             self.assertEqual(w.scan_failures, 0)
-            self.assertIn(f"Skipped {audio.name} (no video stream)", "\n".join(w.activity.diagnostics))
-            trace = "\n".join(w.activity.diagnostics).split(f"Media refresh id={w.scan_trace.id} start")[-1]
-            skipped = next(line for line in trace.splitlines() if f"Skipped {audio.name} " in line and "size_bytes=" in line)
-            self.assertIn(f"size_bytes={audio.stat().st_size} ext=.mp4", skipped)
-            self.assertNotIn("dimensions=", skipped)
-            if i == 1:
-                start = next(line for line in trace.splitlines() if "index start files=" in line)
-                batch = json.loads(start.split("media=", 1)[1].rsplit(" run_ms=", 1)[0])
-                self.assertEqual(batch, [dict(filename=clip.name, size_bytes=clip.stat().st_size,
-                                              ext=".mp4", dimensions="96x128")])
-                self.assertRegex(trace, r"ext=\.mp4 dimensions=96x128 media_id=\d+ filename=" + re.escape(clip.name))
-                self.assertNotIn(str(source), trace)
+            trace = "\n".join(w.activity.diagnostics)
+            self.assertRegex(trace, r"Skipped item \d+ \(no video stream\)")
+            for copy in (w.activity.copy_output, w.activity.copy_diagnostics):
+                copy()
+                for private in (source.name, clip.name, audio.name):
+                    self.assertNotIn(private, QApplication.clipboard().text())
             expected = int(i > 0 and orientation != "Landscape")
             self.wait_for(lambda: w.grid.cards.rowCount() == expected)
             self.assertEqual(next(w.sources.source_items()).text(w.sources.TOTAL), str(int(i > 0)))
@@ -6715,9 +6713,7 @@ os._exit(9)
                 self.wait_for(lambda: not w.scanning)
                 self.assertEqual(w.scan_failures, 2)
                 self.assertIn("3 updated, 0 reused, 2 failed", w.activity.status.text())
-                for name in ("c.mp4", "d.mp4"):
-                    self.assertRegex(w.activity.output.toPlainText(),
-                                     rf"Failed {re.escape(name)}: .*([Dd]ecoder not found|decoder unavailable)")
+                self.assertEqual(w.activity.output.toPlainText().count("(Unreadable media)"), 2)
                 catalog = Catalog(self.config)
                 rows = catalog.db.execute("SELECT path,width,height FROM files JOIN media ON media=id").fetchall()
                 catalog.db.close()
@@ -6739,14 +6735,12 @@ os._exit(9)
         window.sources.add_folders([str(source)])
         window.sources.refresh_media.click()
         self.wait_for(lambda: not window.scanning and window.grid.cards.rowCount() == 2)
-        self.assertIn(f"Failed {invalid.name}", window.activity.output.toPlainText())
-        log = "\n".join(window.activity.diagnostics)
-        image = source / "a.png"
-        self.assertRegex(log, rf"size_bytes={image.stat().st_size} ext=\.png dimensions=96x96 media_id=\d+ filename=" + re.escape(image.name))
-        self.assertNotIn(str(source), log)
-        failed = next(line for line in log.splitlines() if f"Failed {invalid.name}" in line and "size_bytes=" in line)
-        self.assertIn(f"size_bytes={invalid.stat().st_size} ext=.mp4", failed)
-        self.assertNotIn("dimensions=", failed)
+        self.assertRegex(window.activity.output.toPlainText(), r"Failed item \d+ \(Unreadable media\)")
+        for copy in (window.activity.copy_output, window.activity.copy_diagnostics):
+            copy()
+            output = QApplication.clipboard().text()
+            for private in (str(source), source.name + chr(92), invalid.name, "a.png", "c.png"):
+                self.assertNotIn(private, output)
         self.assertIn("2 updated, 0 reused, 1 failed", window.activity.status.text())
         self.assertEqual(window.scan_counts, (3, 3, 2))
 
@@ -6761,6 +6755,47 @@ os._exit(9)
         self.wait_for(lambda: not window.scanning and window.grid.cards.rowCount() == 2)
         self.assertEqual(window.scan_counts, (3, 3, 0))
         self.assertIn("0 updated, 2 reused, 1 failed", window.activity.status.text())
+
+    def test_refresh_reports_stalled_second_item_and_resumption(self):
+        self.use_local_tasks()
+        self.config = Path(self.enterContext(TemporaryDirectory()))
+        source = self.config / "private-source-sentinel"
+        source.mkdir()
+        w = self.open_window([str(source)])
+        self.wait_for(lambda: not w.scanning)
+        w.sources.scan_threads.setValue(2)
+        for width in (64, 96):
+            write_clip(source / f"private-{width}.mp4", size=(width, 128))
+        release = Event()
+        measure = ScanTasks.measure_index
+
+        def held_read(tasks, path, stage):
+            advance = measure(tasks, path, stage)
+            if stage == "Demuxing video" and path == list(tasks.index_readings)[1]:
+                def record_read(done):
+                    advance(done)
+                    release.wait(20)
+                return record_read
+            return advance
+
+        with patch.object(ScanTasks, "measure_index", held_read):
+            w.sources.refresh_media.click()
+            self.wait_for(lambda: "No progress for" in w.activity.status.text(), update_display=False)
+            self.assertIn("Item 2 · Demuxing video", w.activity.status.text())
+            self.assertGreater(w.index_watch.reading[2], 0)
+            self.assertEqual(w.scan_job.task.done, 1)
+            self.assertEqual(w.scan_job.task.total, 2)
+            self.assertEqual(w.scan_job.task.rate, "")
+            self.assertTrue(w.sources.stop.isEnabled())
+            self.assertNotIn("private-", w.activity.status.text())
+            release.set()
+            self.wait_for(lambda: not w.scanning and w.grid.cards.rowCount() == 2)
+        for copy in (w.activity.copy_output, w.activity.copy_diagnostics):
+            copy()
+            text = QApplication.clipboard().text()
+            for transition in ("slow stage=", "resumed", "outcome=updated"):
+                self.assertEqual(text.count(f"item=2 {transition}"), 1)
+            self.assertNotIn("private-", text)
 
     def test_stop_parallel_media_scan(self):
         self.use_local_tasks()

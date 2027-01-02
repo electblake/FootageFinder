@@ -54,9 +54,10 @@ class Trace:
         self.id = next(self.ids)
         self.started = monotonic()
 
-    def __call__(self, message):
+    def __call__(self, message, *, visible=False):
         elapsed = (monotonic() - self.started) * 1000
-        self.activity.diagnose(f"{self.task} id={self.id} {message} run_ms={elapsed:.2f}")
+        write = self.activity.log if visible else self.activity.diagnose
+        write(f"{self.task} id={self.id} {message} run_ms={elapsed:.2f}")
 
 
 class QueueControls(QWidget):
