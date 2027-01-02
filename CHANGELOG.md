@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.90.1] - 2027-01-02
+
+### Fixed
+
+- Fixed Casting showing individual face detections as separate identities when saved groups were missing or incomplete. Face distance now updates the groups and active Isolate results using stored detections.
+
 ## [0.90.0] - 2027-01-02
 
 ### Added

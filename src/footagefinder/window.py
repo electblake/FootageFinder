@@ -1145,7 +1145,7 @@ class Window(QMainWindow):
             self.restoreRequested.emit(self.scan_roots, self.stop, self.distance.value(), self.applied_confidence)
 
     def set_browser_faces(self, stop, identities, faces, no_identity, request):
-        if stop is not self.stop:
+        if stop is not self.stop or (request is not None and request is not self.regroup_job):
             return
         self.identities = identities
         self.faces = list(faces.values())
@@ -1240,6 +1240,8 @@ class Window(QMainWindow):
             self.activity.complete(self.restore_job, total)
             self.restore_job = None
             self.activity.log(f"Saved catalog opened ({total:,} matching files).")
+        if self.grid_refresh_due:
+            self.refresh(from_batch=True)
 
     def catalog_restored(self, stop, count):
         if stop is not self.stop:

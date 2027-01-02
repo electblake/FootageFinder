@@ -1071,9 +1071,10 @@ class Worker(QObject):
         self.library = None
         self.view = None
         self.busy = False
+        self.group_pending = False
         self.dirty = False
         self.timer = QTimer(self, singleShot=True, interval=3000)
-        self.timer.timeout.connect(self.refresh_faces)
+        self.timer.timeout.connect(self.group)
 
     @Slot(object, object)
     def open_browser(self, stop, scope):
@@ -1111,6 +1112,7 @@ class Worker(QObject):
             self.browse_counts.emit(stop,self.browse_query,self.browse_directories)
         self.browser_no_identity = facets.no_identity
         self.browser_faces.emit(stop, groups.identities, groups.faces, facets.no_identity, None)
+        self.group()
 
     @Slot(object, object, int, int)
     def read_page(self, stop, query, page, limit):
@@ -1313,6 +1315,8 @@ class Worker(QObject):
                 if not self.timer.isActive():
                     self.timer.start()
         self.publish()
+        if isinstance(batch, Library):
+            self.group()
 
     @Slot(object)
     def remove_files(self, paths):
@@ -1349,7 +1353,7 @@ class Worker(QObject):
     @Slot(object)
     def finish(self, stop):
         if self.library is not None and self.stop is stop:
-            self.refresh_faces()
+            self.group()
 
     @Slot()
     def refresh_faces(self):
@@ -1365,45 +1369,36 @@ class Worker(QObject):
     @Slot()
     def group(self):
         self.refresh_faces()
-        if self.browse_scope is not None:
-            groups = self.browser_groups
-            if groups is not None and not self.busy and len(groups.raw_faces) > 1:
-                self.busy = True
-                self.group_token = WorkItem("Clustering",self.stop,len(groups.raw_faces))
-                self.grouping.emit(self.stop,self.group_token,len(groups.raw_faces))
-                self.cluster.emit(groups,groups.raw_faces,self.group_token)
+        groups = self.browser_groups if self.browse_scope is not None else self.library
+        if groups is None or len(groups.raw_faces) < 2 or groups.tree is not None:
             return
-        if self.library is None or self.busy or len(self.raw) < 2:
-            return
-        faces = self.library.raw_faces
-        members, trees = self.library.cached_faces
+        faces = groups.raw_faces
+        members, trees = groups.cached_faces
         if len(members) == len(faces) and len(trees) == 1 and len(next(iter(trees.values()))) + 1 == len(faces):
+            return
+        if self.busy:
+            self.group_pending = True
             return
         self.busy = True
         self.group_token = WorkItem("Clustering", self.stop, len(faces))
         self.grouping.emit(self.stop, self.group_token, len(faces))
-        self.cluster.emit(self.library, faces, self.group_token)
+        self.cluster.emit(groups, faces, self.group_token)
 
     @Slot(object, object, object)
     def grouped(self, library, faces, tree):
         self.busy = False
-        if self.browse_scope is not None and library is self.browser_groups:
-            current = not self.group_token.stopped()
-            if current:
-                self.group_cache().save_tree(faces,tree)
-                library.tree = tree
-                library.cached_faces = self.group_cache().read_trees(faces)
-                self.regroup(self.distance,None)
-            self.grouped_count.emit(self.group_token,len(faces),current)
-            return
-        current = self.library is library and library.raw_faces is faces and not self.dirty and not self.group_token.stopped()
+        active = self.browser_groups if self.browse_scope is not None else self.library
+        current = library is active and library.raw_faces is faces and not self.dirty and not self.group_token.stopped()
         if current:
             self.group_cache().save_tree(faces, tree)
             library.cached_faces = self.group_cache().read_trees(faces)
             library.tree = tree
-            library.regroup(self.distance)
-            self.publish()
+            self.regroup(self.distance, None)
         self.grouped_count.emit(self.group_token, len(faces), current)
+        if self.group_pending:
+            self.group_pending = False
+            if not self.group_token.canceled.is_set() or library is not active or library.raw_faces is not faces:
+                self.group()
 
     @Slot(int, object)
     def regroup(self, distance, request):
@@ -1413,10 +1408,11 @@ class Worker(QObject):
             search_index.index_face_titles(self.view.db,self.browser_groups)
             self.browser_faces.emit(self.stop,self.browser_groups.identities,self.browser_groups.faces,
                                     self.browser_no_identity,request)
-            return
-        if self.library is not None:
+        elif self.library is not None:
             self.library.regroup(distance)
             self.publish(request)
+        if request is not None:
+            self.group()
 
     def publish(self, request=None):
         self.loaded.emit(

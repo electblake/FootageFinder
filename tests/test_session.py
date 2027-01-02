@@ -4203,9 +4203,6 @@ os._exit(9)
               patch("footagefinder.search.squared_distances", wraps=squared_distances) as neighbors,
               patch.object(ScanTasks, "faces") as detect):
             w = self.open_window([str(source)], refresh=False)
-            self.assertEqual(len(w.identities), 1200)
-            trees.assert_not_called()
-            w.regroup_button.click()
             self.wait_for(lambda: len(w.identities) == 2)
             w.enable_clusters.click()
             w.cluster()
@@ -4231,8 +4228,8 @@ os._exit(9)
                     SELECT id,0,1,thumb,? FROM media WHERE id=1""", (np.float32([0, 1]).tobytes(),))
             db.close()
             updated = self.open_window([], refresh=False)
-            self.assertEqual(len(updated.identities), 3)
-            self.assertEqual(trees.call_count, 1)
+            self.wait_for(lambda: len(updated.identities) == 2 and trees.call_count == 2)
+            self.assertEqual(sum(identity["count"] for identity in updated.identities), 1201)
             neighbors.assert_not_called()
             detect.assert_not_called()
 
@@ -6861,11 +6858,8 @@ os._exit(9)
             w.run_casting.click()
             self.wait_for(lambda: not w.scanning and len(w.faces) == 2)
             self.assertEqual(len(workers), 2)
-            self.wait_for(lambda: not w.group_jobs)
-            self.assertNotIn("Face grouping Completed", w.activity.output.toPlainText())
-            w.regroup_button.click()
             self.wait_for(lambda: len(w.identities) == 1)
-            self.assertIn("Face grouping Completed", w.activity.output.toPlainText())
+            self.wait_for(lambda: "Face grouping Completed" in w.activity.output.toPlainText())
             w.run_casting.click()
             self.wait_for(lambda: not w.scanning)
             self.assertEqual(models.return_value.faces.call_count, 2)
@@ -7252,6 +7246,23 @@ os._exit(9)
         self.wait_for(lambda: [i["media"] for i in w.grid.cards.items] == [1])
         self.assertEqual(w.cast.selectedIndexes(), [w.cast.cards.index(0)])
 
+    def test_distance_changes_isolated_media(self):
+        source = self.sample_library()
+        db = Catalog(self.config).db
+        with db:
+            for media, vector in enumerate(([1, 0], [.6, .8], [-1, 0]), 1):
+                db.execute("""INSERT INTO faces(media,score,seconds,crop,embedding)
+                              SELECT id,1,0,thumb,? FROM media WHERE id=?""",
+                           (np.float32(vector).tobytes(), media))
+        db.close()
+        w = self.open_window([str(source)], refresh=False)
+        w.distance.setValue(18)
+        self.wait_for(lambda: len(w.identities) == 3 and w.worker.library.distance == 18)
+        w.isolate_identity(1)
+        for distance, expected in ((18, {1}), (68, {1, 2}), (18, {1})):
+            w.distance.setValue(distance)
+            self.wait_for(lambda: {item["media"] for item in w.grid.cards.items} == expected)
+
     def test_preview_isolate_identity(self):
         source = self.sample_library()
         db = Catalog(self.config).db
@@ -7265,7 +7276,6 @@ os._exit(9)
         db.close()
         w = self.open_window([str(source)])
         self.addCleanup(w.close)
-        w.regroup_button.click()
         self.wait_for(lambda: len(w.identities) == 2)
         w.tabs.tabBar().moveTab(0, 2)
         w.tabs.setCurrentWidget(w.labels)
