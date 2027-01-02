@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.92.0] - 2027-01-02
+
+### Added
+
+- Added recent-search suggestions to Media Library. Restore a saved query by mouse or keyboard, set the history limit, or clear recent searches in Application Settings.
+- Added **Follow** beside **Clear logs** in Activity. Scroll back to read earlier entries while new logs arrive, then enable Follow to catch up.
+
 ## [0.91.0] - 2027-01-02
 
 ### Added

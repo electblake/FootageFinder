@@ -60,6 +60,7 @@ from PySide6.QtWidgets import (
 from . import explorer
 from .jobs import DeleteQueue, TransferQueue, ItemQueue, ScanJob, ScanRequest, WorkItem, WorkQueue
 from .activity import Activity, LoadRate, Trace, log_name
+from .media_search import MediaSearch
 from .app_settings import ApplicationSettings
 from . import power
 from .database_dialog import ManageDatabase
@@ -551,8 +552,7 @@ class Window(QMainWindow):
         )
         for control in (self.display, self.kind, self.orientation, self.sort):
             filters.setStretchFactor(control, 1)
-        self.search = QLineEdit()
-        self.search.setClearButtonEnabled(True)
+        self.search = MediaSearch(self)
         self.search.setToolTip("Help > Search Syntax…")
         self.search.setPlaceholderText("Search filenames, paths, people and labels…")
         self.clear_all = button("Clear All Filters", self.clear_all_filters)
@@ -886,6 +886,8 @@ class Window(QMainWindow):
                 control.sliderReleased.connect(self.apply_radius)
             else:
                 control.valueChanged.connect(self.radius_changed)
+        self.search.submitted.connect(self.timer.stop)
+        self.search.submitted.connect(self.refresh)
         self.search.textChanged.connect(lambda: self.timer.start())
         for duration in (self.min_duration, self.max_duration):
             duration.textChanged.connect(lambda _, edit=duration: self.refresh() if edit.hasAcceptableInput() else None)

@@ -38,6 +38,13 @@ class ApplicationSettings(QDialog):
         self.quality.setCurrentText(analysis.frame_quality.currentText())
         self.quality.setToolTip(analysis.frame_quality.toolTip())
         form.addRow("Saved analysis frame quality", self.quality)
+        self.history_limit = QSpinBox()
+        self.history_limit.setRange(0, 2_147_483_647)
+        self.history_limit.setValue(parent.search.limit)
+        form.addRow("History limit", self.history_limit)
+        self.clear_searches = QPushButton("Clear recent searches")
+        self.clear_searches.clicked.connect(parent.search.clear_history)
+        form.addRow(self.clear_searches)
         sources = QGroupBox("Source folders")
         source_form = QFormLayout(sources)
         self.scan_display = QComboBox()
@@ -56,6 +63,7 @@ class ApplicationSettings(QDialog):
 
     def accept(self):
         window = self.parentWidget()
+        window.search.set_limit(self.history_limit.value())
         window.frame_analysis.frame_count.setValue(self.frames.value())
         window.frame_analysis.frame_quality.setCurrentText(self.quality.currentText())
         if self.power_saving.isChecked() != window.preference(power.PREFERENCE,True):

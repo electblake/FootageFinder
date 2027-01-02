@@ -126,12 +126,17 @@ class Activity(QDockWidget):
         controls.addWidget(self.status, 1)
         self.copy = QPushButton("Copy output")
         self.clear = QPushButton("Clear logs")
+        self.follow = QPushButton("Follow")
+        self.follow.setCheckable(True)
+        self.follow.setChecked(True)
+        self.appending_log = False
         self.cancel = QPushButton("Stop")
         self.cancel.setEnabled(False)
         self.cancel.hide()
         controls.addWidget(self.cancel)
         controls.addWidget(self.copy)
         controls.addWidget(self.clear)
+        controls.addWidget(self.follow)
 
         self.diagnostics = deque(maxlen=8192)
         self.output = QPlainTextEdit(readOnly=True)
@@ -142,6 +147,17 @@ class Activity(QDockWidget):
         self.copy.addAction("Copy diagnostics", self.copy_diagnostics)
         self.copy.clicked.connect(self.copy_output)
         self.clear.clicked.connect(self.clear_logs)
+        self.follow.toggled.connect(self.follow_log)
+        self.output.verticalScrollBar().valueChanged.connect(self.log_scrolled)
+
+    def follow_log(self, checked):
+        if checked:
+            bar = self.output.verticalScrollBar()
+            bar.setValue(bar.maximum())
+
+    def log_scrolled(self, value):
+        if not self.appending_log and value < self.output.verticalScrollBar().maximum():
+            self.follow.setChecked(False)
 
     def set_status(self, job, message):
         if job is None or not job.task.dismissed:
@@ -307,7 +323,12 @@ class Activity(QDockWidget):
 
     def log(self, message):
         self.diagnose(message)
+        bar = self.output.verticalScrollBar()
+        position = bar.value()
+        self.appending_log = True
         self.output.appendPlainText(f"{datetime.now().isoformat(timespec='milliseconds')}  {message}")
+        bar.setValue(bar.maximum() if self.follow.isChecked() else position)
+        self.appending_log = False
 
     def progress(self, done, total, format_text="%v / %m  (%p%)"):
         if self.active:
