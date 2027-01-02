@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.93.0] - 2027-01-02
+
+### Added
+
+- Added **Copy search** to the Search Syntax dialog and its row menu. Copy an example query with its original quotes and operators while keeping your active search and results in place.
+
 ## [0.92.0] - 2027-01-02
 
 ### Added

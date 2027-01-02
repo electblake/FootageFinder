@@ -1,5 +1,5 @@
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QHeaderView, QLabel, QMenu, QTableWidget, QTableWidgetItem, QVBoxLayout
 
 
 EXAMPLES = (
@@ -23,7 +23,11 @@ class SearchSyntax(QDialog):
         self.setWindowTitle("Search Syntax")
         self.setAttribute(Qt.WA_DeleteOnClose)
         layout = QVBoxLayout(self)
-        table = QTableWidget(len(EXAMPLES),3)
+        self.table = table = QTableWidget(len(EXAMPLES),3)
+        table.setSelectionBehavior(QTableWidget.SelectRows)
+        table.setSelectionMode(QTableWidget.SingleSelection)
+        table.setContextMenuPolicy(Qt.CustomContextMenu)
+        table.customContextMenuRequested.connect(self.search_menu)
         table.setHorizontalHeaderLabels(["Search","Includes","Excludes"])
         table.verticalHeader().hide()
         table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -31,12 +35,35 @@ class SearchSyntax(QDialog):
             text = QLabel(query)
             text.setTextFormat(Qt.PlainText)
             text.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+            text.setContextMenuPolicy(Qt.CustomContextMenu)
+            text.customContextMenuRequested.connect(
+                lambda pos, label=text: self.search_menu(label.mapTo(table.viewport(), pos))
+            )
             table.setCellWidget(row,0,text)
             for column,values in enumerate((includes,excludes),1):
                 table.setItem(row,column,QTableWidgetItem(", ".join(values)))
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         layout.addWidget(table)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        self.copy = buttons.addButton("Copy search", QDialogButtonBox.ActionRole)
+        self.copy.setEnabled(False)
+        self.copy.clicked.connect(self.copy_search)
+        table.itemSelectionChanged.connect(
+            lambda: self.copy.setEnabled(table.selectionModel().hasSelection())
+        )
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.resize(table.horizontalHeader().length()+48,table.verticalHeader().length()+112)
+
+    def copy_search(self):
+        row, = self.table.selectionModel().selectedRows()
+        QApplication.clipboard().setText(self.table.cellWidget(row.row(), 0).text())
+
+    def search_menu(self, position):
+        index = self.table.indexAt(position)
+        if index.isValid():
+            self.table.selectRow(index.row())
+            menu = QMenu(self.table)
+            menu.addAction("Copy search", self.copy_search)
+            menu.aboutToHide.connect(menu.deleteLater)
+            menu.popup(self.table.viewport().mapToGlobal(position))
