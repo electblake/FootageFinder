@@ -477,7 +477,8 @@ class SessionTest(unittest.TestCase):
         w.media_tabs.setCurrentIndex(0)
         self.assertEqual(w.grid.selectedIndexes(), selected)
         self.assertEqual(w.grid.current()["path"], path)
-        self.assertEqual(w.details.text(), path)
+        self.assertEqual(w.details.text(), Path(path).name)
+        self.assertEqual(w.details.toolTip(), path)
         self.assertEqual(scans.count(), 0)
         dock.frame_count.setValue(2)
         dock.frame_quality.setCurrentText("Low")
@@ -884,6 +885,54 @@ class SessionTest(unittest.TestCase):
         self.addCleanup(restored.close)
         self.assertEqual(restored.audio.labels, panel.labels)
         self.assertEqual(restored.audio.excluded, {"Speech"})
+
+    def test_duration_filters_and_grid_footer(self):
+        from footagefinder.file_scope import BrowseQuery
+
+        root = self.sample_library()
+        catalog = Catalog(self.config)
+        self.addCleanup(catalog.db.close)
+        long_name = "long-file-name-" * 9 + ".mp4"
+        with catalog.db:
+            for media, seconds in enumerate((29.9, 30, 120, 120.1, None), 4):
+                catalog.db.execute("""INSERT INTO media(id,kind,width,height,duration,thumb,features,palette)
+                    SELECT ?, 'Video',width,height,?,thumb,features,palette FROM media WHERE id=1""",
+                    (media, seconds))
+                path = root / (long_name if media == 5 else f"{media}.mp4")
+                catalog.db.execute("INSERT INTO files VALUES(?,1,1,?)", (str(path), media))
+        w = self.open_window([str(root)], refresh=False)
+        scan = QSignalSpy(w.scanRequested)
+        def check(minimum, maximum, ids):
+            w.min_duration.setText(minimum)
+            w.max_duration.setText(maximum)
+            self.wait_for(lambda: {row["media"] for row in w.grid.cards.items} == set(ids))
+            query = BrowseQuery.from_filters({root: True}, w.last_query)
+            self.assertEqual(query.count(catalog.db), len(ids))
+            pages = [name for offset in range(len(ids)) for name in query.page(catalog.db, offset + 1, 1)]
+            self.assertEqual(set(pages), {row["path"] for row in w.grid.cards.items})
+        check("00:00:30", "", [5, 6, 7])
+        check("00:00:30", "00:02:00", [5, 6])
+        check("", "00:02:00", [4, 5, 6])
+        check("", "", range(1, 9))
+        for button in (w.clear_all, w.reset):
+            check("00:00:30", "00:02:00", [5, 6])
+            button.click()
+            self.wait_for(lambda: w.grid.cards.rowCount() == 8)
+            self.assertFalse(w.min_duration.text() or w.max_duration.text())
+        items = list(w.grid.cards.items)
+        tab = w.add_selection_tab("Review", [row["path"] for row in items], items)
+        for grid in (w.grid, tab):
+            if grid is tab:
+                w.media_tabs.setCurrentWidget(tab)
+            self.app.processEvents()
+            before = grid.pager.geometry()
+            index = next(i for i, row in enumerate(grid.cards.items) if row["title"] == long_name)
+            grid.setCurrentIndex(grid.cards.index(index))
+            self.app.processEvents()
+            self.assertEqual(grid.filename.text(), long_name)
+            self.assertLess(grid.filename.geometry().bottom(), grid.pager.geometry().top())
+            self.assertEqual(grid.pager.geometry(), before)
+        self.assertEqual(scan.count(), 0)
 
     def test_grid_max_depth_uses_enabled_sources_without_scanning(self):
         self.use_local_tasks()

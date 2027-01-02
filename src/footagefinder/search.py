@@ -85,6 +85,8 @@ class Query:
     skin_threshold: float = 0.0
     included_skin_tones: frozenset[str] = frozenset()
     excluded_skin_tones: frozenset[str] = frozenset()
+    min_duration: int | None = None
+    max_duration: int | None = None
     min_depth: int = 0
     max_depth: int = -1
     source_roots: frozenset[Path] = frozenset()
@@ -1035,6 +1037,14 @@ class Library(Batch, FaceGroups):
             media = item["media"]
             if q.kind != "All media" and item["kind"] != q.kind:
                 continue
+            if q.min_duration is not None or q.max_duration is not None:
+                seconds = item["duration"]
+                if item["kind"] != "Video" or seconds is None:
+                    continue
+                if q.min_duration is not None and seconds < q.min_duration:
+                    continue
+                if q.max_duration is not None and seconds > q.max_duration:
+                    continue
             if q.orientation != "All":
                 orientation = "Portrait" if item["width"] < item["height"] else "Landscape"
                 if orientation != q.orientation:

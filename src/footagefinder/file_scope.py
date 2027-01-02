@@ -119,11 +119,20 @@ class BrowseQuery:
         source = "files"
         by_media = query.kind != "All media" or query.orientation != "All" or query.order in ("Hue", "Brightness")
         quality = query.quality != QualityFilter()
-        if by_media or quality or query.reference is not None:
+        duration = query.min_duration is not None or query.max_duration is not None
+        if by_media or duration or quality or query.reference is not None:
             source += " JOIN media ON files.media=media.id"
         if query.kind != "All media":
             terms.append("kind=?")
             parameters.append(query.kind)
+        if duration:
+            terms.append("kind='Video'")
+            if query.min_duration is not None:
+                terms.append("duration>=?")
+                parameters.append(query.min_duration)
+            if query.max_duration is not None:
+                terms.append("duration<=?")
+                parameters.append(query.max_duration)
         if query.orientation != "All":
             terms.append("width<height" if query.orientation == "Portrait" else "width>=height")
         if quality:

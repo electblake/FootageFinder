@@ -20,6 +20,7 @@ from PySide6.QtCore import (
     QItemSelectionModel,
     QPersistentModelIndex,
     QSettings,
+    QRegularExpression,
     QSignalBlocker,
     Qt,
     QThread,
@@ -27,7 +28,7 @@ from PySide6.QtCore import (
     QUrl,
     Signal,
 )
-from PySide6.QtGui import QCursor, QDesktopServices
+from PySide6.QtGui import QCursor, QDesktopServices, QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -43,6 +44,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QSplitter,
@@ -207,6 +209,32 @@ def row(layout, *widgets):
         line.addWidget(w)
     layout.addLayout(line)
     return line
+
+
+class DurationEdit(QLineEdit):
+    def __init__(self, name):
+        super().__init__()
+        self.setAccessibleName(name)
+        self.setPlaceholderText("hh:mm:ss")
+        self.setValidator(QRegularExpressionValidator(QRegularExpression(r"(?:[0-9]{1,9}:[0-5][0-9]:[0-5][0-9])?"), self))
+        self.setClearButtonEnabled(True)
+
+    def seconds(self):
+        if self.text() and self.hasAcceptableInput():
+            hours, minutes, seconds = map(int, self.text().split(":"))
+            return hours * 3600 + minutes * 60 + seconds
+
+
+def grid_footer(layout, grid):
+    grid.range_label = QLabel("0")
+    grid.range_label.setToolTip("Matching files")
+    grid.filename = QLabel()
+    grid.filename.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+    grid.filename.setTextFormat(Qt.PlainText)
+    grid.filename.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    row(layout, grid.range_label, grid.filename).setStretch(1, 1)
+    controls = row(layout, grid.pager)
+    controls.addStretch()
 
 
 class Window(QMainWindow):
@@ -550,6 +578,9 @@ class Window(QMainWindow):
         self.pager.limit_changed.connect(self.change_grid_limit)
         row(middle, self.search, QLabel("Min depth"), self.min_depth, QLabel("Max depth"), self.max_depth,
             pack_button).setStretch(0, 1)
+        self.min_duration = DurationEdit("Min duration")
+        self.max_duration = DurationEdit("Max duration")
+        row(middle, QLabel("Min duration"), self.min_duration, QLabel("Max duration"), self.max_duration).addStretch()
         self.open_selection = QToolButton()
         self.open_selection.setAccessibleName("Open selected in new tab")
         self.open_selection.setToolTip(self.open_selection.accessibleName())
@@ -573,13 +604,9 @@ class Window(QMainWindow):
         self.sources.subdirs_changed.connect(self.update_subdirs)
         self.subdirs.changed.connect(self.refresh)
         middle.addWidget(self.grid, 1)
-        self.count = QLabel("0")
-        self.count.setToolTip("Matching files")
-        self.details = QLabel()
-        self.details.setWordWrap(True)
-        self.details.setTextFormat(Qt.PlainText)
-        self.details.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        row(middle, self.pager, self.count, self.details).setStretch(2, 1)
+        grid_footer(middle, self.grid)
+        self.count = self.grid.range_label
+        self.details = self.grid.filename
         self.tabs = QTabWidget()
         self.tabs.setTabBar(FilterTabBar())
         self.tabs.setMovable(True)
@@ -858,6 +885,8 @@ class Window(QMainWindow):
             else:
                 control.valueChanged.connect(self.radius_changed)
         self.search.textChanged.connect(lambda: self.timer.start())
+        for duration in (self.min_duration, self.max_duration):
+            duration.textChanged.connect(lambda _, edit=duration: self.refresh() if edit.hasAcceptableInput() else None)
         self.min_depth.valueChanged.connect(self.refresh)
         self.max_depth.valueChanged.connect(self.refresh)
         self.sort.activated.connect(self.change_order)
@@ -913,13 +942,10 @@ class Window(QMainWindow):
     def add_selection_tab(self, title, paths, items):
         grid = self.media_tabs.add_selection(title, paths, items)
         grid.page_header = QWidget(grid)
-        header = QHBoxLayout(grid.page_header)
+        header = QVBoxLayout(grid.page_header)
         header.setContentsMargins(0, 0, 0, 0)
         grid.pager = Pager(self.grid_limit.value())
-        grid.range_label = QLabel()
-        header.addWidget(grid.pager)
-        header.addWidget(grid.range_label)
-        header.addStretch()
+        grid_footer(header, grid)
         grid.setViewportMargins(0, 0, 0, grid.page_header.sizeHint().height())
         grid.pager.changed.connect(lambda page: self.display_saved_page(grid, page))
         grid.pager.limit_changed.connect(self.change_grid_limit)
@@ -1396,6 +1422,8 @@ class Window(QMainWindow):
             self.sources.roots.topLevelItem(s.value("session/folderRow", type=int))
         )
         self.search.setText(s.value("session/search", type=str))
+        self.min_duration.setText(s.value("session/minDuration", "", type=str))
+        self.max_duration.setText(s.value("session/maxDuration", "", type=str))
         self.min_depth.setValue(s.value("session/minDepth", 0, type=int))
         self.max_depth.setValue(s.value("session/maxDepth", -1, type=int))
         self.subdirs.included = set(self.preference("session/includedSubdirs", []))
@@ -1483,6 +1511,8 @@ class Window(QMainWindow):
             s.setValue("session/allIdentities", self.all_identities)
         s.setValue("session/folderRow", self.sources.roots.indexOfTopLevelItem(self.sources.roots.currentItem()))
         s.setValue("session/search", self.search.text())
+        s.setValue("session/minDuration", self.min_duration.text())
+        s.setValue("session/maxDuration", self.max_duration.text())
         s.setValue("session/minDepth", self.min_depth.value())
         s.setValue("session/maxDepth", self.max_depth.value())
         s.setValue("session/includedSubdirs", sorted(self.subdirs.included))
@@ -2237,6 +2267,8 @@ class Window(QMainWindow):
                 tuple(self.included_faces),
                 self.face,
                 self.threshold.value(),
+                min_duration=self.min_duration.seconds(),
+                max_duration=self.max_duration.seconds(),
                 min_depth=self.min_depth.value(),
                 max_depth=self.max_depth.value(),
                 source_roots=frozenset(self.sources.enabled_roots()) if self.min_depth.value() or self.max_depth.value() >= 0 else frozenset(),
@@ -2485,10 +2517,10 @@ class Window(QMainWindow):
         self.preview.display(item, self.overlays.details(item["media"]) if item else ())
         self.update_preview_filters()
         self.similar.setEnabled(bool(item))
-        if item:
-            self.details.setText(item["path"])
-        else:
-            self.details.clear()
+        grid = self.active_grid()
+        current = grid.current()
+        grid.filename.setText(Path(current["path"]).name if current else "")
+        grid.filename.setToolTip(current["path"] if current else "")
 
     def update_preview_filters(self):
         item = self.active_grid().current()
@@ -3261,11 +3293,13 @@ class Window(QMainWindow):
     def clear_all_filters(self, *, defaults=False):
         # Publish one query after the widgets and their filter sets agree.
         with ExitStack() as stack:
-            for widget in (self.search, self.min_depth, self.max_depth, self.kind, self.orientation, self.invert_all,
+            for widget in (self.search, self.min_depth, self.max_depth, self.min_duration, self.max_duration, self.kind, self.orientation, self.invert_all,
                            self.threshold, *self.controls.values(), *self.filter_controls()):
                 stack.enter_context(QSignalBlocker(widget))
             self.timer.stop()
             self.search.clear()
+            self.min_duration.clear()
+            self.max_duration.clear()
             self.min_depth.setValue(0)
             self.max_depth.setValue(-1)
             self.kind.setCurrentIndex(0)

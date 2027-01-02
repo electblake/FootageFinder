@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.90.0] - 2027-01-02
+
+### Added
+
+- Added independently clearable minimum and maximum video duration filters in Media Library. Both bounds include the time entered and use saved catalog durations.
+
+### Changed
+
+- Moved the result range and selected filename above pagination in Media Library and selection tabs. Long filenames keep the navigation controls in place.
+
 ## [0.89.0] - 2027-01-01
 
 ### Changed
